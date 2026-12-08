@@ -1,11 +1,109 @@
 import { apiClient } from "../api/client";
-import { db, type PlayerPresence } from "../db/ttaDatabase";
+import { db, type PlayerPresence, type TimeAnchor } from "../db/ttaDatabase";
 import {
   UNRECOVERABLE_STATUS_CODES,
   extractErrorStatus,
 } from "../utils/syncErrorUtils";
+import { matchLockService } from "./matchLockService";
 
-let isSyncing = false;
+/** The queue flush in flight, if any. Only one flush runs at a time. */
+let activeSyncRun: Promise<number> | null = null;
+
+/**
+ * Status codes that are kept queued instead of purged when the flush opts in
+ * to aborting or the item's match is being finalized.
+ */
+const CONFLICT_OR_FORBIDDEN_STATUS_CODES = new Set([403, 409]);
+
+const MATCH_ENDPOINT_PATTERN = /^\/Matches\/([^/?]+)/;
+
+export interface ProcessSyncQueueOptions {
+  /**
+   * When enabled, a `403 Forbidden` or `409 Conflict` response keeps the
+   * rejected queue item and its local entities unsynced and rethrows the error,
+   * so callers such as match finalization can abort. Defaults to `false`, which
+   * keeps the background behavior of purging unrecoverable batches.
+   */
+  abortOnConflictOrForbidden?: boolean;
+}
+
+/**
+ * Error thrown when an opt-in queue flush is aborted by a resolved
+ * `403` or `409` response.
+ */
+export class SyncQueueAbortError extends Error {
+  readonly status: number;
+
+  constructor(endpoint: string, status: number) {
+    super(
+      `Sync aborted: server rejected ${endpoint} with status ${status}. The queue item was kept for retry.`,
+    );
+    this.name = "SyncQueueAbortError";
+    this.status = status;
+  }
+}
+
+const isEndpointMatchLockedForFinalization = (endpoint: string): boolean => {
+  const matchId = MATCH_ENDPOINT_PATTERN.exec(endpoint)?.[1];
+  return matchId !== undefined && matchLockService.isMatchLocked(matchId);
+};
+
+/**
+ * A `403`/`409` must stay queued when the caller opted in to aborting, or when
+ * the item's match is locked for finalization. In the second case, a
+ * concurrent background flush must not purge an item that finalization still
+ * has to observe.
+ */
+const shouldRetainRejectedBatch = (
+  status: number | undefined,
+  endpoint: string,
+  options?: ProcessSyncQueueOptions,
+): status is number =>
+  status !== undefined &&
+  CONFLICT_OR_FORBIDDEN_STATUS_CODES.has(status) &&
+  (options?.abortOnConflictOrForbidden === true ||
+    isEndpointMatchLockedForFinalization(endpoint));
+
+/**
+ * Thrown when finalization locks the match while a `403`/`409` purge for it is
+ * still in progress. Inside a Dexie `rw` transaction, throwing rolls back the
+ * purge, so the rejected item stays queued for finalization to observe.
+ */
+class PurgeAbortedForFinalizationError extends Error {
+  constructor(endpoint: string) {
+    super(
+      `Sync purge aborted for endpoint ${endpoint} because its match is being finalized.`,
+    );
+    this.name = "PurgeAbortedForFinalizationError";
+  }
+}
+
+const assertPurgeNotSupersededByFinalization = (
+  status: number | undefined,
+  endpoint: string,
+): void => {
+  if (shouldRetainRejectedBatch(status, endpoint)) {
+    throw new PurgeAbortedForFinalizationError(endpoint);
+  }
+};
+
+/**
+ * Keeps a rejected batch queued with its entities unsynced. Opt-in callers get
+ * the error rethrown; other flushes stop so finalization can retry the item.
+ */
+const retainRejectedBatch = (
+  error: unknown,
+  endpoint: string,
+  options?: ProcessSyncQueueOptions,
+): BatchResult => {
+  if (options?.abortOnConflictOrForbidden === true) {
+    throw error;
+  }
+  console.warn(
+    `Sync rejected for endpoint ${endpoint} while its match is being finalized. Keeping the batch queued.`,
+  );
+  return { syncedCount: 0, shouldContinue: false };
+};
 
 export interface MatchSyncBatchResponse {
   syncedEventIds?: string[];
@@ -45,8 +143,28 @@ interface SyncedEntitySets {
 
 const MATCH_TEAM_ENDPOINT_REGEX = /\/Matches\/([^/]+)\/teams\/([^/]+)/;
 const ALLOWED_BATCH_CLEANUP_ACTIONS = new Set(["POST", "PUT"]);
+const ANCHORS_ENDPOINT_SUFFIX = "/anchors";
+const UNRESOLVED_TEAM_RESULT = "UNRESOLVED";
+const NO_LINEUP_TEAM_RESULT = "NO_LINEUP";
+const NO_ANCHOR_TEAM_RESULT = "NO_ANCHOR_TEAM";
 
-const fetchAndFormatBatchPayloads = async (normalizedMatchId: string) => {
+const loadUnsyncedMatchAnchors = async (
+  normalizedMatchId: string,
+  teamId?: string,
+): Promise<TimeAnchor[]> => {
+  const normalizedTeamId = teamId?.trim();
+  const collection = normalizedTeamId
+    ? db.timeanchors
+        .where("[matchId+teamId]")
+        .equals([normalizedMatchId, normalizedTeamId])
+    : db.timeanchors.where("matchId").equals(normalizedMatchId);
+  return collection.filter((a) => a.isSynced === 0).toArray();
+};
+
+const fetchAndFormatBatchPayloads = async (
+  normalizedMatchId: string,
+  teamId?: string,
+) => {
   const lineups = await db.matchlineups
     .where("matchId")
     .equals(normalizedMatchId)
@@ -57,11 +175,10 @@ const fetchAndFormatBatchPayloads = async (normalizedMatchId: string) => {
     .filter((e) => lineupIds.has(e.matchLineupId) && e.isSynced === 0)
     .toArray();
 
-  const unsyncedAnchors = await db.timeanchors
-    .where("matchId")
-    .equals(normalizedMatchId)
-    .filter((a) => a.isSynced === 0)
-    .toArray();
+  const unsyncedAnchors = await loadUnsyncedMatchAnchors(
+    normalizedMatchId,
+    teamId,
+  );
 
   const unsyncedPresences = await db.playerpresences
     .filter((p) => lineupIds.has(p.matchLineupId) && p.isSynced === 0)
@@ -84,6 +201,7 @@ const fetchAndFormatBatchPayloads = async (normalizedMatchId: string) => {
     })),
     anchors: unsyncedAnchors.map((a) => ({
       id: a.id,
+      teamId: a.teamId,
       periodNumber: a.periodNumber,
       type: a.type,
       timestamp: a.timestamp
@@ -311,7 +429,7 @@ const shouldDeleteQueueItem = (
     return isSyncedEventItem(item, payload, syncedSets.events);
   }
 
-  if (item.endpoint.includes("/anchors")) {
+  if (item.endpoint.includes(ANCHORS_ENDPOINT_SUFFIX)) {
     return isSyncedAnchorItem(item, payload, syncedSets.anchors);
   }
 
@@ -388,16 +506,21 @@ const cleanupBatchQueue = async (
 
 /**
  * Synchronizes un-synced events, anchors, and presence intervals for a match in a single batch.
+ * When `teamId` is provided, only time anchors belonging to that team are included.
  */
 export const syncMatchBatch = async (
   matchId: string,
+  teamId?: string,
 ): Promise<MatchSyncBatchResponse> => {
   if (!matchId?.trim()) {
     throw new Error("Match ID is required for batch synchronization.");
   }
   const normalizedMatchId = matchId.trim();
 
-  const requestPayload = await fetchAndFormatBatchPayloads(normalizedMatchId);
+  const requestPayload = await fetchAndFormatBatchPayloads(
+    normalizedMatchId,
+    teamId,
+  );
   const batchData = await postSyncBatch(normalizedMatchId, requestPayload);
 
   const syncedEventIds = batchData?.syncedEventIds ?? [];
@@ -610,7 +733,7 @@ export const markEntitiesSynced = async (
     await syncPresences(payload, targetStatus);
   } else if (endpoint.includes("/events")) {
     await syncEvents(endpoint, payload, targetStatus);
-  } else if (endpoint.includes("/anchors")) {
+  } else if (endpoint.includes(ANCHORS_ENDPOINT_SUFFIX)) {
     await syncAnchors(endpoint, payload, targetStatus);
   }
 };
@@ -619,7 +742,9 @@ export const markPresencesSynced = markEntitiesSynced;
 
 const isBatchableEndpoint = (actionType: string, endpoint: string): boolean => {
   if (actionType !== "POST") return false;
-  return endpoint.endsWith("/events") || endpoint.endsWith("/anchors");
+  return (
+    endpoint.endsWith("/events") || endpoint.endsWith(ANCHORS_ENDPOINT_SUFFIX)
+  );
 };
 
 const parsePayload = (payloadStr: string): unknown => {
@@ -638,7 +763,7 @@ const resolveEventTeamId = async (
   if (typeof lineupId === "string" && db?.matchlineups && db?.playerrosters) {
     if (lineupTeamCache?.has(lineupId)) {
       const cached = lineupTeamCache.get(lineupId);
-      return cached ?? "UNRESOLVED";
+      return cached ?? UNRESOLVED_TEAM_RESULT;
     }
 
     const lineup = await db.matchlineups.get(lineupId);
@@ -650,14 +775,14 @@ const resolveEventTeamId = async (
       }
     }
     lineupTeamCache?.set(lineupId, null);
-    return "UNRESOLVED";
+    return UNRESOLVED_TEAM_RESULT;
   }
 
   if ("matchLineupId" in event && event.matchLineupId !== undefined) {
-    return "UNRESOLVED";
+    return UNRESOLVED_TEAM_RESULT;
   }
 
-  return "NO_LINEUP";
+  return NO_LINEUP_TEAM_RESULT;
 };
 
 const resolveSingleEventTeamId = async (
@@ -665,7 +790,7 @@ const resolveSingleEventTeamId = async (
   lineupTeamCache?: Map<string, string | null>,
 ): Promise<string> => {
   if (typeof item !== "object" || item === null) {
-    return "UNRESOLVED";
+    return UNRESOLVED_TEAM_RESULT;
   }
   return resolveEventTeamId(item as Record<string, unknown>, lineupTeamCache);
 };
@@ -675,28 +800,78 @@ const resolveBatchTeamId = async (
   lineupTeamCache?: Map<string, string | null>,
 ): Promise<string> => {
   const eventsList = Array.isArray(payload) ? payload : [payload];
-  if (eventsList.length === 0) return "NO_LINEUP";
+  if (eventsList.length === 0) return NO_LINEUP_TEAM_RESULT;
 
   let commonTeamId: string | null = null;
 
   for (const item of eventsList) {
     const result = await resolveSingleEventTeamId(item, lineupTeamCache);
-    if (result === "UNRESOLVED") return "UNRESOLVED";
-    if (result === "NO_LINEUP") continue;
+    if (result === UNRESOLVED_TEAM_RESULT) return UNRESOLVED_TEAM_RESULT;
+    if (result === NO_LINEUP_TEAM_RESULT) continue;
 
     if (commonTeamId === null) {
       commonTeamId = result;
     } else if (commonTeamId !== result) {
-      return "UNRESOLVED";
+      return UNRESOLVED_TEAM_RESULT;
     }
   }
 
-  return commonTeamId ?? "NO_LINEUP";
+  return commonTeamId ?? NO_LINEUP_TEAM_RESULT;
 };
+
+const extractAnchorTeamId = (item: unknown): string | undefined => {
+  if (typeof item !== "object" || item === null) return undefined;
+  const { teamId } = item as { teamId?: unknown };
+  return typeof teamId === "string" && teamId.trim()
+    ? teamId.trim()
+    : undefined;
+};
+
+/**
+ * Resolves the single team key shared by every anchor in a queued payload.
+ * Returns `UNRESOLVED` when the payload mixes anchors of different teams.
+ */
+export const resolveAnchorBatchTeamKey = (payload: unknown): string => {
+  const anchors = Array.isArray(payload) ? payload : [payload];
+  const teamKeys = new Set(
+    anchors.map((item) => extractAnchorTeamId(item) ?? NO_ANCHOR_TEAM_RESULT),
+  );
+  if (teamKeys.size !== 1) return UNRESOLVED_TEAM_RESULT;
+  const [teamKey] = teamKeys;
+  return teamKey;
+};
+
+/**
+ * Resolves the team grouping key used to keep batched queue items scoped to one team.
+ * Returns `null` when the endpoint does not require team-scoped batching.
+ */
+const resolveTeamResultForEndpoint = async (
+  endpoint: string,
+  payload: unknown,
+  cache?: Map<string, string | null>,
+): Promise<string | null> => {
+  if (endpoint.endsWith(ANCHORS_ENDPOINT_SUFFIX)) {
+    return resolveAnchorBatchTeamKey(payload);
+  }
+  if (!endpoint.includes("/teams/")) return null;
+  try {
+    return await resolveBatchTeamId(payload, cache);
+  } catch {
+    return UNRESOLVED_TEAM_RESULT;
+  }
+};
+
+const areTeamResultsCompatible = (
+  currentTeamResult: string,
+  nextTeamResult: string | null,
+): boolean =>
+  currentTeamResult !== UNRESOLVED_TEAM_RESULT &&
+  nextTeamResult !== UNRESOLVED_TEAM_RESULT &&
+  currentTeamResult === nextTeamResult;
 
 const isNextItemCompatible = async (
   currentItem: SyncQueueItem,
-  currentTeamResult: string,
+  currentTeamResult: string | null,
   nextItem: SyncQueueItem,
   lineupTeamCache?: Map<string, string | null>,
 ): Promise<{ compatible: boolean; payload: unknown }> => {
@@ -712,37 +887,18 @@ const isNextItemCompatible = async (
     return { compatible: false, payload: null };
   }
 
-  if (currentItem.endpoint.includes("/teams/")) {
-    let nextTeamResult: string;
-    try {
-      nextTeamResult = await resolveBatchTeamId(nextPayload, lineupTeamCache);
-    } catch {
-      nextTeamResult = "UNRESOLVED";
-    }
-
-    if (
-      currentTeamResult === "UNRESOLVED" ||
-      nextTeamResult === "UNRESOLVED" ||
-      currentTeamResult !== nextTeamResult
-    ) {
+  if (currentTeamResult !== null) {
+    const nextTeamResult = await resolveTeamResultForEndpoint(
+      currentItem.endpoint,
+      nextPayload,
+      lineupTeamCache,
+    );
+    if (!areTeamResultsCompatible(currentTeamResult, nextTeamResult)) {
       return { compatible: false, payload: null };
     }
   }
 
   return { compatible: true, payload: nextPayload };
-};
-
-const getInitialTeamResult = async (
-  endpoint: string,
-  payload: unknown,
-  cache?: Map<string, string | null>,
-): Promise<string> => {
-  if (!endpoint.includes("/teams/")) return "NO_LINEUP";
-  try {
-    return await resolveBatchTeamId(payload, cache);
-  } catch {
-    return "UNRESOLVED";
-  }
 };
 
 /**
@@ -759,7 +915,7 @@ const collectBatch = async (
     return { batchItems: [currentItem], effectivePayload: currentPayload };
   }
 
-  const currentTeamResult = await getInitialTeamResult(
+  const currentTeamResult = await resolveTeamResultForEndpoint(
     currentItem.endpoint,
     currentPayload,
     lineupTeamCache,
@@ -846,8 +1002,8 @@ const normalizeTeamEndpoint = async (
       cache?.lineupTeamCache,
     );
     if (
-      resolvedTeamResult === "UNRESOLVED" ||
-      resolvedTeamResult === "NO_LINEUP"
+      resolvedTeamResult === UNRESOLVED_TEAM_RESULT ||
+      resolvedTeamResult === NO_LINEUP_TEAM_RESULT
     ) {
       return await resolveFallbackTeamEndpoint(endpoint, cache);
     }
@@ -899,36 +1055,69 @@ const isUnrecoverableStatus = (status?: number): boolean => {
   return UNRECOVERABLE_STATUS_CODES.has(status);
 };
 
+const deleteBatchQueueItems = async (
+  batchItems: SyncQueueItem[],
+): Promise<void> => {
+  await Promise.all(
+    batchItems.map(async (item) => {
+      if (item.id !== undefined && db.syncQueue) {
+        await db.syncQueue.delete(item.id);
+      }
+    }),
+  );
+};
+
+/**
+ * Purge fallback without a transaction: if finalization locks the match while
+ * entities are being marked terminal, revert them and keep the queue items.
+ */
+const purgeWithoutTransaction = async (
+  batchItems: SyncQueueItem[],
+  endpoint: string,
+  payload: unknown,
+  status?: number,
+): Promise<void> => {
+  assertPurgeNotSupersededByFinalization(status, endpoint);
+  await markEntitiesSynced(endpoint, payload, -1);
+
+  if (shouldRetainRejectedBatch(status, endpoint)) {
+    await markEntitiesSynced(endpoint, payload, 0);
+    throw new PurgeAbortedForFinalizationError(endpoint);
+  }
+
+  await deleteBatchQueueItems(batchItems);
+};
+
 const purgeBatchFromSyncQueue = async (
   batchItems: SyncQueueItem[],
   endpoint: string,
   payload: unknown,
+  status?: number,
 ): Promise<void> => {
   if (!db) return;
 
-  const performPurge = async (): Promise<void> => {
-    await markEntitiesSynced(endpoint, payload, -1);
+  if (typeof db.transaction !== "function") {
+    await purgeWithoutTransaction(batchItems, endpoint, payload, status);
+    return;
+  }
 
-    await Promise.all(
-      batchItems.map(async (item) => {
-        if (item.id !== undefined && db.syncQueue) {
-          await db.syncQueue.delete(item.id);
-        }
-      }),
-    );
+  // The finalization lock is rechecked between steps. Throwing aborts the
+  // "rw" transaction, which rolls back both `isSynced: -1` and queue deletes.
+  const performPurge = async (): Promise<void> => {
+    assertPurgeNotSupersededByFinalization(status, endpoint);
+    await markEntitiesSynced(endpoint, payload, -1);
+    assertPurgeNotSupersededByFinalization(status, endpoint);
+    await deleteBatchQueueItems(batchItems);
+    assertPurgeNotSupersededByFinalization(status, endpoint);
   };
 
-  if (typeof db.transaction === "function") {
-    const tables = [
-      db.playerpresences,
-      db.gameevents,
-      db.timeanchors,
-      db.syncQueue,
-    ].filter(Boolean);
-    await db.transaction("rw", tables, performPurge);
-  } else {
-    await performPurge();
-  }
+  const tables = [
+    db.playerpresences,
+    db.gameevents,
+    db.timeanchors,
+    db.syncQueue,
+  ].filter(Boolean);
+  await db.transaction("rw", tables, performPurge);
 };
 
 const finalizeBatchSync = async (
@@ -982,9 +1171,15 @@ const handleUnrecoverableError = async (
     `Unrecoverable sync error (${status ?? "unknown"}) for endpoint ${endpoint}. Purging batch from syncQueue.`,
   );
   try {
-    await purgeBatchFromSyncQueue(batchItems, endpoint, payload);
+    await purgeBatchFromSyncQueue(batchItems, endpoint, payload, status);
     return { syncedCount: 0, shouldContinue: true };
   } catch (purgeErr) {
+    if (purgeErr instanceof PurgeAbortedForFinalizationError) {
+      console.warn(
+        `Sync purge aborted for endpoint ${endpoint} because its match is being finalized. Keeping the batch queued.`,
+      );
+      return { syncedCount: 0, shouldContinue: false };
+    }
     console.error(
       `Failed to purge unrecoverable batch for endpoint ${endpoint}:`,
       purgeErr,
@@ -1001,7 +1196,16 @@ const evaluateResponseStatus = async (
   currentItem: SyncQueueItem,
   effectivePayload: unknown,
   batchItems: SyncQueueItem[],
+  options?: ProcessSyncQueueOptions,
 ): Promise<BatchResult | null> => {
+  if (shouldRetainRejectedBatch(status, currentItem.endpoint, options)) {
+    return retainRejectedBatch(
+      new SyncQueueAbortError(currentItem.endpoint, status),
+      currentItem.endpoint,
+      options,
+    );
+  }
+
   if (isSuccessStatus(status)) {
     const syncedCount = await finalizeBatchSync(
       currentItem.endpoint,
@@ -1028,6 +1232,7 @@ const processSyncBatch = async (
   effectivePayload: unknown,
   batchItems: SyncQueueItem[],
   cache?: SyncCacheContext,
+  options?: ProcessSyncQueueOptions,
 ): Promise<BatchResult> => {
   try {
     const targetEndpoint = await normalizeTeamEndpoint(
@@ -1037,7 +1242,7 @@ const processSyncBatch = async (
       cache,
     );
 
-    if (targetEndpoint === "UNRESOLVED") {
+    if (targetEndpoint === UNRESOLVED_TEAM_RESULT) {
       return { syncedCount: 0, shouldContinue: false };
     }
 
@@ -1053,6 +1258,7 @@ const processSyncBatch = async (
       currentItem,
       effectivePayload,
       batchItems,
+      options,
     );
 
     if (evaluatedResult) {
@@ -1062,6 +1268,10 @@ const processSyncBatch = async (
     return { syncedCount: 0, shouldContinue: false };
   } catch (err) {
     const status = extractErrorStatus(err);
+
+    if (shouldRetainRejectedBatch(status, currentItem.endpoint, options)) {
+      return retainRejectedBatch(err, currentItem.endpoint, options);
+    }
 
     if (isUnrecoverableStatus(status)) {
       return handleUnrecoverableError(
@@ -1081,74 +1291,135 @@ const processSyncBatch = async (
 };
 
 /**
- * Processes pending syncQueue items with batching for consecutive identical POST endpoints.
- * Optionally scopes execution to a specific match via targetMatchId.
+ * Waits until no queue flush is in flight. Re-checks after each settled run,
+ * because another flush may start before this caller resumes.
  */
-export const processSyncQueue = async (
+export const waitForActiveSyncRun = (): Promise<void> => {
+  const current = activeSyncRun;
+  if (!current) {
+    return Promise.resolve();
+  }
+  return current.catch(() => undefined).then(() => waitForActiveSyncRun());
+};
+
+/**
+ * Claims the runner synchronously and starts a flush. Claiming before any
+ * queue work starts means a re-entrant call made from inside the flush still
+ * sees the runner as busy.
+ */
+const startSyncRun = (
   targetMatchId?: string,
+  options?: ProcessSyncQueueOptions,
 ): Promise<number> => {
-  if (isSyncing || !navigator.onLine || !db?.syncQueue) {
-    return 0;
+  if (!navigator.onLine || !db?.syncQueue) {
+    return Promise.resolve(0);
   }
 
-  isSyncing = true;
+  const run = Promise.resolve()
+    .then(() => runSyncQueue(targetMatchId, options))
+    .finally(() => {
+      activeSyncRun = null;
+    });
+  activeSyncRun = run;
+  return run;
+};
+
+/**
+ * Runs an opt-in flush once the runner is free. It re-checks after every
+ * wait and claims the runner synchronously, so concurrent opt-in callers each
+ * get their own pass in turn.
+ */
+const enqueueOptInSyncRun = (
+  targetMatchId?: string,
+  options?: ProcessSyncQueueOptions,
+): Promise<number> => {
+  const current = activeSyncRun;
+  if (current) {
+    return current
+      .catch(() => undefined)
+      .then(() => enqueueOptInSyncRun(targetMatchId, options));
+  }
+  return startSyncRun(targetMatchId, options);
+};
+
+/**
+ * Processes pending syncQueue items with batching for consecutive identical POST endpoints.
+ * Optionally scopes execution to a specific match via targetMatchId.
+ * Pass `abortOnConflictOrForbidden` to keep `403`/`409` rejections queued
+ * and rethrow them. Such callers wait for an in-flight flush and then run
+ * their own pass. Default callers return `0` immediately while a flush runs.
+ */
+export const processSyncQueue = (
+  targetMatchId?: string,
+  options?: ProcessSyncQueueOptions,
+): Promise<number> => {
+  if (options?.abortOnConflictOrForbidden === true) {
+    return enqueueOptInSyncRun(targetMatchId, options);
+  }
+
+  if (activeSyncRun) {
+    return Promise.resolve(0);
+  }
+
+  return startSyncRun(targetMatchId, options);
+};
+
+const runSyncQueue = async (
+  targetMatchId?: string,
+  options?: ProcessSyncQueueOptions,
+): Promise<number> => {
   let processedCount = 0;
 
   const lineupTeamCache = new Map<string, string | null>();
   const matchRecordCache = new Map<string, MatchTeamData | null>();
   const cache: SyncCacheContext = { lineupTeamCache, matchRecordCache };
 
-  try {
-    let pendingItems = (await db.syncQueue
-      .orderBy("id")
-      .toArray()) as SyncQueueItem[];
+  let pendingItems = (await db.syncQueue
+    .orderBy("id")
+    .toArray()) as SyncQueueItem[];
 
-    if (targetMatchId?.trim()) {
-      const prefix = `/Matches/${targetMatchId.trim()}/`;
-      pendingItems = pendingItems.filter((item) =>
-        item.endpoint?.startsWith(prefix),
-      );
+  if (targetMatchId?.trim()) {
+    const prefix = `/Matches/${targetMatchId.trim()}/`;
+    pendingItems = pendingItems.filter((item) =>
+      item.endpoint?.startsWith(prefix),
+    );
+  }
+
+  let i = 0;
+
+  while (i < pendingItems.length) {
+    if (!navigator.onLine) break;
+
+    const currentItem = pendingItems[i];
+    const currentPayload = parsePayload(currentItem.payload);
+
+    if (currentPayload === null) {
+      console.error(`Invalid JSON payload in syncQueue item ${currentItem.id}`);
+      break;
     }
 
-    let i = 0;
+    const { batchItems, effectivePayload } = await collectBatch(
+      pendingItems,
+      i,
+      currentItem,
+      currentPayload,
+      lineupTeamCache,
+    );
 
-    while (i < pendingItems.length) {
-      if (!navigator.onLine) break;
+    const { syncedCount, shouldContinue } = await processSyncBatch(
+      currentItem,
+      effectivePayload,
+      batchItems,
+      cache,
+      options,
+    );
 
-      const currentItem = pendingItems[i];
-      const currentPayload = parsePayload(currentItem.payload);
-
-      if (currentPayload === null) {
-        console.error(
-          `Invalid JSON payload in syncQueue item ${currentItem.id}`,
-        );
-        break;
-      }
-
-      const { batchItems, effectivePayload } = await collectBatch(
-        pendingItems,
-        i,
-        currentItem,
-        currentPayload,
-        lineupTeamCache,
-      );
-
-      const { syncedCount, shouldContinue } = await processSyncBatch(
-        currentItem,
-        effectivePayload,
-        batchItems,
-        cache,
-      );
-
-      processedCount += syncedCount;
-      if (!shouldContinue) {
-        break;
-      }
-
-      i += batchItems.length;
+    processedCount += syncedCount;
+    if (!shouldContinue) {
+      break;
     }
-  } finally {
-    isSyncing = false;
+
+    i += batchItems.length;
   }
 
   return processedCount;

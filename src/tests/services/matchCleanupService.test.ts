@@ -284,6 +284,73 @@ describe("Match Cleanup Service", () => {
     });
   });
 
+  describe("team-scoped anchor cleanup", () => {
+    const matchId = "match-dual";
+    const homeAnchors = [
+      { id: "home-a1", matchId, teamId: "team-home", isSynced: 1 },
+      { id: "home-a2", matchId, teamId: "team-home", isSynced: 1 },
+    ];
+    const guestAnchors = [
+      { id: "guest-a1", matchId, teamId: "team-guest", isSynced: 0 },
+    ];
+
+    const mockAnchorIndexes = () => {
+      const equalsByIndex = new Map<string, ReturnType<typeof vi.fn>>();
+      vi.mocked(db.timeanchors.where).mockImplementation(((index: string) => {
+        const equals = vi.fn().mockReturnValue({
+          toArray: vi
+            .fn()
+            .mockResolvedValue(
+              index === "[matchId+teamId]"
+                ? homeAnchors
+                : [...homeAnchors, ...guestAnchors],
+            ),
+        });
+        equalsByIndex.set(index, equals);
+        return { equals };
+      }) as unknown as typeof db.timeanchors.where);
+      return equalsByIndex;
+    };
+
+    it("checks and deletes only the given team's anchors when teamId is provided", async () => {
+      const equalsByIndex = mockAnchorIndexes();
+
+      await deleteMatchLocally(matchId, { teamId: " team-home " });
+
+      expect(db.timeanchors.where).toHaveBeenCalledWith("[matchId+teamId]");
+      expect(db.timeanchors.where).not.toHaveBeenCalledWith("matchId");
+      expect(equalsByIndex.get("[matchId+teamId]")).toHaveBeenCalledWith([
+        matchId,
+        "team-home",
+      ]);
+      expect(db.timeanchors.bulkDelete).toHaveBeenCalledWith([
+        "home-a1",
+        "home-a2",
+      ]);
+    });
+
+    it("keeps full-match anchor validation when teamId is omitted", async () => {
+      mockAnchorIndexes();
+
+      await expect(deleteMatchLocally(matchId)).rejects.toThrow(/anchors: 1/);
+
+      expect(db.timeanchors.where).toHaveBeenCalledWith("matchId");
+      expect(db.timeanchors.bulkDelete).not.toHaveBeenCalled();
+    });
+
+    it("deletes every anchor of the match when forced without teamId", async () => {
+      mockAnchorIndexes();
+
+      await deleteMatchLocally(matchId, { force: true });
+
+      expect(db.timeanchors.bulkDelete).toHaveBeenCalledWith([
+        "home-a1",
+        "home-a2",
+        "guest-a1",
+      ]);
+    });
+  });
+
   describe("clearAllLocalMatchData", () => {
     it("clears all match tables and removes match items from syncQueue", async () => {
       const mockSyncItems = [

@@ -30,6 +30,7 @@ vi.mock("react-redux", () => ({
 
 vi.mock("../../../services/syncService", () => ({
   processSyncQueue: vi.fn().mockResolvedValue(0),
+  waitForActiveSyncRun: vi.fn().mockResolvedValue(undefined),
 }));
 
 const mockCount = vi.fn().mockResolvedValue(0);

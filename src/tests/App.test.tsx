@@ -86,6 +86,7 @@ vi.mock("../services/hydrationService", () => ({
 
 vi.mock("../services/syncService", () => ({
   processSyncQueue: vi.fn().mockResolvedValue(0),
+  waitForActiveSyncRun: vi.fn().mockResolvedValue(undefined),
 }));
 
 vi.mock("../services/eventDefinitionService", () => ({
@@ -372,7 +373,10 @@ describe("App Bootstrapping Component", () => {
 
     await waitFor(() => {
       expect(hydrateMatchData).not.toHaveBeenCalled();
-      expect(getMatchRecoveryState).toHaveBeenCalledWith("m-interrupted");
+      expect(getMatchRecoveryState).toHaveBeenCalledWith(
+        "m-interrupted",
+        "team-home-99",
+      );
       expect(recoverRecentActions).toHaveBeenCalledWith("m-interrupted");
       expect(store.getState().presence.currentPeriod).toBe(2);
       expect(store.getState().presence.activePlayersLimit).toBe(5);
@@ -520,6 +524,7 @@ describe("App Bootstrapping Component", () => {
       expect(hydrateMatchData).not.toHaveBeenCalled();
       expect(getMatchRecoveryState).toHaveBeenCalledWith(
         "m-interrupted-failed",
+        "team-home-99",
       );
       expect(store.getState().match.activeMatchId).toBeNull();
       expect(store.getState().match.activeTeamId).toBeNull();
@@ -650,7 +655,10 @@ describe("App Bootstrapping Component", () => {
     fireEvent.click(screen.getByRole("button", { name: /Resume Match/i }));
 
     await waitFor(() => {
-      expect(getMatchRecoveryState).toHaveBeenCalledWith("m-interrupted-stale");
+      expect(getMatchRecoveryState).toHaveBeenCalledWith(
+        "m-interrupted-stale",
+        "team-home-99",
+      );
     });
 
     mockIsAuthenticated = true;

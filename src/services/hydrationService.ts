@@ -1,4 +1,5 @@
 import { apiClient } from "../api/client";
+import type { components } from "../api/types";
 import { sportService } from "./sportService";
 import { saveEventDefinitionsToDb } from "../db/eventService";
 import { db } from "../db/ttaDatabase";
@@ -42,15 +43,103 @@ const syncLineups = async (matchId: string, lineups?: MatchLineupLookup[]) => {
   }
 };
 
-const syncAnchors = async (matchId: string, anchors?: TimeAnchor[]) => {
+/** Anchor payload returned by `GET /Matches/{matchId}/anchors?teamId=...`. */
+export type TimeAnchorResponse = components["schemas"]["TimeAnchorResponse"];
+type TimeAnchorType = components["schemas"]["TimeAnchorType"];
+
+const MATCH_TEAM_INDEX = "[matchId+teamId]";
+
+/** Maps the OpenAPI `TimeAnchorType` enum onto the numeric Dexie type. */
+const LOCAL_ANCHOR_TYPE_BY_API_TYPE: Readonly<Record<TimeAnchorType, number>> =
+  {
+    PeriodStart: 0,
+    PeriodEnd: 1,
+    StoppageStart: 2,
+    StoppageEnd: 3,
+  };
+
+const LOCAL_ANCHOR_TYPES: ReadonlySet<number> = new Set(
+  Object.values(LOCAL_ANCHOR_TYPE_BY_API_TYPE),
+);
+
+/**
+ * Local-only sequence number for hydrated anchors. Hydrated anchors tie on it
+ * and fall back to timestamp ordering, while locally logged anchors (>= 1)
+ * always sort after them.
+ */
+const HYDRATED_ANCHOR_SEQUENCE_NUMBER = 0;
+
+/**
+ * Resolves the numeric local anchor type from the OpenAPI string enum, while
+ * still accepting legacy numeric payloads.
+ */
+const resolveLocalAnchorType = (
+  type: TimeAnchorType | number | undefined,
+): number | undefined => {
+  if (typeof type === "number") {
+    return LOCAL_ANCHOR_TYPES.has(type) ? type : undefined;
+  }
+  return type === undefined ? undefined : LOCAL_ANCHOR_TYPE_BY_API_TYPE[type];
+};
+
+/**
+ * Maps a `TimeAnchorResponse` into a synced Dexie `TimeAnchor` for the given
+ * team. Returns `null` for anchors of another team or incomplete payloads.
+ * A missing `teamId` (legacy response) inherits the hydration team.
+ */
+export const mapTimeAnchorResponseToLocal = (
+  anchor: TimeAnchorResponse,
+  matchId: string,
+  teamId: string,
+): TimeAnchor | null => {
+  if (anchor.teamId && anchor.teamId !== teamId) return null;
+
+  const type = resolveLocalAnchorType(anchor.type);
+  if (
+    !anchor.id ||
+    type === undefined ||
+    anchor.periodNumber === undefined ||
+    !anchor.timestamp
+  ) {
+    return null;
+  }
+
+  return {
+    id: anchor.id,
+    matchId: anchor.matchId ?? matchId,
+    teamId,
+    periodNumber: anchor.periodNumber,
+    type,
+    timestamp: anchor.timestamp,
+    sequenceNumber: HYDRATED_ANCHOR_SEQUENCE_NUMBER,
+    isSynced: 1,
+  };
+};
+
+const isTimeAnchor = (anchor: TimeAnchor | null): anchor is TimeAnchor =>
+  anchor !== null;
+
+const syncAnchors = async (
+  matchId: string,
+  teamId: string,
+  anchors?: TimeAnchorResponse[],
+) => {
   if (!anchors) return;
+  const normalizedTeamId = teamId.trim();
+  if (!normalizedTeamId) return;
+
   await db.timeanchors
-    .where("matchId")
-    .equals(matchId)
+    .where(MATCH_TEAM_INDEX)
+    .equals([matchId, normalizedTeamId])
     .and((a) => a.isSynced === 1 || a.isSynced === -1)
     .delete();
-  if (anchors.length > 0) {
-    const syncedAnchors = anchors.map((a) => ({ ...a, isSynced: 1 }));
+
+  const syncedAnchors = anchors
+    .map((anchor) =>
+      mapTimeAnchorResponseToLocal(anchor, matchId, normalizedTeamId),
+    )
+    .filter(isTimeAnchor);
+  if (syncedAnchors.length > 0) {
     await db.timeanchors.bulkPut(syncedAnchors);
   }
 };
@@ -243,12 +332,18 @@ export const checkUnfinishedMatch = async (
   };
 };
 
-const recoverPeriodFromAnchors = async (matchId: string): Promise<number> => {
+const recoverPeriodFromAnchors = async (
+  matchId: string,
+  teamId?: string,
+): Promise<number> => {
   if (!db?.timeanchors) return 1;
-  const anchors = await db.timeanchors
-    .where("matchId")
-    .equals(matchId)
-    .toArray();
+  const normalizedTeamId = teamId?.trim();
+  const anchors = normalizedTeamId
+    ? await db.timeanchors
+        .where(MATCH_TEAM_INDEX)
+        .equals([matchId, normalizedTeamId])
+        .toArray()
+    : await db.timeanchors.where("matchId").equals(matchId).toArray();
 
   return anchors.length > 0
     ? Math.max(...anchors.map((a) => a.periodNumber))
@@ -363,6 +458,7 @@ const recoverSportConfigurationLimits = async (
 
 export const getMatchRecoveryState = async (
   matchId: string,
+  teamId?: string,
 ): Promise<{
   recoveredPeriod: number;
   activePlayersLimit: number;
@@ -371,7 +467,7 @@ export const getMatchRecoveryState = async (
 }> => {
   try {
     const [period, limits] = await Promise.all([
-      recoverPeriodFromAnchors(matchId),
+      recoverPeriodFromAnchors(matchId, teamId),
       recoverSportConfigurationLimits(matchId),
     ]);
 
@@ -681,7 +777,7 @@ const verifyAndStoreMatch = async (
 
 interface HydrationPayloads {
   lineups?: MatchLineupLookup[];
-  anchors?: TimeAnchor[];
+  anchors?: TimeAnchorResponse[];
   presence?: PlayerPresence[];
   events?: GameEvent[];
   definitions?: EventDefinitionResponse[];
@@ -689,6 +785,7 @@ interface HydrationPayloads {
 
 const persistHydrationPayloads = async (
   matchId: string,
+  teamId: string | undefined,
   sportId: string | undefined,
   payloads: HydrationPayloads,
   userId?: string,
@@ -704,7 +801,9 @@ const persistHydrationPayloads = async (
   ]);
 
   await syncLineups(matchId, payloads.lineups);
-  await syncAnchors(matchId, payloads.anchors);
+  if (teamId) {
+    await syncAnchors(matchId, teamId, payloads.anchors);
+  }
   await syncPresence(matchLineupIds, payloads.presence);
   await syncEvents(matchLineupIds, payloads.events);
 
@@ -781,6 +880,7 @@ const executeMatchTransaction = async (
 
       await persistHydrationPayloads(
         matchId,
+        teamId,
         tournament?.sportId ?? sportConfig?.sportId,
         payloads,
         userId,
@@ -811,7 +911,9 @@ export const hydrateMatchData = async (
       apiClient.get<MatchLineupLookup[]>(
         `/Matches/${matchId}/teams/${teamId}/lineup`,
       ),
-      apiClient.get<TimeAnchor[]>(`/Matches/${matchId}/anchors`),
+      apiClient.get<TimeAnchorResponse[]>(
+        `/Matches/${matchId}/anchors?teamId=${encodeURIComponent(teamId)}`,
+      ),
       apiClient.get<PlayerPresence[]>(`/Matches/${matchId}/presence`),
       apiClient.get<GameEvent[]>(`/Matches/${matchId}/events`),
       apiClient.get<EventDefinitionResponse[]>(

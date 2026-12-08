@@ -176,7 +176,7 @@ export function useAppSession() {
         activePlayersLimit,
         maxPersonalFouls,
         refreshPromise,
-      } = await getMatchRecoveryState(matchId);
+      } = await getMatchRecoveryState(matchId, teamId);
 
       if (
         isStaleRecoverySession(
