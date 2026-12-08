@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useId } from "react";
 import type { SportLookup } from "../../../db/ttaDatabase";
 import type { TournamentResponse } from "../../../services/tournamentService";
 import {
@@ -63,12 +63,29 @@ const TournamentCard: React.FC<TournamentCardProps> = ({
   </li>
 );
 
-const TournamentListContent: React.FC<TournamentListViewProps> = (props) => {
-  const { sports, tournaments, isLoading, errorMessage, userSub } = props;
+type TournamentListContentProps = Pick<
+  TournamentListViewProps,
+  | "sports"
+  | "tournaments"
+  | "isLoading"
+  | "errorMessage"
+  | "userSub"
+  | "onRetry"
+  | "onSelectTournament"
+>;
 
+const TournamentListContent: React.FC<TournamentListContentProps> = ({
+  sports,
+  tournaments,
+  isLoading,
+  errorMessage,
+  userSub,
+  onRetry,
+  onSelectTournament,
+}) => {
   if (isLoading) return <LoadingState message="Loading tournaments..." />;
   if (errorMessage) {
-    return <ErrorState message={errorMessage} onRetry={props.onRetry} />;
+    return <ErrorState message={errorMessage} onRetry={onRetry} />;
   }
   if (tournaments.length === 0) {
     return <EmptyState message="No tournaments found." />;
@@ -82,7 +99,7 @@ const TournamentListContent: React.FC<TournamentListViewProps> = (props) => {
           tournament={tournament}
           sportName={resolveSportName(sports, tournament.sportId)}
           isOrganizer={isTournamentOrganizer(tournament, userSub)}
-          onSelect={props.onSelectTournament}
+          onSelect={onSelectTournament}
         />
       ))}
     </ul>
@@ -92,45 +109,68 @@ const TournamentListContent: React.FC<TournamentListViewProps> = (props) => {
 /**
  * Browsable list of tournaments with a sport discipline filter.
  */
-export const TournamentListView: React.FC<TournamentListViewProps> = (
-  props,
-) => (
-  <div className="w-full max-w-md mx-auto flex flex-col flex-1 p-4 bg-gray-950 text-gray-100 overflow-y-auto">
-    <header className="flex items-center justify-between pb-3 border-b border-gray-800 mb-4">
-      <h2 className="text-sm font-black uppercase text-purple-400 tracking-wider">
-        Tournaments
-      </h2>
-      <button
-        type="button"
-        onClick={props.onBackToMenu}
-        className="text-xs bg-gray-900 hover:bg-gray-800 text-gray-300 px-3 py-1 rounded border border-gray-700 transition-colors cursor-pointer"
-      >
-        Back to Menu
-      </button>
-    </header>
+export const TournamentListView: React.FC<TournamentListViewProps> = ({
+  sports,
+  selectedSportId,
+  tournaments,
+  isLoading,
+  errorMessage,
+  hasUnfinishedMatch,
+  userSub,
+  onSelectSport,
+  onRetry,
+  onSelectTournament,
+  onBackToMenu,
+}) => {
+  const sportFilterId = useId();
 
-    <div className="space-y-4">
-      {props.hasUnfinishedMatch && (
-        <UnfinishedMatchNotice message={UNFINISHED_MATCH_NOTICE} />
-      )}
-
-      <label className="flex flex-col gap-1 text-[10px] uppercase font-bold text-gray-400">
-        Sport discipline
-        <select
-          value={props.selectedSportId}
-          onChange={(event) => props.onSelectSport(event.target.value)}
-          className="px-3 py-2 bg-gray-900 border border-gray-700 rounded-lg text-xs text-gray-100 normal-case font-medium"
+  return (
+    <div className="w-full max-w-md mx-auto flex flex-col flex-1 p-4 bg-gray-950 text-gray-100 overflow-y-auto">
+      <header className="flex items-center justify-between pb-3 border-b border-gray-800 mb-4">
+        <h2 className="text-sm font-black uppercase text-purple-400 tracking-wider">
+          Tournaments
+        </h2>
+        <button
+          type="button"
+          onClick={onBackToMenu}
+          className="text-xs bg-gray-900 hover:bg-gray-800 text-gray-300 px-3 py-1 rounded border border-gray-700 transition-colors cursor-pointer"
         >
-          <option value={ALL_SPORTS_FILTER}>All Sports</option>
-          {props.sports.map((sport) => (
-            <option key={sport.id} value={sport.id}>
-              {sport.name}
-            </option>
-          ))}
-        </select>
-      </label>
+          Back to Menu
+        </button>
+      </header>
 
-      <TournamentListContent {...props} />
+      <div className="space-y-4">
+        {hasUnfinishedMatch && (
+          <UnfinishedMatchNotice message={UNFINISHED_MATCH_NOTICE} />
+        )}
+
+        <div className="flex flex-col gap-1 text-[10px] uppercase font-bold text-gray-400">
+          <label htmlFor={sportFilterId}>Sport discipline</label>
+          <select
+            id={sportFilterId}
+            value={selectedSportId}
+            onChange={(event) => onSelectSport(event.target.value)}
+            className="px-3 py-2 bg-gray-900 border border-gray-700 rounded-lg text-xs text-gray-100 normal-case font-medium"
+          >
+            <option value={ALL_SPORTS_FILTER}>All Sports</option>
+            {sports.map((sport) => (
+              <option key={sport.id} value={sport.id}>
+                {sport.name}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        <TournamentListContent
+          sports={sports}
+          tournaments={tournaments}
+          isLoading={isLoading}
+          errorMessage={errorMessage}
+          userSub={userSub}
+          onRetry={onRetry}
+          onSelectTournament={onSelectTournament}
+        />
+      </div>
     </div>
-  </div>
-);
+  );
+};

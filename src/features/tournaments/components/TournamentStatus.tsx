@@ -9,12 +9,9 @@ export interface ErrorStateProps extends StatusMessageProps {
 }
 
 export const LoadingState: React.FC<StatusMessageProps> = ({ message }) => (
-  <p
-    role="status"
-    className="p-3 text-xs text-gray-400 text-center bg-gray-900 border border-gray-800 rounded-xl"
-  >
+  <output className="block p-3 text-xs text-gray-400 text-center bg-gray-900 border border-gray-800 rounded-xl">
     {message}
-  </p>
+  </output>
 );
 
 export const EmptyState: React.FC<StatusMessageProps> = ({ message }) => (
