@@ -312,7 +312,7 @@ export const MainDashboard: React.FC<MainDashboardProps> = ({
 
         <button
           type="button"
-          onClick={() => dispatch(setCurrentView("TOURNAMENT_STUB"))}
+          onClick={() => dispatch(setCurrentView("TOURNAMENTS"))}
           className="p-4 bg-linear-to-r from-purple-900/40 to-fuchsia-900/40 hover:from-purple-900/60 hover:to-fuchsia-900/60 border border-purple-700/50 rounded-2xl text-left transition-all shadow-lg group cursor-pointer"
         >
           <div className="flex items-center justify-between mb-1">
@@ -324,8 +324,8 @@ export const MainDashboard: React.FC<MainDashboardProps> = ({
             </span>
           </div>
           <p className="text-[11px] text-gray-400 leading-tight">
-            Participate in club and team tournament structures. View policy
-            permissions and scopes.
+            Browse real tournaments, view team rosters and match lineups, and
+            select a team to track TTA.
           </p>
         </button>
       </div>

@@ -251,6 +251,7 @@ export function useAppSession() {
     currentView,
     activeMatchId,
     handleQuickStart,
+    handleStartMatch: handleQuickStart,
     handleResumeMatch,
   };
 }

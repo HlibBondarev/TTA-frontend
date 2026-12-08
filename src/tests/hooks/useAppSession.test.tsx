@@ -123,6 +123,17 @@ describe("useAppSession Custom Hook", () => {
     expect(event.defaultPrevented).toBe(true);
   });
 
+  it("should expose handleStartMatch as an alias of the shared match start flow", () => {
+    const store = createTestStore();
+    const { result } = renderHook(() => useAppSession(), {
+      wrapper: createWrapper(store),
+    });
+
+    expect(result.current.handleStartMatch).toBe(
+      result.current.handleQuickStart,
+    );
+  });
+
   it("should handle Quick Start flow correctly and dispatch match state", async () => {
     const store = createTestStore();
     const { result } = renderHook(() => useAppSession(), {
