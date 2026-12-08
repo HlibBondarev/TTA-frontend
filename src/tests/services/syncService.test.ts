@@ -8,6 +8,7 @@ import {
 } from "../../services/syncService";
 import { db } from "../../db/ttaDatabase";
 import { apiClient } from "../../api/client";
+import { matchLockService } from "../../services/matchLockService";
 
 vi.mock("../../api/client", () => ({
   apiClient: {
@@ -500,6 +501,109 @@ describe("Sync Engine Service", () => {
 
       vi.mocked(apiClient.post).mockResolvedValue({ status: 200 });
       await expect(processSyncQueue("m1")).resolves.toBeGreaterThan(0);
+    });
+
+    describe("overlapping background flush during finalization", () => {
+      afterEach(() => {
+        matchLockService.clearAllMatchLocks();
+      });
+
+      const deferBackgroundResponse = () => {
+        let settle: (outcome: { status: number }) => void = () => {};
+        vi.mocked(apiClient.post).mockImplementationOnce(
+          () =>
+            new Promise<never>((_resolve, reject) => {
+              settle = reject;
+            }),
+        );
+        return (outcome: { status: number }) => settle(outcome);
+      };
+
+      it.each([403, 409])(
+        "keeps a delayed background %i queued and lets the finalization flush observe it",
+        async (status) => {
+          const { mockModify } = arrangeQueue();
+          const consoleWarnSpy = vi
+            .spyOn(console, "warn")
+            .mockImplementation(() => {});
+          const rejectBackground = deferBackgroundResponse();
+
+          const backgroundFlush = processSyncQueue("m1");
+          await vi.waitFor(() => {
+            expect(apiClient.post).toHaveBeenCalledTimes(1);
+          });
+
+          matchLockService.lockMatchForFinalization("m1");
+          const finalizationRejection = { status, message: "Rejected again" };
+          vi.mocked(apiClient.post).mockRejectedValueOnce(
+            finalizationRejection,
+          );
+          const finalizationFlush = processSyncQueue("m1", {
+            abortOnConflictOrForbidden: true,
+          });
+
+          rejectBackground({ status });
+
+          await expect(backgroundFlush).resolves.toBe(0);
+          await expect(finalizationFlush).rejects.toBe(finalizationRejection);
+          expect(apiClient.post).toHaveBeenCalledTimes(2);
+          expect(mockModify).not.toHaveBeenCalled();
+          expect(db.syncQueue.delete).not.toHaveBeenCalled();
+          expect(consoleWarnSpy).toHaveBeenCalledWith(
+            "Sync rejected for endpoint /Matches/m1/anchors while its match is being finalized. Keeping the batch queued.",
+          );
+          consoleWarnSpy.mockRestore();
+        },
+      );
+
+      it("waits for an in-flight background flush before running the finalization pass", async () => {
+        arrangeQueue();
+        let resolveBackground: (value: { status: number }) => void = () => {};
+        vi.mocked(apiClient.post).mockImplementationOnce(
+          () =>
+            new Promise((resolve) => {
+              resolveBackground = resolve;
+            }),
+        );
+
+        const backgroundFlush = processSyncQueue("m1");
+        await vi.waitFor(() => {
+          expect(apiClient.post).toHaveBeenCalledTimes(1);
+        });
+
+        let finalizationSettled = false;
+        vi.mocked(apiClient.post).mockResolvedValue({ status: 200 });
+        const finalizationFlush = processSyncQueue("m1", {
+          abortOnConflictOrForbidden: true,
+        }).finally(() => {
+          finalizationSettled = true;
+        });
+
+        await Promise.resolve();
+        expect(finalizationSettled).toBe(false);
+
+        resolveBackground({ status: 200 });
+        await backgroundFlush;
+        await expect(finalizationFlush).resolves.toBeGreaterThan(0);
+        expect(apiClient.post).toHaveBeenCalledTimes(4);
+      });
+
+      it("still purges a background 403 for a match that is not being finalized", async () => {
+        const { mockModify } = arrangeQueue();
+        const consoleWarnSpy = vi
+          .spyOn(console, "warn")
+          .mockImplementation(() => {});
+        matchLockService.lockMatchForFinalization("another-match");
+        vi.mocked(apiClient.post)
+          .mockRejectedValueOnce({ status: 403 })
+          .mockResolvedValueOnce({ status: 200 });
+
+        await processSyncQueue("m1");
+
+        expect(mockModify).toHaveBeenCalledWith({ isSynced: -1 });
+        expect(db.syncQueue.delete).toHaveBeenCalledWith(11);
+        consoleWarnSpy.mockRestore();
+      });
     });
 
     it("still purges non-conflict unrecoverable statuses when the option is enabled", async () => {

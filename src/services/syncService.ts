@@ -4,13 +4,18 @@ import {
   UNRECOVERABLE_STATUS_CODES,
   extractErrorStatus,
 } from "../utils/syncErrorUtils";
+import { matchLockService } from "./matchLockService";
 
-let isSyncing = false;
+/** The queue flush in flight, if any. Only one flush runs at a time. */
+let activeSyncRun: Promise<number> | null = null;
 
 /**
- * Status codes that abort an opt-in queue flush instead of purging the batch.
+ * Status codes that are kept queued instead of purged when the flush opts in
+ * to aborting or the item's match is being finalized.
  */
 const CONFLICT_OR_FORBIDDEN_STATUS_CODES = new Set([403, 409]);
+
+const MATCH_ENDPOINT_PATTERN = /^\/Matches\/([^/?]+)/;
 
 export interface ProcessSyncQueueOptions {
   /**
@@ -38,13 +43,44 @@ export class SyncQueueAbortError extends Error {
   }
 }
 
-const shouldAbortOnStatus = (
+const isEndpointMatchLockedForFinalization = (endpoint: string): boolean => {
+  const matchId = MATCH_ENDPOINT_PATTERN.exec(endpoint)?.[1];
+  return matchId !== undefined && matchLockService.isMatchLocked(matchId);
+};
+
+/**
+ * A `403`/`409` must stay queued when the caller opted in to aborting, or when
+ * the item's match is locked for finalization. In the second case, a
+ * concurrent background flush must not purge an item that finalization still
+ * has to observe.
+ */
+const shouldRetainRejectedBatch = (
   status: number | undefined,
+  endpoint: string,
   options?: ProcessSyncQueueOptions,
 ): status is number =>
-  options?.abortOnConflictOrForbidden === true &&
   status !== undefined &&
-  CONFLICT_OR_FORBIDDEN_STATUS_CODES.has(status);
+  CONFLICT_OR_FORBIDDEN_STATUS_CODES.has(status) &&
+  (options?.abortOnConflictOrForbidden === true ||
+    isEndpointMatchLockedForFinalization(endpoint));
+
+/**
+ * Keeps a rejected batch queued with its entities unsynced. Opt-in callers get
+ * the error rethrown; other flushes stop so finalization can retry the item.
+ */
+const retainRejectedBatch = (
+  error: unknown,
+  endpoint: string,
+  options?: ProcessSyncQueueOptions,
+): BatchResult => {
+  if (options?.abortOnConflictOrForbidden === true) {
+    throw error;
+  }
+  console.warn(
+    `Sync rejected for endpoint ${endpoint} while its match is being finalized. Keeping the batch queued.`,
+  );
+  return { syncedCount: 0, shouldContinue: false };
+};
 
 export interface MatchSyncBatchResponse {
   syncedEventIds?: string[];
@@ -1100,8 +1136,12 @@ const evaluateResponseStatus = async (
   batchItems: SyncQueueItem[],
   options?: ProcessSyncQueueOptions,
 ): Promise<BatchResult | null> => {
-  if (shouldAbortOnStatus(status, options)) {
-    throw new SyncQueueAbortError(currentItem.endpoint, status);
+  if (shouldRetainRejectedBatch(status, currentItem.endpoint, options)) {
+    return retainRejectedBatch(
+      new SyncQueueAbortError(currentItem.endpoint, status),
+      currentItem.endpoint,
+      options,
+    );
   }
 
   if (isSuccessStatus(status)) {
@@ -1167,8 +1207,8 @@ const processSyncBatch = async (
   } catch (err) {
     const status = extractErrorStatus(err);
 
-    if (shouldAbortOnStatus(status, options)) {
-      throw err;
+    if (shouldRetainRejectedBatch(status, currentItem.endpoint, options)) {
+      return retainRejectedBatch(err, currentItem.endpoint, options);
     }
 
     if (isUnrecoverableStatus(status)) {
@@ -1189,78 +1229,101 @@ const processSyncBatch = async (
 };
 
 /**
+ * Waits until no queue flush is in flight. Loops because another flush may
+ * start between the previous one settling and this caller resuming.
+ */
+const waitForActiveSyncRun = async (): Promise<void> => {
+  while (activeSyncRun) {
+    await activeSyncRun.catch(() => undefined);
+  }
+};
+
+/**
  * Processes pending syncQueue items with batching for consecutive identical POST endpoints.
  * Optionally scopes execution to a specific match via targetMatchId.
  * Pass `abortOnConflictOrForbidden` to keep `403`/`409` rejections queued
- * and rethrow them.
+ * and rethrow them. Such callers wait for an in-flight flush and then run
+ * their own pass instead of returning early.
  */
 export const processSyncQueue = async (
   targetMatchId?: string,
   options?: ProcessSyncQueueOptions,
 ): Promise<number> => {
-  if (isSyncing || !navigator.onLine || !db?.syncQueue) {
+  if (options?.abortOnConflictOrForbidden === true) {
+    await waitForActiveSyncRun();
+  }
+
+  if (activeSyncRun || !navigator.onLine || !db?.syncQueue) {
     return 0;
   }
 
-  isSyncing = true;
+  // Claim the lock before any queue work starts, so a re-entrant call made
+  // synchronously from inside the flush still sees it.
+  const run = Promise.resolve()
+    .then(() => runSyncQueue(targetMatchId, options))
+    .finally(() => {
+      activeSyncRun = null;
+    });
+  activeSyncRun = run;
+  return run;
+};
+
+const runSyncQueue = async (
+  targetMatchId?: string,
+  options?: ProcessSyncQueueOptions,
+): Promise<number> => {
   let processedCount = 0;
 
   const lineupTeamCache = new Map<string, string | null>();
   const matchRecordCache = new Map<string, MatchTeamData | null>();
   const cache: SyncCacheContext = { lineupTeamCache, matchRecordCache };
 
-  try {
-    let pendingItems = (await db.syncQueue
-      .orderBy("id")
-      .toArray()) as SyncQueueItem[];
+  let pendingItems = (await db.syncQueue
+    .orderBy("id")
+    .toArray()) as SyncQueueItem[];
 
-    if (targetMatchId?.trim()) {
-      const prefix = `/Matches/${targetMatchId.trim()}/`;
-      pendingItems = pendingItems.filter((item) =>
-        item.endpoint?.startsWith(prefix),
-      );
+  if (targetMatchId?.trim()) {
+    const prefix = `/Matches/${targetMatchId.trim()}/`;
+    pendingItems = pendingItems.filter((item) =>
+      item.endpoint?.startsWith(prefix),
+    );
+  }
+
+  let i = 0;
+
+  while (i < pendingItems.length) {
+    if (!navigator.onLine) break;
+
+    const currentItem = pendingItems[i];
+    const currentPayload = parsePayload(currentItem.payload);
+
+    if (currentPayload === null) {
+      console.error(`Invalid JSON payload in syncQueue item ${currentItem.id}`);
+      break;
     }
 
-    let i = 0;
+    const { batchItems, effectivePayload } = await collectBatch(
+      pendingItems,
+      i,
+      currentItem,
+      currentPayload,
+      lineupTeamCache,
+    );
 
-    while (i < pendingItems.length) {
-      if (!navigator.onLine) break;
+    const { syncedCount, shouldContinue } = await processSyncBatch(
+      currentItem,
+      effectivePayload,
+      batchItems,
+      cache,
+      options,
+    );
 
-      const currentItem = pendingItems[i];
-      const currentPayload = parsePayload(currentItem.payload);
-
-      if (currentPayload === null) {
-        console.error(
-          `Invalid JSON payload in syncQueue item ${currentItem.id}`,
-        );
-        break;
-      }
-
-      const { batchItems, effectivePayload } = await collectBatch(
-        pendingItems,
-        i,
-        currentItem,
-        currentPayload,
-        lineupTeamCache,
-      );
-
-      const { syncedCount, shouldContinue } = await processSyncBatch(
-        currentItem,
-        effectivePayload,
-        batchItems,
-        cache,
-        options,
-      );
-
-      processedCount += syncedCount;
-      if (!shouldContinue) {
-        break;
-      }
-
-      i += batchItems.length;
+    processedCount += syncedCount;
+    if (!shouldContinue) {
+      break;
     }
-  } finally {
-    isSyncing = false;
+
+    i += batchItems.length;
   }
 
   return processedCount;
