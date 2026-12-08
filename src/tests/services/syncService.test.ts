@@ -5,8 +5,9 @@ import {
   markEntitiesSynced,
   resolveAnchorBatchTeamKey,
   SyncQueueAbortError,
+  waitForActiveSyncRun,
 } from "../../services/syncService";
-import { db } from "../../db/ttaDatabase";
+import { db, type TimeAnchor } from "../../db/ttaDatabase";
 import { apiClient } from "../../api/client";
 import { matchLockService } from "../../services/matchLockService";
 
@@ -586,6 +587,80 @@ describe("Sync Engine Service", () => {
         await backgroundFlush;
         await expect(finalizationFlush).resolves.toBeGreaterThan(0);
         expect(apiClient.post).toHaveBeenCalledTimes(4);
+      });
+
+      const PURGE_ABORTED_WARNING =
+        "Sync purge aborted for endpoint /Matches/m1/anchors because its match is being finalized. Keeping the batch queued.";
+
+      it.each([403, 409])(
+        "rolls back a paused %i purge when finalization locks the match before it resumes",
+        async (status) => {
+          const { mockModify } = arrangeQueue();
+          const consoleWarnSpy = vi
+            .spyOn(console, "warn")
+            .mockImplementation(() => {});
+          let resumePurge: () => void = () => {};
+          const purgeGate = new Promise<void>((resolve) => {
+            resumePurge = resolve;
+          });
+          vi.mocked(db.transaction).mockImplementationOnce((async (
+            ...args: unknown[]
+          ) => {
+            await purgeGate;
+            const performPurge = args[args.length - 1] as () => Promise<void>;
+            return performPurge();
+          }) as unknown as typeof db.transaction);
+          vi.mocked(apiClient.post).mockRejectedValueOnce({ status });
+
+          const backgroundFlush = processSyncQueue("m1");
+          await vi.waitFor(() => {
+            expect(db.transaction).toHaveBeenCalledTimes(1);
+          });
+
+          matchLockService.lockMatchForFinalization("m1");
+          const finalizationRejection = { status, message: "Rejected again" };
+          vi.mocked(apiClient.post).mockRejectedValueOnce(
+            finalizationRejection,
+          );
+          const finalizationFlush = waitForActiveSyncRun().then(() =>
+            processSyncQueue("m1", { abortOnConflictOrForbidden: true }),
+          );
+
+          resumePurge();
+
+          await expect(backgroundFlush).resolves.toBe(0);
+          await expect(finalizationFlush).rejects.toBe(finalizationRejection);
+          expect(apiClient.post).toHaveBeenCalledTimes(2);
+          expect(mockModify).not.toHaveBeenCalled();
+          expect(db.syncQueue.delete).not.toHaveBeenCalled();
+          expect(consoleWarnSpy).toHaveBeenCalledWith(PURGE_ABORTED_WARNING);
+          consoleWarnSpy.mockRestore();
+        },
+      );
+
+      it("reverts terminal marks in the non-transactional fallback when finalization locks the match mid-purge", async () => {
+        const { mockModify } = arrangeQueue();
+        const consoleWarnSpy = vi
+          .spyOn(console, "warn")
+          .mockImplementation(() => {});
+        mockModify.mockImplementationOnce(() => {
+          matchLockService.lockMatchForFinalization("m1");
+        });
+        vi.mocked(apiClient.post).mockRejectedValueOnce({ status: 409 });
+        const originalTransaction = db.transaction;
+        Object.assign(db, { transaction: undefined });
+
+        try {
+          await expect(processSyncQueue("m1")).resolves.toBe(0);
+        } finally {
+          Object.assign(db, { transaction: originalTransaction });
+        }
+
+        expect(mockModify).toHaveBeenNthCalledWith(1, { isSynced: -1 });
+        expect(mockModify).toHaveBeenNthCalledWith(2, { isSynced: 0 });
+        expect(db.syncQueue.delete).not.toHaveBeenCalled();
+        expect(consoleWarnSpy).toHaveBeenCalledWith(PURGE_ABORTED_WARNING);
+        consoleWarnSpy.mockRestore();
       });
 
       it("still purges a background 403 for a match that is not being finalized", async () => {
@@ -3270,6 +3345,101 @@ describe("Batch Sync Service (syncMatchBatch)", () => {
       await syncMatchBatch("m123");
       expect(db.syncQueue.delete).not.toHaveBeenCalledWith(21);
     });
+
+    it.each([403, 409])(
+      "rolls back a real Dexie %i purge when finalizeMatch locks the match mid-purge and aborts finalization",
+      async (status) => {
+        vi.resetModules();
+        vi.doUnmock("../../db/ttaDatabase");
+
+        const { default: RealDexie } = await import("dexie");
+        const { db: realDb } = await import("../../db/ttaDatabase");
+        const realSync = await import("../../services/syncService");
+        const { apiClient: realApiClient } = await import("../../api/client");
+        const { matchLockService: realLock } = await import(
+          "../../services/matchLockService"
+        );
+        const { matchFinalizationService: realFinalization } = await import(
+          "../../services/matchFinalizationService"
+        );
+
+        await realDb.delete();
+        await realDb.open();
+        const consoleWarnSpy = vi
+          .spyOn(console, "warn")
+          .mockImplementation(() => {});
+
+        let finalization: Promise<void> | undefined;
+        const startFinalizationOnTerminalMark = (modifications: object) => {
+          const isTerminalMark =
+            (modifications as Partial<TimeAnchor>).isSynced === -1;
+          if (isTerminalMark && !finalization) {
+            finalization = RealDexie.ignoreTransaction(() =>
+              realFinalization.finalizeMatch({
+                matchId: "real-m1",
+                activeTeamId: "team-home",
+                homeScore: 1,
+                guestScore: 0,
+                temperature: null,
+              }),
+            );
+          }
+          return undefined;
+        };
+
+        try {
+          await realDb.timeanchors.add({
+            id: "guest-a1",
+            matchId: "real-m1",
+            teamId: "team-guest",
+            periodNumber: 1,
+            type: 0,
+            timestamp: "2026-10-05T12:00:00.000Z",
+            sequenceNumber: 1,
+            isSynced: 0,
+          });
+          const queueId = await realDb.syncQueue.add({
+            actionType: "POST",
+            endpoint: "/Matches/real-m1/anchors",
+            payload: JSON.stringify([{ id: "guest-a1", teamId: "team-guest" }]),
+            createdAt: "2026-10-05T12:00:00.000Z",
+          });
+          realDb.timeanchors.hook("updating", startFinalizationOnTerminalMark);
+
+          const finalizationRejection = { status, message: "Rejected again" };
+          vi.mocked(realApiClient.post)
+            .mockRejectedValueOnce({ status })
+            .mockResolvedValueOnce({
+              syncedEventIds: [],
+              syncedAnchorIds: [],
+              syncedPresenceIds: [],
+            })
+            .mockRejectedValueOnce(finalizationRejection);
+
+          await expect(realSync.processSyncQueue("real-m1")).resolves.toBe(0);
+          expect(finalization).toBeDefined();
+          await expect(finalization).rejects.toBe(finalizationRejection);
+
+          expect((await realDb.timeanchors.get("guest-a1"))?.isSynced).toBe(0);
+          expect(await realDb.syncQueue.get(queueId)).toEqual(
+            expect.objectContaining({ endpoint: "/Matches/real-m1/anchors" }),
+          );
+          expect(realApiClient.post).toHaveBeenCalledTimes(3);
+          expect(realApiClient.put).not.toHaveBeenCalled();
+          expect(realLock.isMatchLocked("real-m1")).toBe(false);
+          expect(consoleWarnSpy).toHaveBeenCalledWith(
+            "Sync purge aborted for endpoint /Matches/real-m1/anchors because its match is being finalized. Keeping the batch queued.",
+          );
+        } finally {
+          realDb.timeanchors
+            .hook("updating")
+            .unsubscribe(startFinalizationOnTerminalMark);
+          vi.mocked(realApiClient.post).mockReset();
+          consoleWarnSpy.mockRestore();
+          await realDb.delete();
+        }
+      },
+    );
 
     it("executes syncMatchBatch cleanup inside a real Dexie transaction with matchlineups included", async () => {
       vi.resetModules();

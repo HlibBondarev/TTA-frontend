@@ -65,6 +65,29 @@ const shouldRetainRejectedBatch = (
     isEndpointMatchLockedForFinalization(endpoint));
 
 /**
+ * Thrown when finalization locks the match while a `403`/`409` purge for it is
+ * still in progress. Inside a Dexie `rw` transaction, throwing rolls back the
+ * purge, so the rejected item stays queued for finalization to observe.
+ */
+class PurgeAbortedForFinalizationError extends Error {
+  constructor(endpoint: string) {
+    super(
+      `Sync purge aborted for endpoint ${endpoint} because its match is being finalized.`,
+    );
+    this.name = "PurgeAbortedForFinalizationError";
+  }
+}
+
+const assertPurgeNotSupersededByFinalization = (
+  status: number | undefined,
+  endpoint: string,
+): void => {
+  if (shouldRetainRejectedBatch(status, endpoint)) {
+    throw new PurgeAbortedForFinalizationError(endpoint);
+  }
+};
+
+/**
  * Keeps a rejected batch queued with its entities unsynced. Opt-in callers get
  * the error rethrown; other flushes stop so finalization can retry the item.
  */
@@ -1032,36 +1055,69 @@ const isUnrecoverableStatus = (status?: number): boolean => {
   return UNRECOVERABLE_STATUS_CODES.has(status);
 };
 
+const deleteBatchQueueItems = async (
+  batchItems: SyncQueueItem[],
+): Promise<void> => {
+  await Promise.all(
+    batchItems.map(async (item) => {
+      if (item.id !== undefined && db.syncQueue) {
+        await db.syncQueue.delete(item.id);
+      }
+    }),
+  );
+};
+
+/**
+ * Purge fallback without a transaction: if finalization locks the match while
+ * entities are being marked terminal, revert them and keep the queue items.
+ */
+const purgeWithoutTransaction = async (
+  batchItems: SyncQueueItem[],
+  endpoint: string,
+  payload: unknown,
+  status?: number,
+): Promise<void> => {
+  assertPurgeNotSupersededByFinalization(status, endpoint);
+  await markEntitiesSynced(endpoint, payload, -1);
+
+  if (shouldRetainRejectedBatch(status, endpoint)) {
+    await markEntitiesSynced(endpoint, payload, 0);
+    throw new PurgeAbortedForFinalizationError(endpoint);
+  }
+
+  await deleteBatchQueueItems(batchItems);
+};
+
 const purgeBatchFromSyncQueue = async (
   batchItems: SyncQueueItem[],
   endpoint: string,
   payload: unknown,
+  status?: number,
 ): Promise<void> => {
   if (!db) return;
 
-  const performPurge = async (): Promise<void> => {
-    await markEntitiesSynced(endpoint, payload, -1);
+  if (typeof db.transaction !== "function") {
+    await purgeWithoutTransaction(batchItems, endpoint, payload, status);
+    return;
+  }
 
-    await Promise.all(
-      batchItems.map(async (item) => {
-        if (item.id !== undefined && db.syncQueue) {
-          await db.syncQueue.delete(item.id);
-        }
-      }),
-    );
+  // The finalization lock is rechecked between steps. Throwing aborts the
+  // "rw" transaction, which rolls back both `isSynced: -1` and queue deletes.
+  const performPurge = async (): Promise<void> => {
+    assertPurgeNotSupersededByFinalization(status, endpoint);
+    await markEntitiesSynced(endpoint, payload, -1);
+    assertPurgeNotSupersededByFinalization(status, endpoint);
+    await deleteBatchQueueItems(batchItems);
+    assertPurgeNotSupersededByFinalization(status, endpoint);
   };
 
-  if (typeof db.transaction === "function") {
-    const tables = [
-      db.playerpresences,
-      db.gameevents,
-      db.timeanchors,
-      db.syncQueue,
-    ].filter(Boolean);
-    await db.transaction("rw", tables, performPurge);
-  } else {
-    await performPurge();
-  }
+  const tables = [
+    db.playerpresences,
+    db.gameevents,
+    db.timeanchors,
+    db.syncQueue,
+  ].filter(Boolean);
+  await db.transaction("rw", tables, performPurge);
 };
 
 const finalizeBatchSync = async (
@@ -1115,9 +1171,15 @@ const handleUnrecoverableError = async (
     `Unrecoverable sync error (${status ?? "unknown"}) for endpoint ${endpoint}. Purging batch from syncQueue.`,
   );
   try {
-    await purgeBatchFromSyncQueue(batchItems, endpoint, payload);
+    await purgeBatchFromSyncQueue(batchItems, endpoint, payload, status);
     return { syncedCount: 0, shouldContinue: true };
   } catch (purgeErr) {
+    if (purgeErr instanceof PurgeAbortedForFinalizationError) {
+      console.warn(
+        `Sync purge aborted for endpoint ${endpoint} because its match is being finalized. Keeping the batch queued.`,
+      );
+      return { syncedCount: 0, shouldContinue: false };
+    }
     console.error(
       `Failed to purge unrecoverable batch for endpoint ${endpoint}:`,
       purgeErr,
@@ -1232,7 +1294,7 @@ const processSyncBatch = async (
  * Waits until no queue flush is in flight. Loops because another flush may
  * start between the previous one settling and this caller resuming.
  */
-const waitForActiveSyncRun = async (): Promise<void> => {
+export const waitForActiveSyncRun = async (): Promise<void> => {
   while (activeSyncRun) {
     await activeSyncRun.catch(() => undefined);
   }

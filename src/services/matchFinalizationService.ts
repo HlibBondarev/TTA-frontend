@@ -1,6 +1,10 @@
 import { apiClient } from "../api/client";
 import { db, type TimeAnchor } from "../db/ttaDatabase";
-import { processSyncQueue, syncMatchBatch } from "./syncService";
+import {
+  processSyncQueue,
+  syncMatchBatch,
+  waitForActiveSyncRun,
+} from "./syncService";
 import { getNextSequenceNumber } from "../db/eventService";
 import { matchLockService } from "./matchLockService";
 import { deleteMatchLocally } from "./matchCleanupService";
@@ -222,6 +226,10 @@ export const matchFinalizationService = {
           );
         }
       }
+
+      // Let any in-flight queue flush settle now that the match is locked. A
+      // 403/409 purge that is still running rolls back instead of committing.
+      await waitForActiveSyncRun();
 
       // Step 0: Auto-close any active open period or player presence sessions in IndexedDB
       await autoCloseOpenPeriodAndPresences(

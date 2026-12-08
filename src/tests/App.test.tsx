@@ -86,6 +86,7 @@ vi.mock("../services/hydrationService", () => ({
 
 vi.mock("../services/syncService", () => ({
   processSyncQueue: vi.fn().mockResolvedValue(0),
+  waitForActiveSyncRun: vi.fn().mockResolvedValue(undefined),
 }));
 
 vi.mock("../services/eventDefinitionService", () => ({

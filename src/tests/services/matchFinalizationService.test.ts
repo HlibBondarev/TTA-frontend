@@ -2,7 +2,11 @@ import { vi, describe, it, expect, beforeEach } from "vitest";
 import { matchFinalizationService } from "../../services/matchFinalizationService";
 import { apiClient } from "../../api/client";
 import { db } from "../../db/ttaDatabase";
-import { processSyncQueue, syncMatchBatch } from "../../services/syncService";
+import {
+  processSyncQueue,
+  syncMatchBatch,
+  waitForActiveSyncRun,
+} from "../../services/syncService";
 import { matchLockService } from "../../services/matchLockService";
 import { deleteMatchLocally } from "../../services/matchCleanupService";
 
@@ -15,6 +19,7 @@ vi.mock("../../api/client", () => ({
 vi.mock("../../services/syncService", () => ({
   processSyncQueue: vi.fn().mockResolvedValue(1),
   syncMatchBatch: vi.fn().mockResolvedValue(undefined),
+  waitForActiveSyncRun: vi.fn().mockResolvedValue(undefined),
 }));
 
 vi.mock("../../services/matchCleanupService", () => ({
@@ -716,6 +721,50 @@ describe("matchFinalizationService", () => {
         expect(matchLockService.isMatchLocked(sharedMatchId)).toBe(false);
       },
     );
+
+    it("should wait for an in-flight queue flush after locking the match and before auto-close and sync-batch", async () => {
+      let wasLockedWhileWaiting = false;
+      vi.mocked(waitForActiveSyncRun).mockImplementationOnce(async () => {
+        wasLockedWhileWaiting = matchLockService.isMatchLocked(sharedMatchId);
+      });
+
+      await finalizeFor(homeTeamId);
+
+      expect(wasLockedWhileWaiting).toBe(true);
+      const waitOrder = vi.mocked(waitForActiveSyncRun).mock
+        .invocationCallOrder[0];
+      expect(waitOrder).toBeLessThan(
+        vi.mocked(db.timeanchors.where).mock.invocationCallOrder[0],
+      );
+      expect(waitOrder).toBeLessThan(
+        vi.mocked(syncMatchBatch).mock.invocationCallOrder[0],
+      );
+    });
+
+    it("should not start auto-close or sync-batch until the in-flight queue flush settles", async () => {
+      let settleFlush: () => void = () => {};
+      vi.mocked(waitForActiveSyncRun).mockImplementationOnce(
+        () =>
+          new Promise<void>((resolve) => {
+            settleFlush = resolve;
+          }),
+      );
+
+      const finalization = finalizeFor(homeTeamId);
+      await vi.waitFor(() => {
+        expect(waitForActiveSyncRun).toHaveBeenCalledTimes(1);
+      });
+
+      expect(db.timeanchors.where).not.toHaveBeenCalled();
+      expect(syncMatchBatch).not.toHaveBeenCalled();
+      expect(matchLockService.isMatchLocked(sharedMatchId)).toBe(true);
+
+      settleFlush();
+      await finalization;
+
+      expect(syncMatchBatch).toHaveBeenCalledWith(sharedMatchId, homeTeamId);
+      expect(matchLockService.isMatchLocked(sharedMatchId)).toBe(false);
+    });
 
     it.each([409, 403])(
       "should abort finalization when the queue flush is rejected with %i and keep local data",
