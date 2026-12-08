@@ -18,6 +18,7 @@ import {
 
 export interface TournamentListViewProps {
   sports: readonly SportLookup[];
+  sportsError: string | null;
   selectedSportId: string;
   tournaments: readonly TournamentResponse[];
   isLoading: boolean;
@@ -26,6 +27,7 @@ export interface TournamentListViewProps {
   userSub?: string;
   onSelectSport: (sportId: string) => void;
   onRetry: () => void;
+  onRetrySports: () => void;
   onSelectTournament: (tournament: TournamentResponse) => void;
   onBackToMenu: () => void;
 }
@@ -111,6 +113,7 @@ const TournamentListContent: React.FC<TournamentListContentProps> = ({
  */
 export const TournamentListView: React.FC<TournamentListViewProps> = ({
   sports,
+  sportsError,
   selectedSportId,
   tournaments,
   isLoading,
@@ -119,6 +122,7 @@ export const TournamentListView: React.FC<TournamentListViewProps> = ({
   userSub,
   onSelectSport,
   onRetry,
+  onRetrySports,
   onSelectTournament,
   onBackToMenu,
 }) => {
@@ -160,6 +164,10 @@ export const TournamentListView: React.FC<TournamentListViewProps> = ({
             ))}
           </select>
         </div>
+
+        {sportsError && (
+          <ErrorState message={sportsError} onRetry={onRetrySports} />
+        )}
 
         <TournamentListContent
           sports={sports}

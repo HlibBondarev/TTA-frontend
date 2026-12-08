@@ -58,6 +58,7 @@ export const TournamentsView: React.FC<TournamentsViewProps> = ({
   return (
     <TournamentListView
       sports={tournamentsState.sports}
+      sportsError={tournamentsState.sportsError}
       selectedSportId={tournamentsState.selectedSportId}
       tournaments={tournamentsState.tournaments}
       isLoading={tournamentsState.isLoading}
@@ -66,6 +67,7 @@ export const TournamentsView: React.FC<TournamentsViewProps> = ({
       userSub={tournamentsState.userSub}
       onSelectSport={tournamentsState.selectSport}
       onRetry={tournamentsState.retry}
+      onRetrySports={tournamentsState.retrySports}
       onSelectTournament={setSelectedTournament}
       onBackToMenu={handleBackToMenu}
     />

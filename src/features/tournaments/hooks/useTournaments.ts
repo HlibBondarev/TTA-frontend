@@ -10,9 +10,11 @@ import type { SportLookup } from "../../../db/ttaDatabase";
 import { ALL_SPORTS_FILTER, getErrorMessage } from "../utils/tournamentHelpers";
 
 const TOURNAMENTS_LOAD_ERROR = "Failed to load tournaments.";
+const SPORTS_LOAD_ERROR = "Failed to load sports filter.";
 
 export interface UseTournamentsResult {
   sports: SportLookup[];
+  sportsError: string | null;
   selectedSportId: string;
   tournaments: TournamentResponse[];
   isLoading: boolean;
@@ -23,30 +25,50 @@ export interface UseTournamentsResult {
   currentUserId?: string;
   selectSport: (sportId: string) => void;
   retry: () => void;
+  retrySports: () => void;
+}
+
+interface UseSportsResult {
+  sports: SportLookup[];
+  sportsError: string | null;
+  retrySports: () => void;
 }
 
 /**
- * Loads the sports catalog once; failures are non-critical because sports only power the filter.
+ * Loads the sports catalog. Failures are non-critical because sports only power the filter
+ * and sport names, so they are exposed with a retry action instead of blocking tournaments.
  */
-function useSports(): SportLookup[] {
+function useSports(): UseSportsResult {
   const [sports, setSports] = useState<SportLookup[]>([]);
+  const [sportsError, setSportsError] = useState<string | null>(null);
+  const [sportsReloadToken, setSportsReloadToken] = useState(0);
+  const requestIdRef = useRef(0);
 
   useEffect(() => {
-    let isMounted = true;
-    sportService.getSports().then(
-      (data) => {
-        if (isMounted) setSports(data);
-      },
-      (err: unknown) => {
+    const requestId = ++requestIdRef.current;
+    const isCurrent = () => requestId === requestIdRef.current;
+
+    const fetchSports = async () => {
+      setSportsError(null);
+      try {
+        const data = await sportService.getSports();
+        if (isCurrent()) setSports(data);
+      } catch (err) {
         console.warn("Failed to load sports for tournament filter:", err);
-      },
-    );
-    return () => {
-      isMounted = false;
+        if (isCurrent()) {
+          setSportsError(getErrorMessage(err, SPORTS_LOAD_ERROR));
+        }
+      }
     };
+
+    void fetchSports();
+  }, [sportsReloadToken]);
+
+  const retrySports = useCallback(() => {
+    setSportsReloadToken((token) => token + 1);
   }, []);
 
-  return sports;
+  return { sports, sportsError, retrySports };
 }
 
 /**
@@ -90,7 +112,7 @@ export function useTournaments(): UseTournamentsResult {
   const userSub = user?.sub;
   const currentUserId = user?.sub ?? user?.email;
 
-  const sports = useSports();
+  const { sports, sportsError, retrySports } = useSports();
   const { hasUnfinishedMatch, isCheckingUnfinishedMatch } =
     useUnfinishedMatchGuard(currentUserId);
 
@@ -137,6 +159,7 @@ export function useTournaments(): UseTournamentsResult {
 
   return {
     sports,
+    sportsError,
     selectedSportId,
     tournaments,
     isLoading,
@@ -147,5 +170,6 @@ export function useTournaments(): UseTournamentsResult {
     currentUserId,
     selectSport,
     retry,
+    retrySports,
   };
 }

@@ -1,4 +1,4 @@
-import React, { useCallback, useId, useState } from "react";
+import React, { useCallback, useId, useRef, useState } from "react";
 import type {
   MatchWithDetailsResponse,
   TournamentResponse,
@@ -49,35 +49,72 @@ interface TabListProps {
   onSelect: (tab: TournamentDetailTab) => void;
 }
 
-const TabList: React.FC<TabListProps> = ({ activeTab, idPrefix, onSelect }) => (
-  <div
-    role="tablist"
-    aria-label="Tournament sections"
-    className="grid grid-cols-2 gap-1 p-1 bg-gray-900 border border-gray-800 rounded-xl"
-  >
-    {TABS.map((tab) => {
-      const isActive = tab.id === activeTab;
-      return (
-        <button
-          key={tab.id}
-          type="button"
-          role="tab"
-          id={`${idPrefix}-tab-${tab.id}`}
-          aria-selected={isActive}
-          aria-controls={isActive ? `${idPrefix}-panel-${tab.id}` : undefined}
-          onClick={() => onSelect(tab.id)}
-          className={`py-2 text-[11px] font-bold uppercase rounded-lg transition-colors cursor-pointer ${
-            isActive
-              ? "bg-purple-700 text-white"
-              : "text-gray-400 hover:text-gray-200"
-          }`}
-        >
-          {tab.label}
-        </button>
-      );
-    })}
-  </div>
-);
+type TabIndexResolver = (currentIndex: number, tabCount: number) => number;
+
+/**
+ * Keyboard bindings of the ARIA tabs pattern. Enter and Space are intentionally absent:
+ * native button activation already handles them.
+ */
+const TAB_KEY_RESOLVERS = new Map<string, TabIndexResolver>([
+  ["ArrowRight", (index, count) => (index + 1) % count],
+  ["ArrowLeft", (index, count) => (index - 1 + count) % count],
+  ["Home", () => 0],
+  ["End", (_index, count) => count - 1],
+]);
+
+const TabList: React.FC<TabListProps> = ({ activeTab, idPrefix, onSelect }) => {
+  const tabRefs = useRef<
+    Partial<Record<TournamentDetailTab, HTMLButtonElement | null>>
+  >({});
+
+  const handleKeyDown = (
+    event: React.KeyboardEvent<HTMLButtonElement>,
+    currentIndex: number,
+  ) => {
+    const resolveIndex = TAB_KEY_RESOLVERS.get(event.key);
+    if (!resolveIndex) return;
+
+    event.preventDefault();
+    const nextTab = TABS[resolveIndex(currentIndex, TABS.length)];
+    tabRefs.current[nextTab.id]?.focus();
+    onSelect(nextTab.id);
+  };
+
+  return (
+    <div
+      role="tablist"
+      aria-label="Tournament sections"
+      className="grid grid-cols-2 gap-1 p-1 bg-gray-900 border border-gray-800 rounded-xl"
+    >
+      {TABS.map((tab, index) => {
+        const isActive = tab.id === activeTab;
+        return (
+          <button
+            key={tab.id}
+            ref={(node) => {
+              tabRefs.current[tab.id] = node;
+            }}
+            type="button"
+            role="tab"
+            id={`${idPrefix}-tab-${tab.id}`}
+            tabIndex={isActive ? 0 : -1}
+            aria-selected={isActive}
+            aria-controls={isActive ? `${idPrefix}-panel-${tab.id}` : undefined}
+            onClick={() => onSelect(tab.id)}
+            onKeyDown={(event) => handleKeyDown(event, index)}
+            className={`py-2 text-[11px] font-bold uppercase rounded-lg transition-colors cursor-pointer ${
+              isActive
+                ? "bg-purple-700 text-white"
+                : "text-gray-400 hover:text-gray-200"
+            }`}
+          >
+            {tab.label}
+          </button>
+        );
+      })}
+    </div>
+  );
+};
 
 /**
  * Read-only tournament detail view with Matches and Teams & Rosters tabs.

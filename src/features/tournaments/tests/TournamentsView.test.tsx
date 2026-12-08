@@ -368,6 +368,38 @@ describe("TournamentsView", () => {
       expect(screen.queryByText("Organizer")).toBeNull();
     });
 
+    it("should keep tournaments usable and recover when the sports catalog fails", async () => {
+      vi.mocked(sportService.getSports)
+        .mockRejectedValueOnce(new Error("Sports unavailable"))
+        .mockResolvedValueOnce(sports);
+      renderView();
+
+      const superLeague = await screen.findByRole("button", {
+        name: /Super League/,
+      });
+      expect(
+        within(superLeague).getByText("Unknown Sport"),
+      ).toBeInTheDocument();
+
+      const alert = await screen.findByRole("alert");
+      expect(alert).toHaveTextContent("Sports unavailable");
+      expect(screen.queryByRole("option", { name: "Water Polo" })).toBeNull();
+
+      fireEvent.click(within(alert).getByRole("button", { name: "Retry" }));
+
+      expect(
+        await screen.findByRole("option", { name: "Water Polo" }),
+      ).toBeInTheDocument();
+      expect(screen.queryByRole("alert")).toBeNull();
+      expect(
+        within(screen.getByRole("button", { name: /Super League/ })).getByText(
+          "Water Polo",
+        ),
+      ).toBeInTheDocument();
+      expect(sportService.getSports).toHaveBeenCalledTimes(2);
+      expect(tournamentService.getTournaments).toHaveBeenCalledTimes(1);
+    });
+
     it("should navigate back to the Hub", async () => {
       const { store } = renderView();
 
@@ -459,6 +491,48 @@ describe("TournamentsView", () => {
       await screen.findByRole("list", { name: "Dynamo roster" });
 
       expect(tournamentService.getTeamRoster).toHaveBeenCalledTimes(1);
+    });
+
+    it("should support ARIA tabs keyboard navigation with a roving tabIndex", async () => {
+      renderView();
+      await openSuperLeague();
+
+      const matchesTab = screen.getByRole("tab", { name: "Matches" });
+      const teamsTab = screen.getByRole("tab", { name: "Teams & Rosters" });
+      expect(matchesTab).toHaveAttribute("tabIndex", "0");
+      expect(teamsTab).toHaveAttribute("tabIndex", "-1");
+
+      matchesTab.focus();
+      fireEvent.keyDown(matchesTab, { key: "ArrowRight" });
+
+      expect(teamsTab).toHaveFocus();
+      expect(teamsTab).toHaveAttribute("aria-selected", "true");
+      expect(teamsTab).toHaveAttribute("tabIndex", "0");
+      expect(matchesTab).toHaveAttribute("tabIndex", "-1");
+      expect(
+        screen.getByRole("list", { name: "Tournament teams" }),
+      ).toBeInTheDocument();
+
+      fireEvent.keyDown(teamsTab, { key: "ArrowRight" });
+      expect(matchesTab).toHaveFocus();
+      expect(matchesTab).toHaveAttribute("aria-selected", "true");
+
+      fireEvent.keyDown(matchesTab, { key: "ArrowLeft" });
+      expect(teamsTab).toHaveFocus();
+      expect(teamsTab).toHaveAttribute("aria-selected", "true");
+
+      fireEvent.keyDown(teamsTab, { key: "Home" });
+      expect(matchesTab).toHaveFocus();
+      fireEvent.keyDown(matchesTab, { key: "End" });
+      expect(teamsTab).toHaveFocus();
+
+      // Enter and Space are left to native button activation (not prevented).
+      expect(fireEvent.keyDown(teamsTab, { key: "Enter" })).toBe(true);
+      expect(fireEvent.keyDown(teamsTab, { key: " " })).toBe(true);
+
+      fireEvent.click(matchesTab);
+      expect(matchesTab).toHaveAttribute("aria-selected", "true");
+      expect(matchesTab).toHaveAttribute("tabIndex", "0");
     });
 
     it("should expand a match and show Home and Guest lineups", async () => {
@@ -628,13 +702,11 @@ describe("TournamentsView", () => {
     });
 
     it("should show the in-progress state and block concurrent launches", async () => {
-      let resolveStart: () => void = () => undefined;
-      const onStart = vi.fn(
-        () =>
-          new Promise<void>((resolve) => {
-            resolveStart = resolve;
-          }),
-      );
+      let resolveStart!: () => void;
+      const startPromise = new Promise<void>((resolve) => {
+        resolveStart = resolve;
+      });
+      const onStart = vi.fn(() => startPromise);
       renderView(onStart);
       await expandFirstMatch();
 
@@ -648,6 +720,9 @@ describe("TournamentsView", () => {
         screen.getByRole("button", { name: "Track Shark" }),
       ).toBeDisabled();
 
+      await waitFor(() => {
+        expect(onStart).toHaveBeenCalledTimes(1);
+      });
       resolveStart();
       await waitFor(() => {
         expect(

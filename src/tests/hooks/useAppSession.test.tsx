@@ -603,7 +603,7 @@ describe("useAppSession Custom Hook", () => {
       await resumePromise;
     });
 
-    expect(recoverRecentActions).not.toHaveBeenCalled();
+    expect(recoverRecentActions).not.toHaveBeenCalledWith("match-old");
     expect(store.getState().match.activeMatchId).toBe("match-new");
     expect(store.getState().match.activeTeamId).toBe("team-new");
     expect((store.getState() as RootState).presence.currentPeriod).toBe(1);
@@ -687,5 +687,160 @@ describe("useAppSession Custom Hook", () => {
     expect(
       (store.getState() as RootState).presence.maxPersonalFouls,
     ).toBeNull();
+  });
+
+  describe("handleQuickStart recent actions restoration", () => {
+    type RecoveredActions = Awaited<ReturnType<typeof recoverRecentActions>>;
+
+    const existingActions: RecoveredActions = [
+      {
+        id: "existing-act-1",
+        playerNumber: 7,
+        actionName: "Goal",
+        isPositive: true,
+        timestamp: "2026-06-01T12:00:00Z",
+        matchLineupId: "lin-7",
+        eventDefinitionId: "def-1",
+        isLeadToGoal: false,
+        isSynced: 1,
+      },
+    ];
+
+    const createDeferredActions = () => {
+      let resolve!: (actions: RecoveredActions) => void;
+      const promise = new Promise<RecoveredActions>((res) => {
+        resolve = res;
+      });
+      return { promise, resolve };
+    };
+
+    it("should restore recorded actions after activating an existing match", async () => {
+      vi.mocked(recoverRecentActions).mockResolvedValueOnce(existingActions);
+      const store = createTestStore();
+      const { result } = renderHook(() => useAppSession(), {
+        wrapper: createWrapper(store),
+      });
+
+      await act(async () => {
+        await result.current.handleStartMatch(
+          "match-existing",
+          "sport-1",
+          "cfg-1",
+          7,
+          "team-home",
+          3,
+        );
+      });
+
+      expect(recoverRecentActions).toHaveBeenCalledWith("match-existing");
+      expect(store.getState().match.activeMatchId).toBe("match-existing");
+      expect(store.getState().match.activeTeamId).toBe("team-home");
+      expect(store.getState().match.recentActions).toEqual(existingActions);
+    });
+
+    it("should keep recent actions empty when the match has no recorded events", async () => {
+      vi.mocked(recoverRecentActions).mockResolvedValueOnce([]);
+      const store = createTestStore();
+      const { result } = renderHook(() => useAppSession(), {
+        wrapper: createWrapper(store),
+      });
+
+      await act(async () => {
+        await result.current.handleStartMatch(
+          "match-empty",
+          "sport-1",
+          "cfg-1",
+          7,
+          "team-home",
+          3,
+        );
+      });
+
+      expect(store.getState().match.activeMatchId).toBe("match-empty");
+      expect(store.getState().match.recentActions).toEqual([]);
+    });
+
+    it("should abort activation when the user changes while actions are being recovered", async () => {
+      const deferred = createDeferredActions();
+      vi.mocked(recoverRecentActions).mockReturnValueOnce(deferred.promise);
+      const store = createTestStore();
+      const { result, rerender } = renderHook(() => useAppSession(), {
+        wrapper: createWrapper(store),
+      });
+
+      let startPromise!: Promise<void>;
+      act(() => {
+        startPromise = result.current.handleStartMatch(
+          "match-1",
+          "sport-1",
+          "cfg-1",
+          7,
+          "team-home",
+          3,
+        );
+      });
+
+      await vi.waitFor(() => {
+        expect(recoverRecentActions).toHaveBeenCalledWith("match-1");
+      });
+
+      mockUser = { email: "other@tta.com", sub: "auth0|other-456" };
+      rerender();
+      deferred.resolve(existingActions);
+
+      await act(async () => {
+        await expect(startPromise).rejects.toBeInstanceOf(StaleUserError);
+      });
+
+      expect(store.getState().match.activeMatchId).toBeNull();
+      expect(store.getState().match.recentActions).toEqual([]);
+    });
+
+    it("should abort activation when a newer session starts while actions are being recovered", async () => {
+      const deferred = createDeferredActions();
+      vi.mocked(recoverRecentActions)
+        .mockReturnValueOnce(deferred.promise)
+        .mockResolvedValueOnce([]);
+      const store = createTestStore();
+      const { result } = renderHook(() => useAppSession(), {
+        wrapper: createWrapper(store),
+      });
+
+      let stalePromise!: Promise<void>;
+      act(() => {
+        stalePromise = result.current.handleStartMatch(
+          "match-old",
+          "sport-1",
+          "cfg-1",
+          7,
+          "team-old",
+          3,
+        );
+      });
+
+      await vi.waitFor(() => {
+        expect(recoverRecentActions).toHaveBeenCalledWith("match-old");
+      });
+
+      await act(async () => {
+        await result.current.handleStartMatch(
+          "match-new",
+          "sport-1",
+          "cfg-1",
+          7,
+          "team-new",
+          3,
+        );
+      });
+
+      deferred.resolve(existingActions);
+      await act(async () => {
+        await stalePromise;
+      });
+
+      expect(store.getState().match.activeMatchId).toBe("match-new");
+      expect(store.getState().match.activeTeamId).toBe("team-new");
+      expect(store.getState().match.recentActions).toEqual([]);
+    });
   });
 });
