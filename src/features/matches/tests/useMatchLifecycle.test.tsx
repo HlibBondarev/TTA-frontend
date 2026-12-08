@@ -3637,5 +3637,85 @@ describe("useMatchLifecycle Hook & State Machine", () => {
       expect(db.timeanchors.delete).not.toHaveBeenCalledWith("guest-p1-end");
       expect(result.current.isPeriodActive).toBe(true);
     });
+
+    test("should not let a stale startPeriod completion for the previous team overwrite the new active team's restored state", async () => {
+      const store = createTestStore();
+      seedGuestPeriodTwoInProgress();
+
+      const { result } = renderLifecycle(store);
+      await waitFor(() => {
+        expect(result.current.isLoadingConfig).toBe(false);
+      });
+
+      let releaseHomeAdd: () => void = () => {};
+      vi.mocked(db.timeanchors.add).mockImplementationOnce(((
+        anchor: TimeAnchor,
+      ) =>
+        new Promise<string>((resolve) => {
+          releaseHomeAdd = () => {
+            mockTimeAnchors.push(anchor);
+            resolve(anchor.id);
+          };
+        })) as unknown as typeof db.timeanchors.add);
+
+      let releaseGuestQueries: () => void = () => {};
+      const guestQueriesGate = new Promise<void>((resolve) => {
+        releaseGuestQueries = resolve;
+      });
+      vi.mocked(db.timeanchors.where).mockImplementation(
+        () =>
+          ({
+            equals: vi.fn().mockImplementation((key: AnchorIndexKey) => {
+              const query = createWhereEqualsMock()(key);
+              if (typeof key === "string" || key[1] !== guestTeamId) {
+                return query;
+              }
+              return {
+                ...query,
+                toArray: () => guestQueriesGate.then(() => query.toArray()),
+              };
+            }),
+          }) as unknown as ReturnType<typeof db.timeanchors.where>,
+      );
+
+      let startPromise: Promise<string | undefined> =
+        Promise.resolve(undefined);
+      act(() => {
+        startPromise = result.current.startPeriod();
+      });
+      await waitFor(() => {
+        expect(db.timeanchors.add).toHaveBeenCalledWith(
+          expect.objectContaining({ teamId: homeTeamId, type: 0 }),
+        );
+      });
+
+      await act(async () => {
+        store.dispatch(setActiveMatch({ matchId, teamId: guestTeamId }));
+      });
+
+      await act(async () => {
+        releaseHomeAdd();
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+
+      await act(async () => {
+        releaseGuestQueries();
+        await startPromise;
+      });
+
+      await waitFor(() => {
+        expect(result.current.periodNumber).toBe(2);
+        expect(result.current.isPeriodActive).toBe(true);
+      });
+      expect(store.getState().match.activeTeamId).toBe(guestTeamId);
+      expect(mockTimeAnchors).toContainEqual(
+        expect.objectContaining({
+          matchId,
+          teamId: homeTeamId,
+          periodNumber: 1,
+          type: 0,
+        }),
+      );
+    });
   });
 });

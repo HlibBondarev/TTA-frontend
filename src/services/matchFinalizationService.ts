@@ -231,7 +231,11 @@ export const matchFinalizationService = {
 
       // Step 1: Batch sync match entities and flush pending offline sync queue items to backend
       await syncMatchBatch(normalizedMatchId, normalizedTeamId);
-      await processSyncQueue(normalizedMatchId);
+      // 403 Forbidden / 409 Conflict abort finalization and keep the
+      // rejected queue item for retry instead of purging it.
+      await processSyncQueue(normalizedMatchId, {
+        abortOnConflictOrForbidden: true,
+      });
 
       const exactEndpoint = `/Matches/${normalizedMatchId}`;
       const endpointPrefix = `/Matches/${normalizedMatchId}/`;

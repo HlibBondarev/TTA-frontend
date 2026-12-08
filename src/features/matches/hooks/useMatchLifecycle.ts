@@ -867,12 +867,16 @@ export const useMatchLifecycle = () => {
   );
 
   const syncPeriodStateWithDB = useCallback(
-    async (overrideMatchId?: string, overridePeriodNumber?: number) => {
+    async (
+      overrideMatchId?: string,
+      overridePeriodNumber?: number,
+      overrideTeamId?: string,
+    ) => {
       const currentRequestId = ++syncRequestIdRef.current;
       const targetMatchId = (
         overrideMatchId ?? activeMatchIdRef.current
       )?.trim();
-      const targetTeamId = activeTeamIdRef.current?.trim();
+      const targetTeamId = (overrideTeamId ?? activeTeamIdRef.current)?.trim();
       const requestPeriodNumber = periodNumberRef.current;
 
       if (!targetMatchId || !targetTeamId || !db?.timeanchors) return;
@@ -966,6 +970,22 @@ export const useMatchLifecycle = () => {
       type,
       explicitTimestamp,
     );
+  };
+
+  /**
+   * Re-syncs period state after a successful anchor write, but only while the
+   * initiating match, team, and period are still active. A stale completion for
+   * a previous team must never supersede the new team's restoration.
+   */
+  const syncIfStillCurrentContext = async (
+    matchId: string,
+    period: number,
+    teamId?: string,
+  ): Promise<void> => {
+    if (!isCurrentContext(matchId, period, teamId)) {
+      return;
+    }
+    await syncPeriodStateWithDB(matchId, period, teamId);
   };
 
   const removeTimeAnchor = async (anchorId: string) => {
@@ -1152,7 +1172,11 @@ export const useMatchLifecycle = () => {
 
     try {
       const anchorId = await logTimeAnchor(0, currentPeriod);
-      await syncPeriodStateWithDB(normalizedMatchId, currentPeriod);
+      await syncIfStillCurrentContext(
+        normalizedMatchId,
+        currentPeriod,
+        normalizedTeamId,
+      );
       return anchorId;
     } catch (error) {
       if (
@@ -1204,7 +1228,11 @@ export const useMatchLifecycle = () => {
 
     try {
       const anchorId = await logTimeAnchor(1, currentPeriod, explicitTimestamp);
-      await syncPeriodStateWithDB(normalizedMatchId, currentPeriod);
+      await syncIfStillCurrentContext(
+        normalizedMatchId,
+        currentPeriod,
+        normalizedTeamId,
+      );
 
       return { anchorId, isFinal };
     } catch (error) {
@@ -1242,7 +1270,11 @@ export const useMatchLifecycle = () => {
 
     try {
       await logTimeAnchor(2, currentPeriod);
-      await syncPeriodStateWithDB(normalizedMatchId, currentPeriod);
+      await syncIfStillCurrentContext(
+        normalizedMatchId,
+        currentPeriod,
+        normalizedTeamId,
+      );
     } catch (error) {
       if (
         isCurrentContext(normalizedMatchId, currentPeriod, normalizedTeamId)
@@ -1277,7 +1309,11 @@ export const useMatchLifecycle = () => {
 
     try {
       await logTimeAnchor(3, currentPeriod);
-      await syncPeriodStateWithDB(normalizedMatchId, currentPeriod);
+      await syncIfStillCurrentContext(
+        normalizedMatchId,
+        currentPeriod,
+        normalizedTeamId,
+      );
     } catch (error) {
       if (
         isCurrentContext(normalizedMatchId, currentPeriod, normalizedTeamId)

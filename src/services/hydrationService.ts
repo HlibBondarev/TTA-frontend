@@ -1,4 +1,5 @@
 import { apiClient } from "../api/client";
+import type { components } from "../api/types";
 import { sportService } from "./sportService";
 import { saveEventDefinitionsToDb } from "../db/eventService";
 import { db } from "../db/ttaDatabase";
@@ -42,31 +43,86 @@ const syncLineups = async (matchId: string, lineups?: MatchLineupLookup[]) => {
   }
 };
 
-/**
- * Server anchor payload as returned by `GET /Matches/{matchId}/anchors`.
- * `teamId` may be absent on legacy responses, in which case it is inherited
- * from the hydration context.
- */
-type ServerTimeAnchor = Omit<TimeAnchor, "teamId"> & { teamId?: string | null };
+/** Anchor payload returned by `GET /Matches/{matchId}/anchors?teamId=...`. */
+export type TimeAnchorResponse = components["schemas"]["TimeAnchorResponse"];
+type TimeAnchorType = components["schemas"]["TimeAnchorType"];
 
 const MATCH_TEAM_INDEX = "[matchId+teamId]";
 
+/** Maps the OpenAPI `TimeAnchorType` enum onto the numeric Dexie type. */
+const LOCAL_ANCHOR_TYPE_BY_API_TYPE: Readonly<Record<TimeAnchorType, number>> =
+  {
+    PeriodStart: 0,
+    PeriodEnd: 1,
+    StoppageStart: 2,
+    StoppageEnd: 3,
+  };
+
+const LOCAL_ANCHOR_TYPES: ReadonlySet<number> = new Set(
+  Object.values(LOCAL_ANCHOR_TYPE_BY_API_TYPE),
+);
+
 /**
- * Keeps only server anchors that belong to the given team and stamps the
- * team identifier onto every persisted row.
+ * Local-only sequence number for hydrated anchors. Hydrated anchors tie on it
+ * and fall back to timestamp ordering, while locally logged anchors (>= 1)
+ * always sort after them.
  */
-const normalizeServerAnchorsForTeam = (
+const HYDRATED_ANCHOR_SEQUENCE_NUMBER = 0;
+
+/**
+ * Resolves the numeric local anchor type from the OpenAPI string enum, while
+ * still accepting legacy numeric payloads.
+ */
+const resolveLocalAnchorType = (
+  type: TimeAnchorType | number | undefined,
+): number | undefined => {
+  if (typeof type === "number") {
+    return LOCAL_ANCHOR_TYPES.has(type) ? type : undefined;
+  }
+  return type === undefined ? undefined : LOCAL_ANCHOR_TYPE_BY_API_TYPE[type];
+};
+
+/**
+ * Maps a `TimeAnchorResponse` into a synced Dexie `TimeAnchor` for the given
+ * team. Returns `null` for anchors of another team or incomplete payloads.
+ * A missing `teamId` (legacy response) inherits the hydration team.
+ */
+export const mapTimeAnchorResponseToLocal = (
+  anchor: TimeAnchorResponse,
+  matchId: string,
   teamId: string,
-  anchors: readonly ServerTimeAnchor[],
-): TimeAnchor[] =>
-  anchors
-    .filter((a) => !a.teamId || a.teamId === teamId)
-    .map((a) => ({ ...a, teamId, isSynced: 1 }));
+): TimeAnchor | null => {
+  if (anchor.teamId && anchor.teamId !== teamId) return null;
+
+  const type = resolveLocalAnchorType(anchor.type);
+  if (
+    !anchor.id ||
+    type === undefined ||
+    anchor.periodNumber === undefined ||
+    !anchor.timestamp
+  ) {
+    return null;
+  }
+
+  return {
+    id: anchor.id,
+    matchId: anchor.matchId ?? matchId,
+    teamId,
+    periodNumber: anchor.periodNumber,
+    type,
+    timestamp: anchor.timestamp,
+    sequenceNumber: HYDRATED_ANCHOR_SEQUENCE_NUMBER,
+    isSynced: 1,
+  };
+};
+
+const isTimeAnchor = (anchor: TimeAnchor | null): anchor is TimeAnchor =>
+  anchor !== null;
 
 const syncAnchors = async (
   matchId: string,
   teamId: string,
-  anchors?: ServerTimeAnchor[],
+  anchors?: TimeAnchorResponse[],
 ) => {
   if (!anchors) return;
   const normalizedTeamId = teamId.trim();
@@ -78,10 +134,11 @@ const syncAnchors = async (
     .and((a) => a.isSynced === 1 || a.isSynced === -1)
     .delete();
 
-  const syncedAnchors = normalizeServerAnchorsForTeam(
-    normalizedTeamId,
-    anchors,
-  );
+  const syncedAnchors = anchors
+    .map((anchor) =>
+      mapTimeAnchorResponseToLocal(anchor, matchId, normalizedTeamId),
+    )
+    .filter(isTimeAnchor);
   if (syncedAnchors.length > 0) {
     await db.timeanchors.bulkPut(syncedAnchors);
   }
@@ -720,7 +777,7 @@ const verifyAndStoreMatch = async (
 
 interface HydrationPayloads {
   lineups?: MatchLineupLookup[];
-  anchors?: ServerTimeAnchor[];
+  anchors?: TimeAnchorResponse[];
   presence?: PlayerPresence[];
   events?: GameEvent[];
   definitions?: EventDefinitionResponse[];
@@ -854,7 +911,7 @@ export const hydrateMatchData = async (
       apiClient.get<MatchLineupLookup[]>(
         `/Matches/${matchId}/teams/${teamId}/lineup`,
       ),
-      apiClient.get<ServerTimeAnchor[]>(
+      apiClient.get<TimeAnchorResponse[]>(
         `/Matches/${matchId}/anchors?teamId=${encodeURIComponent(teamId)}`,
       ),
       apiClient.get<PlayerPresence[]>(`/Matches/${matchId}/presence`),

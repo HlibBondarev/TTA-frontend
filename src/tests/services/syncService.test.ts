@@ -4,6 +4,7 @@ import {
   syncMatchBatch,
   markEntitiesSynced,
   resolveAnchorBatchTeamKey,
+  SyncQueueAbortError,
 } from "../../services/syncService";
 import { db } from "../../db/ttaDatabase";
 import { apiClient } from "../../api/client";
@@ -422,6 +423,100 @@ describe("Sync Engine Service", () => {
     expect(db.syncQueue.delete).toHaveBeenCalledWith(3);
 
     consoleWarnSpy.mockRestore();
+  });
+
+  describe("abortOnConflictOrForbidden option", () => {
+    const queuedAnchorItems = [
+      {
+        id: 11,
+        actionType: "POST",
+        endpoint: "/Matches/m1/anchors",
+        payload: JSON.stringify([
+          { id: "anchor-guest-1", teamId: "team-guest" },
+        ]),
+      },
+      {
+        id: 12,
+        actionType: "POST",
+        endpoint: "/Matches/m1/anchors",
+        payload: JSON.stringify([{ id: "anchor-home-1", teamId: "team-home" }]),
+      },
+    ];
+
+    const arrangeQueue = () => {
+      vi.mocked(db.syncQueue.orderBy).mockReturnValue({
+        toArray: vi.fn().mockResolvedValue(queuedAnchorItems),
+      } as unknown as ReturnType<typeof db.syncQueue.orderBy>);
+      const mockModify = vi.fn();
+      const mockAnyOf = vi.fn().mockReturnValue({ modify: mockModify });
+      vi.mocked(db.timeanchors.where).mockReturnValue({
+        anyOf: mockAnyOf,
+      } as unknown as ReturnType<typeof db.timeanchors.where>);
+      return { mockModify, mockAnyOf };
+    };
+
+    it.each([403, 409])(
+      "rethrows a rejected %i and keeps the queue item and anchor unsynced",
+      async (status) => {
+        const { mockModify } = arrangeQueue();
+        const rejection = { status, message: "Rejected by server" };
+        vi.mocked(apiClient.post).mockRejectedValueOnce(rejection);
+
+        await expect(
+          processSyncQueue("m1", { abortOnConflictOrForbidden: true }),
+        ).rejects.toBe(rejection);
+
+        expect(apiClient.post).toHaveBeenCalledTimes(1);
+        expect(mockModify).not.toHaveBeenCalled();
+        expect(db.syncQueue.delete).not.toHaveBeenCalled();
+      },
+    );
+
+    it.each([403, 409])(
+      "throws SyncQueueAbortError for a resolved %i and keeps the queue item and anchor unsynced",
+      async (status) => {
+        const { mockModify } = arrangeQueue();
+        vi.mocked(apiClient.post).mockResolvedValueOnce({ status });
+
+        const flush = processSyncQueue("m1", {
+          abortOnConflictOrForbidden: true,
+        });
+
+        await expect(flush).rejects.toBeInstanceOf(SyncQueueAbortError);
+        await expect(flush).rejects.toMatchObject({ status });
+        expect(apiClient.post).toHaveBeenCalledTimes(1);
+        expect(mockModify).not.toHaveBeenCalled();
+        expect(db.syncQueue.delete).not.toHaveBeenCalled();
+      },
+    );
+
+    it("releases the sync lock after an abort so later flushes can run", async () => {
+      arrangeQueue();
+      vi.mocked(apiClient.post).mockRejectedValueOnce({ status: 409 });
+
+      await expect(
+        processSyncQueue("m1", { abortOnConflictOrForbidden: true }),
+      ).rejects.toEqual({ status: 409 });
+
+      vi.mocked(apiClient.post).mockResolvedValue({ status: 200 });
+      await expect(processSyncQueue("m1")).resolves.toBeGreaterThan(0);
+    });
+
+    it("still purges non-conflict unrecoverable statuses when the option is enabled", async () => {
+      const { mockModify } = arrangeQueue();
+      const consoleWarnSpy = vi
+        .spyOn(console, "warn")
+        .mockImplementation(() => {});
+      vi.mocked(apiClient.post)
+        .mockResolvedValueOnce({ status: 404 })
+        .mockResolvedValueOnce({ status: 200 });
+
+      await processSyncQueue("m1", { abortOnConflictOrForbidden: true });
+
+      expect(mockModify).toHaveBeenCalledWith({ isSynced: -1 });
+      expect(db.syncQueue.delete).toHaveBeenCalledWith(11);
+      consoleWarnSpy.mockRestore();
+    });
   });
 
   it("halts queue execution and retains items in syncQueue when response status is 401 or 500", async () => {
@@ -2113,6 +2208,45 @@ describe("Batch Sync Service (syncMatchBatch)", () => {
       data: {},
     });
   });
+
+  it.each([403, 409])(
+    "rethrows a %i from sync-batch without marking anchors synced or deleting queue items",
+    async (status) => {
+      vi.mocked(db.matchlineups.where).mockReturnValue({
+        equals: vi.fn().mockReturnValue({
+          toArray: vi.fn().mockResolvedValue([]),
+        }),
+      } as unknown as ReturnType<typeof db.matchlineups.where>);
+      const mockModify = vi.fn();
+      vi.mocked(db.timeanchors.where).mockReturnValue({
+        equals: vi.fn().mockReturnValue({
+          filter: vi.fn().mockReturnValue({
+            toArray: vi.fn().mockResolvedValue([
+              {
+                id: "a-guest",
+                matchId: "m123",
+                teamId: "team-guest",
+                periodNumber: 1,
+                type: 0,
+                isSynced: 0,
+                timestamp: "2026-10-05T12:00:00Z",
+              },
+            ]),
+          }),
+        }),
+        anyOf: vi.fn().mockReturnValue({ modify: mockModify }),
+      } as unknown as ReturnType<typeof db.timeanchors.where>);
+      const rejection = { status, message: "Rejected by server" };
+      vi.mocked(apiClient.post).mockRejectedValueOnce(rejection);
+
+      await expect(syncMatchBatch("m123", "team-guest")).rejects.toBe(
+        rejection,
+      );
+
+      expect(mockModify).not.toHaveBeenCalled();
+      expect(db.syncQueue.delete).not.toHaveBeenCalled();
+    },
+  );
 
   it("preserves non-POST and unsynced POST queue items during syncMatchBatch cleanup", async () => {
     const mockLineups = [{ id: "l1", matchId: "m123" }];

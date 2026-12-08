@@ -7,6 +7,45 @@ import {
 
 let isSyncing = false;
 
+/**
+ * Status codes that abort an opt-in queue flush instead of purging the batch.
+ */
+const CONFLICT_OR_FORBIDDEN_STATUS_CODES = new Set([403, 409]);
+
+export interface ProcessSyncQueueOptions {
+  /**
+   * When enabled, a `403 Forbidden` or `409 Conflict` response keeps the
+   * rejected queue item and its local entities unsynced and rethrows the error,
+   * so callers such as match finalization can abort. Defaults to `false`, which
+   * keeps the background behavior of purging unrecoverable batches.
+   */
+  abortOnConflictOrForbidden?: boolean;
+}
+
+/**
+ * Error thrown when an opt-in queue flush is aborted by a resolved
+ * `403` or `409` response.
+ */
+export class SyncQueueAbortError extends Error {
+  readonly status: number;
+
+  constructor(endpoint: string, status: number) {
+    super(
+      `Sync aborted: server rejected ${endpoint} with status ${status}. The queue item was kept for retry.`,
+    );
+    this.name = "SyncQueueAbortError";
+    this.status = status;
+  }
+}
+
+const shouldAbortOnStatus = (
+  status: number | undefined,
+  options?: ProcessSyncQueueOptions,
+): status is number =>
+  options?.abortOnConflictOrForbidden === true &&
+  status !== undefined &&
+  CONFLICT_OR_FORBIDDEN_STATUS_CODES.has(status);
+
 export interface MatchSyncBatchResponse {
   syncedEventIds?: string[];
   syncedAnchorIds?: string[];
@@ -1059,7 +1098,12 @@ const evaluateResponseStatus = async (
   currentItem: SyncQueueItem,
   effectivePayload: unknown,
   batchItems: SyncQueueItem[],
+  options?: ProcessSyncQueueOptions,
 ): Promise<BatchResult | null> => {
+  if (shouldAbortOnStatus(status, options)) {
+    throw new SyncQueueAbortError(currentItem.endpoint, status);
+  }
+
   if (isSuccessStatus(status)) {
     const syncedCount = await finalizeBatchSync(
       currentItem.endpoint,
@@ -1086,6 +1130,7 @@ const processSyncBatch = async (
   effectivePayload: unknown,
   batchItems: SyncQueueItem[],
   cache?: SyncCacheContext,
+  options?: ProcessSyncQueueOptions,
 ): Promise<BatchResult> => {
   try {
     const targetEndpoint = await normalizeTeamEndpoint(
@@ -1111,6 +1156,7 @@ const processSyncBatch = async (
       currentItem,
       effectivePayload,
       batchItems,
+      options,
     );
 
     if (evaluatedResult) {
@@ -1120,6 +1166,10 @@ const processSyncBatch = async (
     return { syncedCount: 0, shouldContinue: false };
   } catch (err) {
     const status = extractErrorStatus(err);
+
+    if (shouldAbortOnStatus(status, options)) {
+      throw err;
+    }
 
     if (isUnrecoverableStatus(status)) {
       return handleUnrecoverableError(
@@ -1141,9 +1191,12 @@ const processSyncBatch = async (
 /**
  * Processes pending syncQueue items with batching for consecutive identical POST endpoints.
  * Optionally scopes execution to a specific match via targetMatchId.
+ * Pass `abortOnConflictOrForbidden` to keep `403`/`409` rejections queued
+ * and rethrow them.
  */
 export const processSyncQueue = async (
   targetMatchId?: string,
+  options?: ProcessSyncQueueOptions,
 ): Promise<number> => {
   if (isSyncing || !navigator.onLine || !db?.syncQueue) {
     return 0;
@@ -1196,6 +1249,7 @@ export const processSyncQueue = async (
         effectivePayload,
         batchItems,
         cache,
+        options,
       );
 
       processedCount += syncedCount;

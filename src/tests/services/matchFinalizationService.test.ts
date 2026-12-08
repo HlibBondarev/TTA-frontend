@@ -185,7 +185,9 @@ describe("matchFinalizationService", () => {
 
     expect(syncMatchBatch).toHaveBeenCalledWith(matchId, "team-456");
     expect(processSyncQueue).toHaveBeenCalledTimes(1);
-    expect(processSyncQueue).toHaveBeenCalledWith(matchId);
+    expect(processSyncQueue).toHaveBeenCalledWith(matchId, {
+      abortOnConflictOrForbidden: true,
+    });
 
     expect(apiClient.put).toHaveBeenNthCalledWith(
       1,
@@ -264,7 +266,9 @@ describe("matchFinalizationService", () => {
     );
     expect(syncMatchBatch).toHaveBeenCalledWith(matchId, "team-456");
     expect(processSyncQueue).toHaveBeenCalledTimes(1);
-    expect(processSyncQueue).toHaveBeenCalledWith(matchId);
+    expect(processSyncQueue).toHaveBeenCalledWith(matchId, {
+      abortOnConflictOrForbidden: true,
+    });
   });
 
   it("should auto-close open active period even when no active presences exist in IndexedDB", async () => {
@@ -552,7 +556,9 @@ describe("matchFinalizationService", () => {
 
     expect(syncMatchBatch).toHaveBeenCalledWith("match-123", "team-456");
     expect(processSyncQueue).toHaveBeenCalledTimes(1);
-    expect(processSyncQueue).toHaveBeenCalledWith("match-123");
+    expect(processSyncQueue).toHaveBeenCalledWith("match-123", {
+      abortOnConflictOrForbidden: true,
+    });
     expect(apiClient.put).not.toHaveBeenCalled();
     expect(deleteMatchLocally).not.toHaveBeenCalled();
   });
@@ -576,7 +582,9 @@ describe("matchFinalizationService", () => {
 
     expect(syncMatchBatch).toHaveBeenCalledWith("match-123", "team-456");
     expect(processSyncQueue).toHaveBeenCalledTimes(1);
-    expect(processSyncQueue).toHaveBeenCalledWith("match-123");
+    expect(processSyncQueue).toHaveBeenCalledWith("match-123", {
+      abortOnConflictOrForbidden: true,
+    });
     expect(apiClient.put).toHaveBeenCalledTimes(1);
     expect(deleteMatchLocally).not.toHaveBeenCalled();
   });
@@ -704,6 +712,26 @@ describe("matchFinalizationService", () => {
           2,
           `/Matches/${sharedMatchId}/teams/${guestTeamId}/events/normalize`,
         );
+        expect(deleteMatchLocally).not.toHaveBeenCalled();
+        expect(matchLockService.isMatchLocked(sharedMatchId)).toBe(false);
+      },
+    );
+
+    it.each([409, 403])(
+      "should abort finalization when the queue flush is rejected with %i and keep local data",
+      async (status) => {
+        const queueRejection = Object.assign(
+          new Error(`Queued anchor rejected (${status})`),
+          { status },
+        );
+        vi.mocked(processSyncQueue).mockRejectedValueOnce(queueRejection);
+
+        await expect(finalizeFor(homeTeamId)).rejects.toBe(queueRejection);
+
+        expect(processSyncQueue).toHaveBeenCalledWith(sharedMatchId, {
+          abortOnConflictOrForbidden: true,
+        });
+        expect(apiClient.put).not.toHaveBeenCalled();
         expect(deleteMatchLocally).not.toHaveBeenCalled();
         expect(matchLockService.isMatchLocked(sharedMatchId)).toBe(false);
       },
