@@ -8,6 +8,7 @@ import {
 } from "../hooks/useMatchLifecycle";
 import matchReducer, {
   type MatchState,
+  setActiveMatch,
   setPeriodStatePayload,
 } from "../store/matchSlice";
 import { db, type TimeAnchor } from "../../../db/ttaDatabase";
@@ -41,12 +42,14 @@ let mockSportConfigs: Record<string, unknown> = {};
 
 const seedAnchorsFromState = (matchState: Partial<MatchState> = {}) => {
   const matchId = matchState.activeMatchId || "test-match-id";
+  const teamId = matchState.activeTeamId || "test-team-id";
   const periodNumber = matchState.periodNumber ?? 1;
 
   if (matchState.isPeriodActive || matchState.isPeriodEnded) {
     mockTimeAnchors.push({
       id: "seed-start-anchor",
       matchId,
+      teamId,
       periodNumber,
       type: 0,
       timestamp: "2020-01-01T10:00:00Z",
@@ -59,6 +62,7 @@ const seedAnchorsFromState = (matchState: Partial<MatchState> = {}) => {
     mockTimeAnchors.push({
       id: "seed-stoppage-start-anchor",
       matchId,
+      teamId,
       periodNumber,
       type: 2,
       timestamp: "2020-01-01T10:05:00Z",
@@ -71,6 +75,7 @@ const seedAnchorsFromState = (matchState: Partial<MatchState> = {}) => {
     mockTimeAnchors.push({
       id: "seed-end-anchor",
       matchId,
+      teamId,
       periodNumber,
       type: 1,
       timestamp: "2020-01-01T10:10:00Z",
@@ -87,11 +92,27 @@ const seedAnchorsFromState = (matchState: Partial<MatchState> = {}) => {
   }
 };
 
+type AnchorIndexKey = string | readonly [string, string];
+
+/**
+ * Emulates Dexie `equals` for both the `matchId` and `[matchId+teamId]` indexes.
+ */
+const matchesAnchorIndexKey = (
+  anchor: TimeAnchor,
+  key: AnchorIndexKey,
+): boolean => {
+  if (typeof key === "string") {
+    return anchor.matchId === key.trim();
+  }
+  const [matchId, teamId] = key;
+  return anchor.matchId === matchId.trim() && anchor.teamId === teamId.trim();
+};
+
 const createWhereEqualsMock = () =>
-  vi.fn().mockImplementation((matchIdVal: string) => {
-    const cleanId =
-      typeof matchIdVal === "string" ? matchIdVal.trim() : matchIdVal;
-    const matchAnchors = mockTimeAnchors.filter((a) => a.matchId === cleanId);
+  vi.fn().mockImplementation((key: AnchorIndexKey) => {
+    const matchAnchors = mockTimeAnchors.filter((a) =>
+      matchesAnchorIndexKey(a, key),
+    );
     return {
       toArray: vi
         .fn()
@@ -383,6 +404,7 @@ describe("useMatchLifecycle Hook & State Machine", () => {
         {
           id: "a1",
           matchId: "m1",
+          teamId: "test-team-id",
           periodNumber: 1,
           type: 0,
           timestamp: "2020-01-01T10:00:00Z",
@@ -403,6 +425,7 @@ describe("useMatchLifecycle Hook & State Machine", () => {
         {
           id: "a1",
           matchId: "m1",
+          teamId: "test-team-id",
           periodNumber: 1,
           type: 0,
           timestamp: "2020-01-01T10:00:00Z",
@@ -412,6 +435,7 @@ describe("useMatchLifecycle Hook & State Machine", () => {
         {
           id: "a2",
           matchId: "m1",
+          teamId: "test-team-id",
           periodNumber: 1,
           type: 2,
           timestamp: "2020-01-01T10:05:00Z",
@@ -432,6 +456,7 @@ describe("useMatchLifecycle Hook & State Machine", () => {
         {
           id: "a1",
           matchId: "m1",
+          teamId: "test-team-id",
           periodNumber: 1,
           type: 0,
           timestamp: "2020-01-01T10:00:00Z",
@@ -441,6 +466,7 @@ describe("useMatchLifecycle Hook & State Machine", () => {
         {
           id: "a2",
           matchId: "m1",
+          teamId: "test-team-id",
           periodNumber: 1,
           type: 1,
           timestamp: "2020-01-01T10:10:00Z",
@@ -469,6 +495,7 @@ describe("useMatchLifecycle Hook & State Machine", () => {
         {
           id: "p1-start",
           matchId: "test-match-id",
+          teamId: "test-team-id",
           periodNumber: 1,
           type: 0,
           timestamp: "2020-01-01T10:00:00Z",
@@ -478,6 +505,7 @@ describe("useMatchLifecycle Hook & State Machine", () => {
         {
           id: "p1-end",
           matchId: "test-match-id",
+          teamId: "test-team-id",
           periodNumber: 1,
           type: 1,
           timestamp: "2020-01-01T10:10:00Z",
@@ -487,6 +515,7 @@ describe("useMatchLifecycle Hook & State Machine", () => {
         {
           id: "p2-start",
           matchId: "test-match-id",
+          teamId: "test-team-id",
           periodNumber: 2,
           type: 0,
           timestamp: "2020-01-01T10:15:00Z",
@@ -516,6 +545,7 @@ describe("useMatchLifecycle Hook & State Machine", () => {
         {
           id: "p1-start",
           matchId: "test-match-id",
+          teamId: "test-team-id",
           periodNumber: 1,
           type: 0,
           timestamp: "2020-01-01T10:00:00Z",
@@ -525,6 +555,7 @@ describe("useMatchLifecycle Hook & State Machine", () => {
         {
           id: "p1-end",
           matchId: "test-match-id",
+          teamId: "test-team-id",
           periodNumber: 1,
           type: 1,
           timestamp: "2020-01-01T10:10:00Z",
@@ -553,6 +584,7 @@ describe("useMatchLifecycle Hook & State Machine", () => {
       mockTimeAnchors.push({
         id: "p2-start",
         matchId: "test-match-id",
+        teamId: "test-team-id",
         periodNumber: 2,
         type: 0,
         timestamp: "2020-01-01T10:15:00Z",
@@ -583,6 +615,7 @@ describe("useMatchLifecycle Hook & State Machine", () => {
         {
           id: "p1-start",
           matchId: "test-match-id",
+          teamId: "test-team-id",
           periodNumber: 1,
           type: 0,
           timestamp: "2020-01-01T10:00:00Z",
@@ -592,6 +625,7 @@ describe("useMatchLifecycle Hook & State Machine", () => {
         {
           id: "p1-end",
           matchId: "test-match-id",
+          teamId: "test-team-id",
           periodNumber: 1,
           type: 1,
           timestamp: "2020-01-01T10:10:00Z",
@@ -601,6 +635,7 @@ describe("useMatchLifecycle Hook & State Machine", () => {
         {
           id: "p2-start",
           matchId: "test-match-id",
+          teamId: "test-team-id",
           periodNumber: 2,
           type: 0,
           timestamp: "2020-01-01T10:15:00Z",
@@ -907,6 +942,7 @@ describe("useMatchLifecycle Hook & State Machine", () => {
       expect.objectContaining({
         id: anchorId,
         matchId: "test-match-id",
+        teamId: "test-team-id",
         periodNumber: 1,
         type: 0,
         sequenceNumber: 1,
@@ -993,14 +1029,14 @@ describe("useMatchLifecycle Hook & State Machine", () => {
     vi.mocked(db.timeanchors.where).mockImplementation(
       () =>
         ({
-          equals: vi.fn().mockImplementation((matchIdVal: string) => ({
+          equals: vi.fn().mockImplementation((key: AnchorIndexKey) => ({
             toArray: vi.fn().mockImplementation(() => {
               callCount++;
               if (callCount === 1) {
                 return syncQueryPromise;
               }
               return Promise.resolve(
-                mockTimeAnchors.filter((a) => a.matchId === matchIdVal),
+                mockTimeAnchors.filter((a) => matchesAnchorIndexKey(a, key)),
               );
             }),
             filter: filterMock,
@@ -1018,6 +1054,7 @@ describe("useMatchLifecycle Hook & State Machine", () => {
       {
         id: "existing-start-anchor",
         matchId: "test-match-id",
+        teamId: "test-team-id",
         periodNumber: 1,
         type: 0,
         timestamp: "2020-01-01T10:00:00Z",
@@ -1027,6 +1064,7 @@ describe("useMatchLifecycle Hook & State Machine", () => {
       {
         id: "existing-end-anchor",
         matchId: "test-match-id",
+        teamId: "test-team-id",
         periodNumber: 1,
         type: 1,
         timestamp: "2020-01-01T10:10:00Z",
@@ -1156,6 +1194,7 @@ describe("useMatchLifecycle Hook & State Machine", () => {
       {
         id: "revert-anchor-id",
         matchId: "test-match-id",
+        teamId: "test-team-id",
         periodNumber: 1,
         type: 0,
         timestamp: "2020-01-01T10:00:00Z",
@@ -1180,6 +1219,7 @@ describe("useMatchLifecycle Hook & State Machine", () => {
     mockTimeAnchors.push({
       id: "start-anchor-for-revert",
       matchId: "test-match-id",
+      teamId: "test-team-id",
       periodNumber: 1,
       type: 0,
       timestamp: "2020-01-01T10:00:00Z",
@@ -1222,6 +1262,7 @@ describe("useMatchLifecycle Hook & State Machine", () => {
       {
         id: "older-end-anchor",
         matchId: "test-match-id",
+        teamId: "test-team-id",
         periodNumber: 1,
         type: 1,
         timestamp: "2020-01-01T10:05:00Z",
@@ -1231,6 +1272,7 @@ describe("useMatchLifecycle Hook & State Machine", () => {
       {
         id: "newer-end-anchor",
         matchId: "test-match-id",
+        teamId: "test-team-id",
         periodNumber: 1,
         type: 1,
         timestamp: "2020-01-01T10:10:00Z",
@@ -1269,6 +1311,7 @@ describe("useMatchLifecycle Hook & State Machine", () => {
     mockTimeAnchors.push({
       id: "start-anchor-safe",
       matchId: "test-match-id",
+      teamId: "test-team-id",
       periodNumber: 1,
       type: 0,
       timestamp: "2020-01-01T10:00:00Z",
@@ -1318,6 +1361,7 @@ describe("useMatchLifecycle Hook & State Machine", () => {
       {
         id: "start-fail-test",
         matchId: "test-match-id",
+        teamId: "test-team-id",
         periodNumber: 1,
         type: 0,
         timestamp: "2020-01-01T10:00:00Z",
@@ -1348,6 +1392,7 @@ describe("useMatchLifecycle Hook & State Machine", () => {
     mockTimeAnchors.push({
       id: "stoppage-start-fail-test",
       matchId: "test-match-id",
+      teamId: "test-team-id",
       periodNumber: 1,
       type: 2,
       timestamp: "2020-01-01T10:05:00Z",
@@ -1397,6 +1442,7 @@ describe("useMatchLifecycle Hook & State Machine", () => {
     mockTimeAnchors.push({
       id: "p2-start-anchor",
       matchId: "test-match-id",
+      teamId: "test-team-id",
       periodNumber: 2,
       type: 0,
       timestamp: "2020-01-01T10:20:00Z",
@@ -1454,6 +1500,7 @@ describe("useMatchLifecycle Hook & State Machine", () => {
     mockTimeAnchors.push({
       id: "p2-start-anchor-fail-test",
       matchId: "test-match-id",
+      teamId: "test-team-id",
       periodNumber: 2,
       type: 0,
       timestamp: "2020-01-01T10:20:00Z",
@@ -1522,6 +1569,7 @@ describe("useMatchLifecycle Hook & State Machine", () => {
     mockTimeAnchors.push({
       id: "p2-start-anchor-ignore-test",
       matchId: "test-match-id",
+      teamId: "test-team-id",
       periodNumber: 2,
       type: 0,
       timestamp: "2020-01-01T10:20:00Z",
@@ -1833,6 +1881,7 @@ describe("useMatchLifecycle Hook & State Machine", () => {
         {
           id: "stale-p1-anchor",
           matchId: "test-match-id",
+          teamId: "test-team-id",
           periodNumber: 1,
           type: 0,
           timestamp: "2020-01-01T10:00:00Z",
@@ -1883,6 +1932,7 @@ describe("useMatchLifecycle Hook & State Machine", () => {
     mockTimeAnchors.push({
       id: "p2-start-anchor-delayed-test",
       matchId: "test-match-id",
+      teamId: "test-team-id",
       periodNumber: 2,
       type: 0,
       timestamp: "2020-01-01T10:20:00Z",
@@ -2414,6 +2464,7 @@ describe("useMatchLifecycle Hook & State Machine", () => {
     mockTimeAnchors.push({
       id: "p2-start-anchor",
       matchId: "test-match-id",
+      teamId: "test-team-id",
       periodNumber: 2,
       type: 0,
       timestamp: "2020-01-01T10:20:00Z",
@@ -3172,6 +3223,7 @@ describe("useMatchLifecycle Hook & State Machine", () => {
       {
         id: "seed-end-anchor",
         matchId: "test-match-id",
+        teamId: "test-team-id",
         periodNumber: 1,
         type: 1,
         timestamp: "2020-01-01T10:10:00Z",
@@ -3357,11 +3409,9 @@ describe("useMatchLifecycle Hook & State Machine", () => {
     vi.mocked(db.timeanchors.where).mockImplementation(
       () =>
         ({
-          equals: vi.fn().mockImplementation((matchIdVal: string) => {
-            const cleanId =
-              typeof matchIdVal === "string" ? matchIdVal.trim() : matchIdVal;
-            const matchAnchors = mockTimeAnchors.filter(
-              (a) => a.matchId === cleanId,
+          equals: vi.fn().mockImplementation((key: AnchorIndexKey) => {
+            const matchAnchors = mockTimeAnchors.filter((a) =>
+              matchesAnchorIndexKey(a, key),
             );
             return {
               toArray: vi
@@ -3404,5 +3454,188 @@ describe("useMatchLifecycle Hook & State Machine", () => {
       consoleErrorSpy.mockRestore();
       dispatchSpy.mockRestore();
     }
+  });
+  describe("team-scoped time anchors on a shared matchId", () => {
+    const matchId = "test-match-id";
+    const homeTeamId = "test-team-id";
+    const guestTeamId = "guest-team-id";
+
+    const buildAnchor = (
+      id: string,
+      teamId: string,
+      periodNumber: number,
+      type: number,
+      sequenceNumber: number,
+    ): TimeAnchor => ({
+      id,
+      matchId,
+      teamId,
+      periodNumber,
+      type,
+      timestamp: `2020-01-01T10:${String(sequenceNumber).padStart(2, "0")}:00Z`,
+      sequenceNumber,
+      isSynced: 0,
+    });
+
+    const renderLifecycle = (store: ReturnType<typeof createTestStore>) =>
+      renderHook(() => useMatchLifecycle(), {
+        wrapper: ({ children }) => (
+          <Provider store={store}>{children}</Provider>
+        ),
+      });
+
+    const seedGuestPeriodTwoInProgress = () => {
+      mockTimeAnchors.push(
+        buildAnchor("guest-p1-start", guestTeamId, 1, 0, 1),
+        buildAnchor("guest-p1-end", guestTeamId, 1, 1, 2),
+        buildAnchor("guest-p2-start", guestTeamId, 2, 0, 3),
+      );
+    };
+
+    test("should derive period state only from the active team's anchors and re-sync when the active team changes", async () => {
+      const store = createTestStore();
+      seedGuestPeriodTwoInProgress();
+
+      const { result } = renderLifecycle(store);
+
+      await waitFor(() => {
+        expect(db.timeanchors.where).toHaveBeenCalledWith("[matchId+teamId]");
+      });
+      expect(result.current.periodNumber).toBe(1);
+      expect(result.current.isPeriodActive).toBe(false);
+      expect(result.current.isPeriodEnded).toBe(false);
+
+      act(() => {
+        store.dispatch(setActiveMatch({ matchId, teamId: guestTeamId }));
+      });
+
+      await waitFor(() => {
+        expect(result.current.periodNumber).toBe(2);
+        expect(result.current.isPeriodActive).toBe(true);
+      });
+    });
+
+    test("should allow starting a period when only the other team already started it and persist teamId on the anchor and queue payload", async () => {
+      const store = createTestStore();
+      mockTimeAnchors.push(buildAnchor("guest-p1-start", guestTeamId, 1, 0, 1));
+
+      const { result } = renderLifecycle(store);
+      await waitFor(() => {
+        expect(result.current.isLoadingConfig).toBe(false);
+      });
+
+      let anchorId: string | undefined;
+      await act(async () => {
+        anchorId = await result.current.startPeriod();
+      });
+
+      expect(anchorId).toBeDefined();
+      expect(result.current.isPeriodActive).toBe(true);
+      expect(db.timeanchors.add).toHaveBeenCalledWith(
+        expect.objectContaining({
+          id: anchorId,
+          matchId,
+          teamId: homeTeamId,
+          periodNumber: 1,
+          type: 0,
+        }),
+      );
+      const queuedAnchor = mockSyncQueue.find((item) =>
+        item.payload.includes(anchorId!),
+      );
+      expect(queuedAnchor?.endpoint).toBe(`/Matches/${matchId}/anchors`);
+      expect(JSON.parse(queuedAnchor!.payload)).toEqual([
+        expect.objectContaining({ id: anchorId, teamId: homeTeamId, type: 0 }),
+      ]);
+    });
+
+    test("should still reject a duplicate PeriodStart for the same team", async () => {
+      const store = createTestStore();
+      const { result } = renderLifecycle(store);
+      await waitFor(() => {
+        expect(result.current.isLoadingConfig).toBe(false);
+      });
+      mockTimeAnchors.push(buildAnchor("home-p1-start", homeTeamId, 1, 0, 1));
+
+      await expect(
+        act(async () => {
+          await result.current.startPeriod();
+        }),
+      ).rejects.toThrow(
+        "Cannot start period: period is already active or ended.",
+      );
+      expect(db.timeanchors.add).not.toHaveBeenCalled();
+    });
+
+    test("should reject logging anchors when no active team is selected", async () => {
+      const store = createTestStore({ activeTeamId: null });
+      const { result } = renderLifecycle(store);
+      await waitFor(() => {
+        expect(result.current.isLoadingConfig).toBe(false);
+      });
+
+      await expect(
+        act(async () => {
+          await result.current.startPeriod();
+        }),
+      ).rejects.toThrow("Missing or empty teamId for logging time anchor.");
+      expect(db.timeanchors.add).not.toHaveBeenCalled();
+      expect(db.syncQueue.add).not.toHaveBeenCalled();
+    });
+
+    test("should not expose canUndoEndPeriod for another team's unsynced PeriodEnd anchor", async () => {
+      const store = createTestStore({ periodNumber: 1, isPeriodEnded: true });
+      mockTimeAnchors = mockTimeAnchors.map((a) => ({
+        ...a,
+        teamId: guestTeamId,
+      }));
+
+      const { result } = renderLifecycle(store);
+
+      await waitFor(() => {
+        expect(result.current.isLoadingConfig).toBe(false);
+      });
+      await waitFor(() => {
+        expect(result.current.isPeriodEnded).toBe(false);
+      });
+      expect(result.current.canUndoEndPeriod).toBe(false);
+
+      act(() => {
+        store.dispatch(setActiveMatch({ matchId, teamId: guestTeamId }));
+      });
+
+      await waitFor(() => {
+        expect(result.current.isPeriodEnded).toBe(true);
+        expect(result.current.canUndoEndPeriod).toBe(true);
+      });
+    });
+
+    test("should never revert another team's PeriodEnd anchor even when its id is passed explicitly", async () => {
+      const store = createTestStore({ periodNumber: 1, isPeriodEnded: true });
+      mockTimeAnchors.push(buildAnchor("guest-p1-end", guestTeamId, 1, 1, 9));
+
+      const { result } = renderLifecycle(store);
+      await waitFor(() => {
+        expect(result.current.isPeriodEnded).toBe(true);
+      });
+
+      await act(async () => {
+        await result.current.revertEndPeriod("guest-p1-end");
+      });
+
+      expect(db.timeanchors.delete).not.toHaveBeenCalled();
+      expect(mockTimeAnchors.map((a) => a.id)).toEqual(
+        expect.arrayContaining(["guest-p1-end", "seed-end-anchor"]),
+      );
+      expect(result.current.isPeriodEnded).toBe(true);
+
+      await act(async () => {
+        await result.current.revertEndPeriod("seed-end-anchor");
+      });
+
+      expect(db.timeanchors.delete).toHaveBeenCalledWith("seed-end-anchor");
+      expect(db.timeanchors.delete).not.toHaveBeenCalledWith("guest-p1-end");
+      expect(result.current.isPeriodActive).toBe(true);
+    });
   });
 });

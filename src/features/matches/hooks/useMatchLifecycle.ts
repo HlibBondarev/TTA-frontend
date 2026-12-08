@@ -166,15 +166,35 @@ const validateTargetPeriod = (
   );
 };
 
+const MATCH_TEAM_INDEX = "[matchId+teamId]";
+
 /**
- * Executes Dexie transaction to persist a new time anchor and enqueue its sync item.
+ * Builds a Dexie collection of time anchors strictly scoped to `(matchId, teamId)`.
+ */
+const queryTeamAnchors = (matchId: string, teamId: string) =>
+  db.timeanchors.where(MATCH_TEAM_INDEX).equals([matchId, teamId]);
+
+const isTeamAnchor = (
+  anchor: TimeAnchor | undefined,
+  matchId: string,
+  teamId: string,
+): anchor is TimeAnchor =>
+  anchor?.matchId === matchId && anchor.teamId === teamId;
+
+/**
+ * Executes Dexie transaction to persist a new team-scoped time anchor and enqueue its sync item.
  */
 const createAndSaveTimeAnchor = async (
   matchId: string,
+  teamId: string,
   periodNumber: number,
   type: number,
   explicitTimestamp?: string,
 ): Promise<string> => {
+  const normalizedTeamId = teamId?.trim();
+  if (!normalizedTeamId) {
+    throw new Error("Missing or empty teamId for logging time anchor.");
+  }
   if (matchLockService.isMatchLocked(matchId)) {
     throw new Error(
       `Cannot log time anchor: match ${matchId} is locked for finalization.`,
@@ -188,9 +208,10 @@ const createAndSaveTimeAnchor = async (
     [db.timeanchors, db.gameevents, db.playerpresences, db.syncQueue],
     async () => {
       if (type === 0) {
-        const existingAnchors = await db.timeanchors
-          .where("matchId")
-          .equals(matchId)
+        const existingAnchors = await queryTeamAnchors(
+          matchId,
+          normalizedTeamId,
+        )
           .filter((a) => a.periodNumber === periodNumber)
           .toArray();
 
@@ -205,9 +226,10 @@ const createAndSaveTimeAnchor = async (
       const nextSeq = await getNextSequenceNumber();
       const timestamp = explicitTimestamp ?? new Date().toISOString();
 
-      const anchorData = {
+      const anchorData: TimeAnchor = {
         id: anchorId,
         matchId,
+        teamId: normalizedTeamId,
         periodNumber,
         type,
         timestamp,
@@ -220,6 +242,7 @@ const createAndSaveTimeAnchor = async (
       const payload = JSON.stringify([
         {
           id: anchorData.id,
+          teamId: anchorData.teamId,
           periodNumber: anchorData.periodNumber,
           type: anchorData.type,
           timestamp: anchorData.timestamp,
@@ -274,10 +297,12 @@ const deleteTimeAnchorWithQueue = async (anchorId: string): Promise<void> => {
  */
 const checkUnsyncedEndAnchorExists = async (
   matchId: string,
+  teamId: string,
   periodNumber: number,
 ): Promise<boolean> => {
   if (
     !matchId ||
+    !teamId ||
     !db?.syncQueue ||
     !db?.timeanchors ||
     matchLockService.isMatchLocked(matchId)
@@ -285,9 +310,7 @@ const checkUnsyncedEndAnchorExists = async (
     return false;
   }
 
-  const endAnchors = await db.timeanchors
-    .where("matchId")
-    .equals(matchId)
+  const endAnchors = await queryTeamAnchors(matchId, teamId)
     .filter(
       (a) =>
         a.periodNumber === periodNumber && a.type === 1 && a.isSynced === 0,
@@ -306,21 +329,20 @@ const checkUnsyncedEndAnchorExists = async (
 
 const findTargetEndAnchor = async (
   matchId: string,
+  teamId: string,
   periodNumber: number,
   anchorId?: string | null,
 ): Promise<TimeAnchor | undefined> => {
-  if (!matchId || !db?.timeanchors) return undefined;
+  if (!matchId || !teamId || !db?.timeanchors) return undefined;
 
   if (anchorId && typeof db.timeanchors.get === "function") {
     const directAnchor = await db.timeanchors.get(anchorId);
-    if (directAnchor) {
+    if (isTeamAnchor(directAnchor, matchId, teamId)) {
       return directAnchor;
     }
   }
 
-  const endAnchors = await db.timeanchors
-    .where("matchId")
-    .equals(matchId)
+  const endAnchors = await queryTeamAnchors(matchId, teamId)
     .filter((a) => a.periodNumber === periodNumber && a.type === 1)
     .toArray();
 
@@ -633,11 +655,61 @@ const resolveRevertEndPeriodPlan = (
   };
 };
 
+interface PeriodSnapshot {
+  resolvedPeriodNumber: number;
+  periodAnchors: TimeAnchor[];
+}
+
+const resolveTargetPeriodNumber = (
+  allAnchors: readonly TimeAnchor[],
+  requestPeriodNumber: number,
+  isContextSwitch: boolean,
+  overridePeriodNumber?: number,
+): number => {
+  if (overridePeriodNumber !== undefined) {
+    return overridePeriodNumber;
+  }
+  if (allAnchors.length > 0) {
+    const maxPeriod = Math.max(...allAnchors.map((a) => a.periodNumber));
+    return isContextSwitch
+      ? maxPeriod
+      : Math.max(requestPeriodNumber, maxPeriod);
+  }
+  return isContextSwitch ? 1 : Math.max(1, requestPeriodNumber);
+};
+
+/**
+ * Resolves the period to display and its anchors from one team's anchor timeline.
+ */
+const resolvePeriodSnapshot = (
+  allAnchors: readonly TimeAnchor[],
+  requestPeriodNumber: number,
+  isContextSwitch: boolean,
+  overridePeriodNumber?: number,
+): PeriodSnapshot => {
+  const resolvedPeriodNumber = resolveTargetPeriodNumber(
+    allAnchors,
+    requestPeriodNumber,
+    isContextSwitch,
+    overridePeriodNumber,
+  );
+  return {
+    resolvedPeriodNumber,
+    periodAnchors: allAnchors.filter(
+      (a) => a.periodNumber === resolvedPeriodNumber,
+    ),
+  };
+};
+
+const normalizeContextId = (id?: string | null): string | null =>
+  id?.trim() || null;
+
 export const useMatchLifecycle = () => {
   const dispatch = useAppDispatch();
   const matchState = useAppSelector((state) => state.match);
   const {
     activeMatchId,
+    activeTeamId,
     periodNumber,
     isPeriodActive,
     isInsideStoppage,
@@ -653,7 +725,9 @@ export const useMatchLifecycle = () => {
 
   const syncRequestIdRef = useRef(0);
   const lastSyncedMatchIdRef = useRef<string | null>(null);
+  const lastSyncedTeamIdRef = useRef<string | null>(null);
   const activeMatchIdRef = useRef(activeMatchId);
+  const activeTeamIdRef = useRef(activeTeamId);
   const periodNumberRef = useRef(periodNumber);
   const isPeriodActiveRef = useRef(isPeriodActive);
   const isInsideStoppageRef = useRef(isInsideStoppage);
@@ -662,6 +736,7 @@ export const useMatchLifecycle = () => {
 
   useLayoutEffect(() => {
     activeMatchIdRef.current = activeMatchId;
+    activeTeamIdRef.current = activeTeamId;
     periodNumberRef.current = periodNumber;
     isPeriodActiveRef.current = isPeriodActive;
     isInsideStoppageRef.current = isInsideStoppage;
@@ -669,6 +744,7 @@ export const useMatchLifecycle = () => {
     globalSequenceNumberRef.current = globalSequenceNumber;
   }, [
     activeMatchId,
+    activeTeamId,
     periodNumber,
     isPeriodActive,
     isInsideStoppage,
@@ -740,23 +816,34 @@ export const useMatchLifecycle = () => {
 
   useEffect(() => {
     const normalizedMatchId = activeMatchId?.trim();
+    const normalizedTeamId = activeTeamId?.trim();
 
     const subscription = liveQuery(() =>
-      checkUnsyncedEndAnchorExists(normalizedMatchId ?? "", periodNumber),
+      checkUnsyncedEndAnchorExists(
+        normalizedMatchId ?? "",
+        normalizedTeamId ?? "",
+        periodNumber,
+      ),
     ).subscribe({
       next: (canUndo) => setCanUndoEndPeriod(canUndo),
       error: () => setCanUndoEndPeriod(false),
     });
 
     return () => subscription.unsubscribe();
-  }, [activeMatchId, periodNumber, isPeriodEnded, isMatchLocked]);
+  }, [activeMatchId, activeTeamId, periodNumber, isPeriodEnded, isMatchLocked]);
 
   const isCurrentContext = useCallback(
-    (targetMatchId?: string, targetPeriodNumber?: number) => {
+    (
+      targetMatchId?: string,
+      targetPeriodNumber?: number,
+      targetTeamId?: string | null,
+    ) => {
       const norm = targetMatchId?.trim();
       return (
         !!norm &&
         norm === activeMatchIdRef.current?.trim() &&
+        normalizeContextId(targetTeamId) ===
+          normalizeContextId(activeTeamIdRef.current) &&
         (targetPeriodNumber === undefined ||
           targetPeriodNumber === periodNumberRef.current)
       );
@@ -785,65 +872,39 @@ export const useMatchLifecycle = () => {
       const targetMatchId = (
         overrideMatchId ?? activeMatchIdRef.current
       )?.trim();
+      const targetTeamId = activeTeamIdRef.current?.trim();
       const requestPeriodNumber = periodNumberRef.current;
 
-      if (!targetMatchId || !db?.timeanchors) return;
+      if (!targetMatchId || !targetTeamId || !db?.timeanchors) return;
+
+      const isStaleRequest = (): boolean =>
+        currentRequestId !== syncRequestIdRef.current ||
+        targetMatchId !== activeMatchIdRef.current?.trim() ||
+        targetTeamId !== activeTeamIdRef.current?.trim() ||
+        (overridePeriodNumber ?? requestPeriodNumber) !==
+          periodNumberRef.current;
 
       try {
-        const allAnchors = await db.timeanchors
-          .where("matchId")
-          .equals(targetMatchId)
-          .toArray();
+        const allAnchors = await queryTeamAnchors(
+          targetMatchId,
+          targetTeamId,
+        ).toArray();
 
-        if (
-          currentRequestId !== syncRequestIdRef.current ||
-          targetMatchId !== activeMatchIdRef.current?.trim() ||
-          (overridePeriodNumber !== undefined &&
-            overridePeriodNumber !== periodNumberRef.current) ||
-          (overridePeriodNumber === undefined &&
-            requestPeriodNumber !== periodNumberRef.current)
-        ) {
+        if (isStaleRequest()) {
           return;
         }
 
-        let resolvedPeriodNumber = 1;
-        let periodAnchors: TimeAnchor[] = [];
+        const isContextSwitch =
+          lastSyncedMatchIdRef.current !== targetMatchId ||
+          lastSyncedTeamIdRef.current !== targetTeamId;
 
-        const isMatchSwitch = lastSyncedMatchIdRef.current !== targetMatchId;
-
-        if (overridePeriodNumber !== undefined) {
-          resolvedPeriodNumber = overridePeriodNumber;
-          periodAnchors = allAnchors.filter(
-            (a) => a.periodNumber === resolvedPeriodNumber,
-          );
-        } else if (allAnchors.length > 0) {
-          const maxPeriod = Math.max(...allAnchors.map((a) => a.periodNumber));
-          resolvedPeriodNumber = isMatchSwitch
-            ? maxPeriod
-            : Math.max(requestPeriodNumber, maxPeriod);
-
-          periodAnchors = allAnchors.filter(
-            (a) => a.periodNumber === resolvedPeriodNumber,
-          );
-        } else {
-          resolvedPeriodNumber = isMatchSwitch
-            ? 1
-            : Math.max(1, requestPeriodNumber);
-          periodAnchors = [];
-        }
-
+        const { resolvedPeriodNumber, periodAnchors } = resolvePeriodSnapshot(
+          allAnchors,
+          requestPeriodNumber,
+          isContextSwitch,
+          overridePeriodNumber,
+        );
         const computedState = calculatePeriodState(periodAnchors);
-
-        if (
-          currentRequestId !== syncRequestIdRef.current ||
-          targetMatchId !== activeMatchIdRef.current?.trim() ||
-          (overridePeriodNumber !== undefined &&
-            overridePeriodNumber !== periodNumberRef.current) ||
-          (overridePeriodNumber === undefined &&
-            requestPeriodNumber !== periodNumberRef.current)
-        ) {
-          return;
-        }
 
         periodNumberRef.current = resolvedPeriodNumber;
         isPeriodActiveRef.current = computedState.isPeriodActive;
@@ -851,6 +912,7 @@ export const useMatchLifecycle = () => {
         isPeriodEndedRef.current = computedState.isPeriodEnded;
 
         lastSyncedMatchIdRef.current = targetMatchId;
+        lastSyncedTeamIdRef.current = targetTeamId;
 
         dispatch(
           setPeriodStatePayload({
@@ -869,18 +931,22 @@ export const useMatchLifecycle = () => {
   );
 
   useEffect(() => {
-    const normalizedMatchId = activeMatchId?.trim() || null;
-    const isMatchChange = lastSyncedMatchIdRef.current !== normalizedMatchId;
+    const normalizedMatchId = normalizeContextId(activeMatchId);
+    const normalizedTeamId = normalizeContextId(activeTeamId);
+    const isContextChange =
+      lastSyncedMatchIdRef.current !== normalizedMatchId ||
+      lastSyncedTeamIdRef.current !== normalizedTeamId;
 
-    if (isMatchChange) {
+    if (isContextChange) {
       if (!normalizedMatchId) {
         lastSyncedMatchIdRef.current = null;
+        lastSyncedTeamIdRef.current = null;
       }
       void syncPeriodStateWithDB();
     } else {
       void syncPeriodStateWithDB(normalizedMatchId ?? undefined, periodNumber);
     }
-  }, [activeMatchId, periodNumber, syncPeriodStateWithDB]);
+  }, [activeMatchId, activeTeamId, periodNumber, syncPeriodStateWithDB]);
 
   const logTimeAnchor = async (
     type: number,
@@ -895,6 +961,7 @@ export const useMatchLifecycle = () => {
     const anchorPeriod = targetPeriodNumber ?? periodNumberRef.current;
     return createAndSaveTimeAnchor(
       normalizedMatchId,
+      activeTeamIdRef.current ?? "",
       anchorPeriod,
       type,
       explicitTimestamp,
@@ -911,6 +978,7 @@ export const useMatchLifecycle = () => {
   ) => {
     ++syncRequestIdRef.current;
     const normalizedMatchId = activeMatchIdRef.current?.trim();
+    const normalizedTeamId = activeTeamIdRef.current?.trim();
     if (
       normalizedMatchId &&
       matchLockService.isMatchLocked(normalizedMatchId)
@@ -926,7 +994,7 @@ export const useMatchLifecycle = () => {
     if (anchorId) {
       await removeTimeAnchor(anchorId);
     }
-    if (!isCurrentContext(normalizedMatchId, currentPeriod)) {
+    if (!isCurrentContext(normalizedMatchId, currentPeriod, normalizedTeamId)) {
       return;
     }
     const targetPeriodToRestore =
@@ -955,6 +1023,7 @@ export const useMatchLifecycle = () => {
   const revertEndPeriod = async (anchorId?: string | null) => {
     ++syncRequestIdRef.current;
     const normalizedMatchId = activeMatchIdRef.current?.trim();
+    const normalizedTeamId = activeTeamIdRef.current?.trim();
     if (
       normalizedMatchId &&
       matchLockService.isMatchLocked(normalizedMatchId)
@@ -972,10 +1041,11 @@ export const useMatchLifecycle = () => {
       "rw",
       [db.timeanchors, db.syncQueue, db.playerpresences, db.matchlineups],
       async (): Promise<boolean> => {
-        if (!normalizedMatchId) return false;
+        if (!normalizedMatchId || !normalizedTeamId) return false;
 
         const targetAnchor = await findTargetEndAnchor(
           normalizedMatchId,
+          normalizedTeamId,
           currentPeriod,
           anchorId,
         );
@@ -1031,7 +1101,7 @@ export const useMatchLifecycle = () => {
       },
     );
 
-    if (!isCurrentContext(normalizedMatchId, currentPeriod)) {
+    if (!isCurrentContext(normalizedMatchId, currentPeriod, normalizedTeamId)) {
       return;
     }
     if (didRevertEndAnchor) {
@@ -1048,6 +1118,7 @@ export const useMatchLifecycle = () => {
   ): Promise<string | undefined> => {
     ++syncRequestIdRef.current;
     const normalizedMatchId = activeMatchIdRef.current?.trim();
+    const normalizedTeamId = activeTeamIdRef.current?.trim();
     if (!normalizedMatchId) {
       throw new Error("No active match ID found for logging time anchor.");
     }
@@ -1084,7 +1155,9 @@ export const useMatchLifecycle = () => {
       await syncPeriodStateWithDB(normalizedMatchId, currentPeriod);
       return anchorId;
     } catch (error) {
-      if (isCurrentContext(normalizedMatchId, currentPeriod)) {
+      if (
+        isCurrentContext(normalizedMatchId, currentPeriod, normalizedTeamId)
+      ) {
         if (targetPeriodNumber && targetPeriodNumber !== priorPeriod) {
           dispatch(decrementPeriodNumber());
           periodNumberRef.current = priorPeriod;
@@ -1112,6 +1185,7 @@ export const useMatchLifecycle = () => {
   ): Promise<EndPeriodResult | undefined> => {
     ++syncRequestIdRef.current;
     const normalizedMatchId = activeMatchIdRef.current?.trim();
+    const normalizedTeamId = activeTeamIdRef.current?.trim();
     if (!normalizedMatchId) {
       throw new Error("No active match ID found for logging time anchor.");
     }
@@ -1134,7 +1208,9 @@ export const useMatchLifecycle = () => {
 
       return { anchorId, isFinal };
     } catch (error) {
-      if (isCurrentContext(normalizedMatchId, currentPeriod)) {
+      if (
+        isCurrentContext(normalizedMatchId, currentPeriod, normalizedTeamId)
+      ) {
         isPeriodActiveRef.current = true;
         isPeriodEndedRef.current = false;
         dispatch(startPeriodState());
@@ -1149,6 +1225,7 @@ export const useMatchLifecycle = () => {
   const stopTime = async () => {
     ++syncRequestIdRef.current;
     const normalizedMatchId = activeMatchIdRef.current?.trim();
+    const normalizedTeamId = activeTeamIdRef.current?.trim();
     if (!normalizedMatchId) {
       throw new Error("No active match ID found for logging time anchor.");
     }
@@ -1167,7 +1244,9 @@ export const useMatchLifecycle = () => {
       await logTimeAnchor(2, currentPeriod);
       await syncPeriodStateWithDB(normalizedMatchId, currentPeriod);
     } catch (error) {
-      if (isCurrentContext(normalizedMatchId, currentPeriod)) {
+      if (
+        isCurrentContext(normalizedMatchId, currentPeriod, normalizedTeamId)
+      ) {
         isInsideStoppageRef.current = false;
         dispatch(endStoppageState());
         dispatch(setGlobalSequenceNumber(priorSequence));
@@ -1181,6 +1260,7 @@ export const useMatchLifecycle = () => {
   const startTime = async () => {
     ++syncRequestIdRef.current;
     const normalizedMatchId = activeMatchIdRef.current?.trim();
+    const normalizedTeamId = activeTeamIdRef.current?.trim();
     if (!normalizedMatchId) {
       throw new Error("No active match ID found for logging time anchor.");
     }
@@ -1199,7 +1279,9 @@ export const useMatchLifecycle = () => {
       await logTimeAnchor(3, currentPeriod);
       await syncPeriodStateWithDB(normalizedMatchId, currentPeriod);
     } catch (error) {
-      if (isCurrentContext(normalizedMatchId, currentPeriod)) {
+      if (
+        isCurrentContext(normalizedMatchId, currentPeriod, normalizedTeamId)
+      ) {
         isInsideStoppageRef.current = true;
         dispatch(startStoppageState());
         dispatch(setGlobalSequenceNumber(priorSequence));
@@ -1212,12 +1294,15 @@ export const useMatchLifecycle = () => {
 
   const autoCloseActivePeriod = async (): Promise<string | undefined> => {
     const normalizedMatchId = activeMatchIdRef.current?.trim();
+    const normalizedTeamId = activeTeamIdRef.current?.trim();
     const currentPeriod = periodNumberRef.current;
     if (!normalizedMatchId || !isPeriodActiveRef.current) return;
 
     if (isInsideStoppageRef.current) {
       await startTime();
-      if (!isCurrentContext(normalizedMatchId, currentPeriod)) {
+      if (
+        !isCurrentContext(normalizedMatchId, currentPeriod, normalizedTeamId)
+      ) {
         return;
       }
     }

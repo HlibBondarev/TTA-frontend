@@ -249,7 +249,10 @@ describe("useAppSession Custom Hook", () => {
       await result.current.handleResumeMatch("match-resumed", "team-guest-2");
     });
 
-    expect(getMatchRecoveryState).toHaveBeenCalledWith("match-resumed");
+    expect(getMatchRecoveryState).toHaveBeenCalledWith(
+      "match-resumed",
+      "team-guest-2",
+    );
     expect(recoverRecentActions).toHaveBeenCalledWith("match-resumed");
 
     expect((store.getState() as RootState).presence.currentPeriod).toBe(2);
@@ -257,6 +260,47 @@ describe("useAppSession Custom Hook", () => {
     expect(store.getState().match.activeMatchId).toBe("match-resumed");
     expect(store.getState().match.activeTeamId).toBe("team-guest-2");
     expect(store.getState().match.recentActions).toEqual(mockActions);
+  });
+
+  it("should recover the period per team when the same match is resumed for home and guest teams", async () => {
+    const recoverForTeam = async (_matchId: string, teamId?: string) => ({
+      recoveredPeriod: teamId === "team-guest-2" ? 3 : 1,
+      activePlayersLimit: 6,
+    });
+    vi.mocked(getMatchRecoveryState)
+      .mockImplementationOnce(recoverForTeam)
+      .mockImplementationOnce(recoverForTeam);
+    vi.mocked(recoverRecentActions)
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([]);
+
+    const store = createTestStore();
+    const { result } = renderHook(() => useAppSession(), {
+      wrapper: createWrapper(store),
+    });
+
+    await act(async () => {
+      await result.current.handleResumeMatch("match-shared", "team-home-1");
+    });
+
+    expect(getMatchRecoveryState).toHaveBeenLastCalledWith(
+      "match-shared",
+      "team-home-1",
+    );
+    expect((store.getState() as RootState).presence.currentPeriod).toBe(1);
+    expect(store.getState().match.activeTeamId).toBe("team-home-1");
+
+    await act(async () => {
+      await result.current.handleResumeMatch("match-shared", "team-guest-2");
+    });
+
+    expect(getMatchRecoveryState).toHaveBeenLastCalledWith(
+      "match-shared",
+      "team-guest-2",
+    );
+    expect((store.getState() as RootState).presence.currentPeriod).toBe(3);
+    expect(store.getState().match.activeMatchId).toBe("match-shared");
+    expect(store.getState().match.activeTeamId).toBe("team-guest-2");
   });
 
   it("should abort handleResumeMatch without updating Redux state if user switches accounts during recovery", async () => {

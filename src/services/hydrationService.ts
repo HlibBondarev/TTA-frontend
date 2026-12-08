@@ -42,15 +42,47 @@ const syncLineups = async (matchId: string, lineups?: MatchLineupLookup[]) => {
   }
 };
 
-const syncAnchors = async (matchId: string, anchors?: TimeAnchor[]) => {
+/**
+ * Server anchor payload as returned by `GET /Matches/{matchId}/anchors`.
+ * `teamId` may be absent on legacy responses, in which case it is inherited
+ * from the hydration context.
+ */
+type ServerTimeAnchor = Omit<TimeAnchor, "teamId"> & { teamId?: string | null };
+
+const MATCH_TEAM_INDEX = "[matchId+teamId]";
+
+/**
+ * Keeps only server anchors that belong to the given team and stamps the
+ * team identifier onto every persisted row.
+ */
+const normalizeServerAnchorsForTeam = (
+  teamId: string,
+  anchors: readonly ServerTimeAnchor[],
+): TimeAnchor[] =>
+  anchors
+    .filter((a) => !a.teamId || a.teamId === teamId)
+    .map((a) => ({ ...a, teamId, isSynced: 1 }));
+
+const syncAnchors = async (
+  matchId: string,
+  teamId: string,
+  anchors?: ServerTimeAnchor[],
+) => {
   if (!anchors) return;
+  const normalizedTeamId = teamId.trim();
+  if (!normalizedTeamId) return;
+
   await db.timeanchors
-    .where("matchId")
-    .equals(matchId)
+    .where(MATCH_TEAM_INDEX)
+    .equals([matchId, normalizedTeamId])
     .and((a) => a.isSynced === 1 || a.isSynced === -1)
     .delete();
-  if (anchors.length > 0) {
-    const syncedAnchors = anchors.map((a) => ({ ...a, isSynced: 1 }));
+
+  const syncedAnchors = normalizeServerAnchorsForTeam(
+    normalizedTeamId,
+    anchors,
+  );
+  if (syncedAnchors.length > 0) {
     await db.timeanchors.bulkPut(syncedAnchors);
   }
 };
@@ -243,12 +275,18 @@ export const checkUnfinishedMatch = async (
   };
 };
 
-const recoverPeriodFromAnchors = async (matchId: string): Promise<number> => {
+const recoverPeriodFromAnchors = async (
+  matchId: string,
+  teamId?: string,
+): Promise<number> => {
   if (!db?.timeanchors) return 1;
-  const anchors = await db.timeanchors
-    .where("matchId")
-    .equals(matchId)
-    .toArray();
+  const normalizedTeamId = teamId?.trim();
+  const anchors = normalizedTeamId
+    ? await db.timeanchors
+        .where(MATCH_TEAM_INDEX)
+        .equals([matchId, normalizedTeamId])
+        .toArray()
+    : await db.timeanchors.where("matchId").equals(matchId).toArray();
 
   return anchors.length > 0
     ? Math.max(...anchors.map((a) => a.periodNumber))
@@ -363,6 +401,7 @@ const recoverSportConfigurationLimits = async (
 
 export const getMatchRecoveryState = async (
   matchId: string,
+  teamId?: string,
 ): Promise<{
   recoveredPeriod: number;
   activePlayersLimit: number;
@@ -371,7 +410,7 @@ export const getMatchRecoveryState = async (
 }> => {
   try {
     const [period, limits] = await Promise.all([
-      recoverPeriodFromAnchors(matchId),
+      recoverPeriodFromAnchors(matchId, teamId),
       recoverSportConfigurationLimits(matchId),
     ]);
 
@@ -681,7 +720,7 @@ const verifyAndStoreMatch = async (
 
 interface HydrationPayloads {
   lineups?: MatchLineupLookup[];
-  anchors?: TimeAnchor[];
+  anchors?: ServerTimeAnchor[];
   presence?: PlayerPresence[];
   events?: GameEvent[];
   definitions?: EventDefinitionResponse[];
@@ -689,6 +728,7 @@ interface HydrationPayloads {
 
 const persistHydrationPayloads = async (
   matchId: string,
+  teamId: string | undefined,
   sportId: string | undefined,
   payloads: HydrationPayloads,
   userId?: string,
@@ -704,7 +744,9 @@ const persistHydrationPayloads = async (
   ]);
 
   await syncLineups(matchId, payloads.lineups);
-  await syncAnchors(matchId, payloads.anchors);
+  if (teamId) {
+    await syncAnchors(matchId, teamId, payloads.anchors);
+  }
   await syncPresence(matchLineupIds, payloads.presence);
   await syncEvents(matchLineupIds, payloads.events);
 
@@ -781,6 +823,7 @@ const executeMatchTransaction = async (
 
       await persistHydrationPayloads(
         matchId,
+        teamId,
         tournament?.sportId ?? sportConfig?.sportId,
         payloads,
         userId,
@@ -811,7 +854,9 @@ export const hydrateMatchData = async (
       apiClient.get<MatchLineupLookup[]>(
         `/Matches/${matchId}/teams/${teamId}/lineup`,
       ),
-      apiClient.get<TimeAnchor[]>(`/Matches/${matchId}/anchors`),
+      apiClient.get<ServerTimeAnchor[]>(
+        `/Matches/${matchId}/anchors?teamId=${encodeURIComponent(teamId)}`,
+      ),
       apiClient.get<PlayerPresence[]>(`/Matches/${matchId}/presence`),
       apiClient.get<GameEvent[]>(`/Matches/${matchId}/events`),
       apiClient.get<EventDefinitionResponse[]>(

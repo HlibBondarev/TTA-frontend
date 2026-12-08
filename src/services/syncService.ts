@@ -1,5 +1,5 @@
 import { apiClient } from "../api/client";
-import { db, type PlayerPresence } from "../db/ttaDatabase";
+import { db, type PlayerPresence, type TimeAnchor } from "../db/ttaDatabase";
 import {
   UNRECOVERABLE_STATUS_CODES,
   extractErrorStatus,
@@ -45,8 +45,28 @@ interface SyncedEntitySets {
 
 const MATCH_TEAM_ENDPOINT_REGEX = /\/Matches\/([^/]+)\/teams\/([^/]+)/;
 const ALLOWED_BATCH_CLEANUP_ACTIONS = new Set(["POST", "PUT"]);
+const ANCHORS_ENDPOINT_SUFFIX = "/anchors";
+const UNRESOLVED_TEAM_RESULT = "UNRESOLVED";
+const NO_LINEUP_TEAM_RESULT = "NO_LINEUP";
+const NO_ANCHOR_TEAM_RESULT = "NO_ANCHOR_TEAM";
 
-const fetchAndFormatBatchPayloads = async (normalizedMatchId: string) => {
+const loadUnsyncedMatchAnchors = async (
+  normalizedMatchId: string,
+  teamId?: string,
+): Promise<TimeAnchor[]> => {
+  const normalizedTeamId = teamId?.trim();
+  const collection = normalizedTeamId
+    ? db.timeanchors
+        .where("[matchId+teamId]")
+        .equals([normalizedMatchId, normalizedTeamId])
+    : db.timeanchors.where("matchId").equals(normalizedMatchId);
+  return collection.filter((a) => a.isSynced === 0).toArray();
+};
+
+const fetchAndFormatBatchPayloads = async (
+  normalizedMatchId: string,
+  teamId?: string,
+) => {
   const lineups = await db.matchlineups
     .where("matchId")
     .equals(normalizedMatchId)
@@ -57,11 +77,10 @@ const fetchAndFormatBatchPayloads = async (normalizedMatchId: string) => {
     .filter((e) => lineupIds.has(e.matchLineupId) && e.isSynced === 0)
     .toArray();
 
-  const unsyncedAnchors = await db.timeanchors
-    .where("matchId")
-    .equals(normalizedMatchId)
-    .filter((a) => a.isSynced === 0)
-    .toArray();
+  const unsyncedAnchors = await loadUnsyncedMatchAnchors(
+    normalizedMatchId,
+    teamId,
+  );
 
   const unsyncedPresences = await db.playerpresences
     .filter((p) => lineupIds.has(p.matchLineupId) && p.isSynced === 0)
@@ -84,6 +103,7 @@ const fetchAndFormatBatchPayloads = async (normalizedMatchId: string) => {
     })),
     anchors: unsyncedAnchors.map((a) => ({
       id: a.id,
+      teamId: a.teamId,
       periodNumber: a.periodNumber,
       type: a.type,
       timestamp: a.timestamp
@@ -311,7 +331,7 @@ const shouldDeleteQueueItem = (
     return isSyncedEventItem(item, payload, syncedSets.events);
   }
 
-  if (item.endpoint.includes("/anchors")) {
+  if (item.endpoint.includes(ANCHORS_ENDPOINT_SUFFIX)) {
     return isSyncedAnchorItem(item, payload, syncedSets.anchors);
   }
 
@@ -388,16 +408,21 @@ const cleanupBatchQueue = async (
 
 /**
  * Synchronizes un-synced events, anchors, and presence intervals for a match in a single batch.
+ * When `teamId` is provided, only time anchors belonging to that team are included.
  */
 export const syncMatchBatch = async (
   matchId: string,
+  teamId?: string,
 ): Promise<MatchSyncBatchResponse> => {
   if (!matchId?.trim()) {
     throw new Error("Match ID is required for batch synchronization.");
   }
   const normalizedMatchId = matchId.trim();
 
-  const requestPayload = await fetchAndFormatBatchPayloads(normalizedMatchId);
+  const requestPayload = await fetchAndFormatBatchPayloads(
+    normalizedMatchId,
+    teamId,
+  );
   const batchData = await postSyncBatch(normalizedMatchId, requestPayload);
 
   const syncedEventIds = batchData?.syncedEventIds ?? [];
@@ -610,7 +635,7 @@ export const markEntitiesSynced = async (
     await syncPresences(payload, targetStatus);
   } else if (endpoint.includes("/events")) {
     await syncEvents(endpoint, payload, targetStatus);
-  } else if (endpoint.includes("/anchors")) {
+  } else if (endpoint.includes(ANCHORS_ENDPOINT_SUFFIX)) {
     await syncAnchors(endpoint, payload, targetStatus);
   }
 };
@@ -619,7 +644,9 @@ export const markPresencesSynced = markEntitiesSynced;
 
 const isBatchableEndpoint = (actionType: string, endpoint: string): boolean => {
   if (actionType !== "POST") return false;
-  return endpoint.endsWith("/events") || endpoint.endsWith("/anchors");
+  return (
+    endpoint.endsWith("/events") || endpoint.endsWith(ANCHORS_ENDPOINT_SUFFIX)
+  );
 };
 
 const parsePayload = (payloadStr: string): unknown => {
@@ -638,7 +665,7 @@ const resolveEventTeamId = async (
   if (typeof lineupId === "string" && db?.matchlineups && db?.playerrosters) {
     if (lineupTeamCache?.has(lineupId)) {
       const cached = lineupTeamCache.get(lineupId);
-      return cached ?? "UNRESOLVED";
+      return cached ?? UNRESOLVED_TEAM_RESULT;
     }
 
     const lineup = await db.matchlineups.get(lineupId);
@@ -650,14 +677,14 @@ const resolveEventTeamId = async (
       }
     }
     lineupTeamCache?.set(lineupId, null);
-    return "UNRESOLVED";
+    return UNRESOLVED_TEAM_RESULT;
   }
 
   if ("matchLineupId" in event && event.matchLineupId !== undefined) {
-    return "UNRESOLVED";
+    return UNRESOLVED_TEAM_RESULT;
   }
 
-  return "NO_LINEUP";
+  return NO_LINEUP_TEAM_RESULT;
 };
 
 const resolveSingleEventTeamId = async (
@@ -665,7 +692,7 @@ const resolveSingleEventTeamId = async (
   lineupTeamCache?: Map<string, string | null>,
 ): Promise<string> => {
   if (typeof item !== "object" || item === null) {
-    return "UNRESOLVED";
+    return UNRESOLVED_TEAM_RESULT;
   }
   return resolveEventTeamId(item as Record<string, unknown>, lineupTeamCache);
 };
@@ -675,28 +702,78 @@ const resolveBatchTeamId = async (
   lineupTeamCache?: Map<string, string | null>,
 ): Promise<string> => {
   const eventsList = Array.isArray(payload) ? payload : [payload];
-  if (eventsList.length === 0) return "NO_LINEUP";
+  if (eventsList.length === 0) return NO_LINEUP_TEAM_RESULT;
 
   let commonTeamId: string | null = null;
 
   for (const item of eventsList) {
     const result = await resolveSingleEventTeamId(item, lineupTeamCache);
-    if (result === "UNRESOLVED") return "UNRESOLVED";
-    if (result === "NO_LINEUP") continue;
+    if (result === UNRESOLVED_TEAM_RESULT) return UNRESOLVED_TEAM_RESULT;
+    if (result === NO_LINEUP_TEAM_RESULT) continue;
 
     if (commonTeamId === null) {
       commonTeamId = result;
     } else if (commonTeamId !== result) {
-      return "UNRESOLVED";
+      return UNRESOLVED_TEAM_RESULT;
     }
   }
 
-  return commonTeamId ?? "NO_LINEUP";
+  return commonTeamId ?? NO_LINEUP_TEAM_RESULT;
 };
+
+const extractAnchorTeamId = (item: unknown): string | undefined => {
+  if (typeof item !== "object" || item === null) return undefined;
+  const { teamId } = item as { teamId?: unknown };
+  return typeof teamId === "string" && teamId.trim()
+    ? teamId.trim()
+    : undefined;
+};
+
+/**
+ * Resolves the single team key shared by every anchor in a queued payload.
+ * Returns `UNRESOLVED` when the payload mixes anchors of different teams.
+ */
+export const resolveAnchorBatchTeamKey = (payload: unknown): string => {
+  const anchors = Array.isArray(payload) ? payload : [payload];
+  const teamKeys = new Set(
+    anchors.map((item) => extractAnchorTeamId(item) ?? NO_ANCHOR_TEAM_RESULT),
+  );
+  if (teamKeys.size !== 1) return UNRESOLVED_TEAM_RESULT;
+  const [teamKey] = teamKeys;
+  return teamKey;
+};
+
+/**
+ * Resolves the team grouping key used to keep batched queue items scoped to one team.
+ * Returns `null` when the endpoint does not require team-scoped batching.
+ */
+const resolveTeamResultForEndpoint = async (
+  endpoint: string,
+  payload: unknown,
+  cache?: Map<string, string | null>,
+): Promise<string | null> => {
+  if (endpoint.endsWith(ANCHORS_ENDPOINT_SUFFIX)) {
+    return resolveAnchorBatchTeamKey(payload);
+  }
+  if (!endpoint.includes("/teams/")) return null;
+  try {
+    return await resolveBatchTeamId(payload, cache);
+  } catch {
+    return UNRESOLVED_TEAM_RESULT;
+  }
+};
+
+const areTeamResultsCompatible = (
+  currentTeamResult: string,
+  nextTeamResult: string | null,
+): boolean =>
+  currentTeamResult !== UNRESOLVED_TEAM_RESULT &&
+  nextTeamResult !== UNRESOLVED_TEAM_RESULT &&
+  currentTeamResult === nextTeamResult;
 
 const isNextItemCompatible = async (
   currentItem: SyncQueueItem,
-  currentTeamResult: string,
+  currentTeamResult: string | null,
   nextItem: SyncQueueItem,
   lineupTeamCache?: Map<string, string | null>,
 ): Promise<{ compatible: boolean; payload: unknown }> => {
@@ -712,37 +789,18 @@ const isNextItemCompatible = async (
     return { compatible: false, payload: null };
   }
 
-  if (currentItem.endpoint.includes("/teams/")) {
-    let nextTeamResult: string;
-    try {
-      nextTeamResult = await resolveBatchTeamId(nextPayload, lineupTeamCache);
-    } catch {
-      nextTeamResult = "UNRESOLVED";
-    }
-
-    if (
-      currentTeamResult === "UNRESOLVED" ||
-      nextTeamResult === "UNRESOLVED" ||
-      currentTeamResult !== nextTeamResult
-    ) {
+  if (currentTeamResult !== null) {
+    const nextTeamResult = await resolveTeamResultForEndpoint(
+      currentItem.endpoint,
+      nextPayload,
+      lineupTeamCache,
+    );
+    if (!areTeamResultsCompatible(currentTeamResult, nextTeamResult)) {
       return { compatible: false, payload: null };
     }
   }
 
   return { compatible: true, payload: nextPayload };
-};
-
-const getInitialTeamResult = async (
-  endpoint: string,
-  payload: unknown,
-  cache?: Map<string, string | null>,
-): Promise<string> => {
-  if (!endpoint.includes("/teams/")) return "NO_LINEUP";
-  try {
-    return await resolveBatchTeamId(payload, cache);
-  } catch {
-    return "UNRESOLVED";
-  }
 };
 
 /**
@@ -759,7 +817,7 @@ const collectBatch = async (
     return { batchItems: [currentItem], effectivePayload: currentPayload };
   }
 
-  const currentTeamResult = await getInitialTeamResult(
+  const currentTeamResult = await resolveTeamResultForEndpoint(
     currentItem.endpoint,
     currentPayload,
     lineupTeamCache,
@@ -846,8 +904,8 @@ const normalizeTeamEndpoint = async (
       cache?.lineupTeamCache,
     );
     if (
-      resolvedTeamResult === "UNRESOLVED" ||
-      resolvedTeamResult === "NO_LINEUP"
+      resolvedTeamResult === UNRESOLVED_TEAM_RESULT ||
+      resolvedTeamResult === NO_LINEUP_TEAM_RESULT
     ) {
       return await resolveFallbackTeamEndpoint(endpoint, cache);
     }
@@ -1037,7 +1095,7 @@ const processSyncBatch = async (
       cache,
     );
 
-    if (targetEndpoint === "UNRESOLVED") {
+    if (targetEndpoint === UNRESOLVED_TEAM_RESULT) {
       return { syncedCount: 0, shouldContinue: false };
     }
 

@@ -21,14 +21,32 @@ let mockMatches: Record<string, unknown> = {};
 let mockTournaments: Record<string, unknown> = {};
 let mockSportConfigs: Record<string, unknown> = {};
 
+type AnchorIndexKey = string | readonly [string, string];
+
+/**
+ * Emulates Dexie `equals` for both the `matchId` and `[matchId+teamId]` indexes.
+ */
+const matchesAnchorIndexKey = (
+  anchor: TimeAnchor,
+  key: AnchorIndexKey,
+): boolean => {
+  if (typeof key === "string") {
+    return anchor.matchId === key.trim();
+  }
+  const [matchId, teamId] = key;
+  return anchor.matchId === matchId.trim() && anchor.teamId === teamId.trim();
+};
+
 const seedAnchorsFromState = (matchState: Partial<MatchState> = {}) => {
   const matchId = matchState.activeMatchId || "test-match";
+  const teamId = matchState.activeTeamId || "test-team";
   const periodNumber = matchState.periodNumber ?? 1;
 
   if (matchState.isPeriodActive || matchState.isPeriodEnded) {
     mockTimeAnchors.push({
       id: "seed-start-anchor",
       matchId,
+      teamId,
       periodNumber,
       type: 0,
       timestamp: "2020-01-01T10:00:00Z",
@@ -41,6 +59,7 @@ const seedAnchorsFromState = (matchState: Partial<MatchState> = {}) => {
     mockTimeAnchors.push({
       id: "seed-stoppage-start-anchor",
       matchId,
+      teamId,
       periodNumber,
       type: 2,
       timestamp: "2020-01-01T10:05:00Z",
@@ -53,6 +72,7 @@ const seedAnchorsFromState = (matchState: Partial<MatchState> = {}) => {
     mockTimeAnchors.push({
       id: "seed-end-anchor",
       matchId,
+      teamId,
       periodNumber,
       type: 1,
       timestamp: "2020-01-01T10:10:00Z",
@@ -96,11 +116,9 @@ vi.mock("../../../db/ttaDatabase", () => ({
         return Promise.resolve();
       }),
       where: vi.fn().mockImplementation(() => ({
-        equals: vi.fn().mockImplementation((matchIdVal: string) => {
-          const cleanId =
-            typeof matchIdVal === "string" ? matchIdVal.trim() : matchIdVal;
-          const matchAnchors = mockTimeAnchors.filter(
-            (a) => a.matchId === cleanId,
+        equals: vi.fn().mockImplementation((key: AnchorIndexKey) => {
+          const matchAnchors = mockTimeAnchors.filter((a) =>
+            matchesAnchorIndexKey(a, key),
           );
           return {
             toArray: vi
@@ -1091,5 +1109,67 @@ describe("MatchLifecyclePanel Component Integration & State Machine", () => {
       "Select exactly 6 players.",
     );
     expect(defaultPresenceMock.startPeriodWithRoster).not.toHaveBeenCalled();
+  });
+  describe("team-scoped time anchors on a shared matchId", () => {
+    const seedGuestPeriodTwoInProgress = () => {
+      const guestAnchor = (
+        id: string,
+        periodNumber: number,
+        type: number,
+        sequenceNumber: number,
+      ): TimeAnchor => ({
+        id,
+        matchId: "test-match",
+        teamId: "guest-team",
+        periodNumber,
+        type,
+        timestamp: `2020-01-01T10:0${sequenceNumber}:00Z`,
+        sequenceNumber,
+        isSynced: 0,
+      });
+      mockTimeAnchors.push(
+        guestAnchor("guest-p1-start", 1, 0, 1),
+        guestAnchor("guest-p1-end", 1, 1, 2),
+        guestAnchor("guest-p2-start", 2, 0, 3),
+      );
+    };
+
+    test("should keep the home team's timeline independent of the guest team's running period", async () => {
+      const store = createTestStore({ match: { activeTeamId: "test-team" } });
+      seedGuestPeriodTwoInProgress();
+
+      render(
+        <Provider store={store}>
+          <MatchLifecyclePanel />
+        </Provider>,
+      );
+
+      const startBtn = await screen.findByRole("button", {
+        name: "START PERIOD",
+      });
+      await waitFor(() => expect(startBtn).toBeEnabled());
+      expect(screen.getByText("1")).toBeInTheDocument();
+      expect(screen.getByText("END PERIOD")).toBeDisabled();
+      expect(store.getState().match.periodNumber).toBe(1);
+      expect(store.getState().match.isPeriodActive).toBe(false);
+    });
+
+    test("should restore the guest team's running period when the guest team is active", async () => {
+      const store = createTestStore({ match: { activeTeamId: "guest-team" } });
+      seedGuestPeriodTwoInProgress();
+
+      render(
+        <Provider store={store}>
+          <MatchLifecyclePanel />
+        </Provider>,
+      );
+
+      await waitFor(() => {
+        expect(screen.getByText("END PERIOD")).toBeInTheDocument();
+        expect(screen.getByText("2")).toBeInTheDocument();
+      });
+      expect(store.getState().match.periodNumber).toBe(2);
+      expect(store.getState().match.isPeriodActive).toBe(true);
+    });
   });
 });

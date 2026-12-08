@@ -1025,4 +1025,30 @@ describe("presenceService Database Transactions", () => {
       expect(revertedSynced).toBe(false);
     });
   });
+  it("initializePeriodPresenceTx should keep sequence numbers monotonic across both teams' anchors of the same match", async () => {
+    vi.mocked(db.timeanchors.orderBy).mockReturnValueOnce({
+      last: vi.fn().mockResolvedValue({
+        id: "guest-anchor-latest",
+        matchId: mockMatchId,
+        teamId: "team-guest",
+        periodNumber: 1,
+        type: 0,
+        timestamp: mockStartTimestamp,
+        sequenceNumber: 41,
+        isSynced: 0,
+      }),
+    } as unknown as ReturnType<typeof db.timeanchors.orderBy>);
+
+    await initializePeriodPresenceTx(
+      mockMatchId,
+      mockPeriodNumber,
+      mockPlayerLineupIds,
+      mockStartTimestamp,
+    );
+
+    expect(db.timeanchors.orderBy).toHaveBeenCalledWith("sequenceNumber");
+    const presences = vi.mocked(db.playerpresences.bulkAdd).mock
+      .calls[0][0] as unknown as Array<{ sequenceNumber: number }>;
+    expect(presences.map((p) => p.sequenceNumber)).toEqual([42, 43]);
+  });
 });

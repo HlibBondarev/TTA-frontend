@@ -1,8 +1,13 @@
-import { db } from "../db/ttaDatabase";
+import { db, type TimeAnchor } from "../db/ttaDatabase";
 
 export interface DeleteMatchLocallyOptions {
   preserveDeleteQueueItems?: boolean;
   force?: boolean;
+  /**
+   * When provided, only time anchors scoped to `(matchId, teamId)` are checked and deleted;
+   * anchors of the other team of the same match are preserved.
+   */
+  teamId?: string;
 }
 
 const isMatchEndpoint = (endpoint: string | undefined, id: string): boolean =>
@@ -35,12 +40,29 @@ const deleteMatchPresences = async (lineupIds: Set<string>): Promise<void> => {
   }
 };
 
-const deleteMatchAnchors = async (normalizedMatchId: string): Promise<void> => {
+/**
+ * Loads local time anchors for a match, optionally scoped to a single team.
+ */
+const loadMatchAnchors = async (
+  normalizedMatchId: string,
+  teamId?: string,
+): Promise<TimeAnchor[]> => {
+  const normalizedTeamId = teamId?.trim();
+  if (normalizedTeamId) {
+    return db.timeanchors
+      .where("[matchId+teamId]")
+      .equals([normalizedMatchId, normalizedTeamId])
+      .toArray();
+  }
+  return db.timeanchors.where("matchId").equals(normalizedMatchId).toArray();
+};
+
+const deleteMatchAnchors = async (
+  normalizedMatchId: string,
+  teamId?: string,
+): Promise<void> => {
   if (!db.timeanchors) return;
-  const anchorsToDelete = await db.timeanchors
-    .where("matchId")
-    .equals(normalizedMatchId)
-    .toArray();
+  const anchorsToDelete = await loadMatchAnchors(normalizedMatchId, teamId);
   const anchorIds = anchorsToDelete
     .map((a) => a.id)
     .filter((id): id is string => Boolean(id));
@@ -79,6 +101,7 @@ const deleteMatchSyncQueueItems = async (
 const assertMatchCanBeDeleted = async (
   normalizedMatchId: string,
   lineupIds: Set<string>,
+  teamId?: string,
 ): Promise<void> => {
   let unsyncedEvents = 0;
   if (lineupIds.size > 0 && db.gameevents) {
@@ -98,10 +121,7 @@ const assertMatchCanBeDeleted = async (
 
   let unsyncedAnchors = 0;
   if (db.timeanchors) {
-    const matchAnchors = await db.timeanchors
-      .where("matchId")
-      .equals(normalizedMatchId)
-      .toArray();
+    const matchAnchors = await loadMatchAnchors(normalizedMatchId, teamId);
     unsyncedAnchors = matchAnchors.filter((a) => a.isSynced === 0).length;
   }
 
@@ -164,12 +184,16 @@ export const deleteMatchLocally = async (
       const lineupIds = new Set(lineups.map((l) => l.id));
 
       if (!options?.force) {
-        await assertMatchCanBeDeleted(normalizedMatchId, lineupIds);
+        await assertMatchCanBeDeleted(
+          normalizedMatchId,
+          lineupIds,
+          options?.teamId,
+        );
       }
 
       await deleteMatchEvents(lineupIds);
       await deleteMatchPresences(lineupIds);
-      await deleteMatchAnchors(normalizedMatchId);
+      await deleteMatchAnchors(normalizedMatchId, options?.teamId);
 
       if (db.matchlineups && lineupIds.size > 0) {
         await db.matchlineups.bulkDelete(Array.from(lineupIds));

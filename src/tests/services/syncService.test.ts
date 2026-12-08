@@ -3,6 +3,7 @@ import {
   processSyncQueue,
   syncMatchBatch,
   markEntitiesSynced,
+  resolveAnchorBatchTeamKey,
 } from "../../services/syncService";
 import { db } from "../../db/ttaDatabase";
 import { apiClient } from "../../api/client";
@@ -218,6 +219,89 @@ describe("Sync Engine Service", () => {
     expect(db.syncQueue.delete).toHaveBeenNthCalledWith(1, 1);
     expect(db.syncQueue.delete).toHaveBeenNthCalledWith(2, 2);
     expect(db.syncQueue.delete).toHaveBeenNthCalledWith(3, 3);
+  });
+
+  it("never merges consecutive POST /anchors queue items that belong to different teams", async () => {
+    const anchorItem = (id: number, anchorId: string, teamId: string) => ({
+      id,
+      actionType: "POST",
+      endpoint: "/Matches/m-dual/anchors",
+      payload: JSON.stringify([
+        { id: anchorId, teamId, periodNumber: 1, type: 0 },
+      ]),
+    });
+    const mockItems = [
+      anchorItem(1, "home-a1", "team-home"),
+      anchorItem(2, "home-a2", "team-home"),
+      anchorItem(3, "guest-a1", "team-guest"),
+      anchorItem(4, "guest-a2", "team-guest"),
+      anchorItem(5, "home-a3", "team-home"),
+    ];
+
+    vi.mocked(db.syncQueue.orderBy).mockReturnValue({
+      toArray: vi.fn().mockResolvedValue(mockItems),
+    } as unknown as ReturnType<typeof db.syncQueue.orderBy>);
+    vi.mocked(apiClient.post).mockResolvedValue({ status: 201 });
+    vi.mocked(db.timeanchors.where).mockReturnValue({
+      anyOf: vi.fn().mockReturnValue({ modify: vi.fn() }),
+    } as unknown as ReturnType<typeof db.timeanchors.where>);
+
+    const processed = await processSyncQueue();
+
+    expect(processed).toBe(5);
+    const postedTeamGroups = vi
+      .mocked(apiClient.post)
+      .mock.calls.map(([, body]) =>
+        (body as Array<{ id: string; teamId: string }>).map((a) => a.teamId),
+      );
+    expect(postedTeamGroups).toEqual([
+      ["team-home", "team-home"],
+      ["team-guest", "team-guest"],
+      ["team-home"],
+    ]);
+    expect(apiClient.post).toHaveBeenNthCalledWith(
+      2,
+      "/Matches/m-dual/anchors",
+      [
+        { id: "guest-a1", teamId: "team-guest", periodNumber: 1, type: 0 },
+        { id: "guest-a2", teamId: "team-guest", periodNumber: 1, type: 0 },
+      ],
+      { headers: { "X-Idempotency-Key": "sync-batch-3-4" } },
+    );
+  });
+
+  it("does not merge a POST /anchors queue item with mixed team payload into an adjacent batch", async () => {
+    const mockItems = [
+      {
+        id: 1,
+        actionType: "POST",
+        endpoint: "/Matches/m-dual/anchors",
+        payload: JSON.stringify([
+          { id: "a1", teamId: "team-home", periodNumber: 1, type: 0 },
+          { id: "a2", teamId: "team-guest", periodNumber: 1, type: 0 },
+        ]),
+      },
+      {
+        id: 2,
+        actionType: "POST",
+        endpoint: "/Matches/m-dual/anchors",
+        payload: JSON.stringify([
+          { id: "a3", teamId: "team-home", periodNumber: 1, type: 1 },
+        ]),
+      },
+    ];
+
+    vi.mocked(db.syncQueue.orderBy).mockReturnValue({
+      toArray: vi.fn().mockResolvedValue(mockItems),
+    } as unknown as ReturnType<typeof db.syncQueue.orderBy>);
+    vi.mocked(apiClient.post).mockResolvedValue({ status: 201 });
+    vi.mocked(db.timeanchors.where).mockReturnValue({
+      anyOf: vi.fn().mockReturnValue({ modify: vi.fn() }),
+    } as unknown as ReturnType<typeof db.timeanchors.where>);
+
+    await processSyncQueue();
+
+    expect(apiClient.post).toHaveBeenCalledTimes(2);
   });
 
   it("purges batch items from syncQueue and marks local entities as terminal (isSynced: -1) in a Dexie transaction when response status is unrecoverable 4xx (400, 403, 404, 409, 410)", async () => {
@@ -1658,6 +1742,7 @@ describe("Batch Sync Service (syncMatchBatch)", () => {
       {
         id: "a1",
         matchId: "m123",
+        teamId: "team-home",
         periodNumber: 1,
         type: 0,
         isSynced: 0,
@@ -1749,6 +1834,7 @@ describe("Batch Sync Service (syncMatchBatch)", () => {
       anchors: [
         {
           id: "a1",
+          teamId: "team-home",
           periodNumber: 1,
           type: 0,
           timestamp: "2026-10-05T12:00:00.000Z",
@@ -1837,6 +1923,90 @@ describe("Batch Sync Service (syncMatchBatch)", () => {
       anchors: [],
       presences: [],
     });
+  });
+
+  it("scopes un-synced anchors to (matchId, teamId) via the compound index when teamId is provided", async () => {
+    vi.mocked(db.matchlineups.where).mockReturnValue({
+      equals: vi.fn().mockReturnValue({
+        toArray: vi.fn().mockResolvedValue([]),
+      }),
+    } as unknown as ReturnType<typeof db.matchlineups.where>);
+    vi.mocked(db.gameevents.filter).mockReturnValue({
+      toArray: vi.fn().mockResolvedValue([]),
+    } as unknown as ReturnType<typeof db.gameevents.filter>);
+    vi.mocked(db.playerpresences.filter).mockReturnValue({
+      toArray: vi.fn().mockResolvedValue([]),
+    } as unknown as ReturnType<typeof db.playerpresences.filter>);
+
+    const guestAnchor = {
+      id: "guest-a1",
+      matchId: "m-dual",
+      teamId: "team-guest",
+      periodNumber: 2,
+      type: 1,
+      isSynced: 0,
+      timestamp: "2026-10-05T13:00:00Z",
+    };
+    const anchorEquals = vi.fn().mockReturnValue({
+      filter: vi.fn().mockReturnValue({
+        toArray: vi.fn().mockResolvedValue([guestAnchor]),
+      }),
+    });
+    vi.mocked(db.timeanchors.where).mockReturnValue({
+      equals: anchorEquals,
+      anyOf: vi.fn().mockReturnValue({ modify: vi.fn() }),
+    } as unknown as ReturnType<typeof db.timeanchors.where>);
+    vi.mocked(db.syncQueue.toArray).mockResolvedValue([] as never);
+    vi.mocked(apiClient.post).mockResolvedValue({
+      syncedAnchorIds: ["guest-a1"],
+    });
+
+    await syncMatchBatch(" m-dual ", "team-guest");
+
+    expect(db.timeanchors.where).toHaveBeenCalledWith("[matchId+teamId]");
+    expect(anchorEquals).toHaveBeenCalledWith(["m-dual", "team-guest"]);
+    expect(apiClient.post).toHaveBeenCalledWith("/Matches/m-dual/sync-batch", {
+      events: [],
+      anchors: [
+        {
+          id: "guest-a1",
+          teamId: "team-guest",
+          periodNumber: 2,
+          type: 1,
+          timestamp: "2026-10-05T13:00:00.000Z",
+        },
+      ],
+      presences: [],
+    });
+  });
+
+  it("collects anchors for the whole match when teamId is omitted", async () => {
+    vi.mocked(db.matchlineups.where).mockReturnValue({
+      equals: vi.fn().mockReturnValue({
+        toArray: vi.fn().mockResolvedValue([]),
+      }),
+    } as unknown as ReturnType<typeof db.matchlineups.where>);
+    vi.mocked(db.gameevents.filter).mockReturnValue({
+      toArray: vi.fn().mockResolvedValue([]),
+    } as unknown as ReturnType<typeof db.gameevents.filter>);
+    vi.mocked(db.playerpresences.filter).mockReturnValue({
+      toArray: vi.fn().mockResolvedValue([]),
+    } as unknown as ReturnType<typeof db.playerpresences.filter>);
+    const anchorEquals = vi.fn().mockReturnValue({
+      filter: vi.fn().mockReturnValue({
+        toArray: vi.fn().mockResolvedValue([]),
+      }),
+    });
+    vi.mocked(db.timeanchors.where).mockReturnValue({
+      equals: anchorEquals,
+    } as unknown as ReturnType<typeof db.timeanchors.where>);
+    vi.mocked(db.syncQueue.toArray).mockResolvedValue([] as never);
+    vi.mocked(apiClient.post).mockResolvedValue({});
+
+    await syncMatchBatch("m-dual");
+
+    expect(db.timeanchors.where).toHaveBeenCalledWith("matchId");
+    expect(anchorEquals).toHaveBeenCalledWith("m-dual");
   });
 
   it("handles wrapped API response { data: MatchSyncBatchResponse }", async () => {
@@ -2920,5 +3090,38 @@ describe("Batch Sync Service (syncMatchBatch)", () => {
         await realDb.delete();
       }
     });
+  });
+});
+
+describe("resolveAnchorBatchTeamKey", () => {
+  it("returns the shared teamId for single-team anchor payloads", () => {
+    expect(
+      resolveAnchorBatchTeamKey([
+        { teamId: "team-home" },
+        { teamId: "team-home" },
+      ]),
+    ).toBe("team-home");
+    expect(resolveAnchorBatchTeamKey({ teamId: " team-guest " })).toBe(
+      "team-guest",
+    );
+  });
+
+  it("returns a dedicated key for anchors without teamId", () => {
+    expect(resolveAnchorBatchTeamKey([{ id: "a1" }, null])).toBe(
+      "NO_ANCHOR_TEAM",
+    );
+  });
+
+  it("returns UNRESOLVED for mixed-team or empty payloads", () => {
+    expect(
+      resolveAnchorBatchTeamKey([
+        { teamId: "team-home" },
+        { teamId: "team-guest" },
+      ]),
+    ).toBe("UNRESOLVED");
+    expect(
+      resolveAnchorBatchTeamKey([{ teamId: "team-home" }, { id: "legacy" }]),
+    ).toBe("UNRESOLVED");
+    expect(resolveAnchorBatchTeamKey([])).toBe("UNRESOLVED");
   });
 });

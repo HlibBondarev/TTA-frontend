@@ -835,12 +835,55 @@ const evaluatePlayerPostChangeStatusInTx = async (
   };
 };
 
+const resolveLineupRosterTeamIdInTx = async (
+  matchLineupId: string,
+): Promise<string | undefined> => {
+  if (
+    typeof db.matchlineups?.get !== "function" ||
+    typeof db.playerrosters?.get !== "function"
+  ) {
+    return undefined;
+  }
+  const lineup = await db.matchlineups.get(matchLineupId);
+  if (!lineup?.playerRosterId) return undefined;
+  const roster = await db.playerrosters.get(lineup.playerRosterId);
+  return roster?.teamId?.trim() || undefined;
+};
+
+const resolveMatchTrackedTeamIdInTx = async (
+  matchId: string,
+): Promise<string | undefined> => {
+  if (typeof db.matches?.get !== "function") return undefined;
+  const match = await db.matches.get(matchId);
+  return (
+    match?.trackedTeamId?.trim() || match?.selectedTeamId?.trim() || undefined
+  );
+};
+
+/**
+ * Resolves the team whose time anchors govern a lineup entry: the roster team of the
+ * lineup when available, otherwise the team tracked for the match on this device.
+ */
+const resolveAnchorTeamIdInTx = async (
+  matchId: string,
+  matchLineupId: string,
+): Promise<string | undefined> =>
+  (await resolveLineupRosterTeamIdInTx(matchLineupId)) ??
+  (await resolveMatchTrackedTeamIdInTx(matchId));
+
+/**
+ * Checks whether a period has a PeriodEnd anchor. When `teamId` is provided the lookup is
+ * scoped to `(matchId, teamId)` so another team's PeriodEnd anchor is ignored.
+ */
 const isPeriodEndedInTx = async (
   matchId: string,
   periodNumber: number,
+  teamId?: string,
 ): Promise<boolean> => {
   if (typeof db.timeanchors?.where !== "function") return false;
-  const byMatch = db.timeanchors.where("matchId")?.equals?.(matchId);
+  const byMatch = teamId
+    ? db.timeanchors.where("[matchId+teamId]")?.equals?.([matchId, teamId])
+    : db.timeanchors.where("matchId")?.equals?.(matchId);
   const filtered =
     typeof byMatch?.filter === "function"
       ? byMatch.filter(
@@ -1004,6 +1047,7 @@ const tryRevertExactTimestampExitInTx = async (
 
 interface CrossPeriodDisqualificationRevertParams {
   matchId: string;
+  teamId?: string;
   existing: GameEvent;
   existingRule: EffectiveDisciplinaryRule;
   override: PlayerEventsOverride;
@@ -1015,6 +1059,7 @@ interface CrossPeriodDisqualificationRevertParams {
 
 const tryRevertCrossPeriodDisqualificationExitInTx = async ({
   matchId,
+  teamId,
   existing,
   existingRule,
   override,
@@ -1033,7 +1078,7 @@ const tryRevertCrossPeriodDisqualificationExitInTx = async ({
   const targetPeriodEnded =
     latestClosed.periodNumber === existing.periodNumber
       ? existingPeriodEnded
-      : await isPeriodEndedInTx(matchId, latestClosed.periodNumber);
+      : await isPeriodEndedInTx(matchId, latestClosed.periodNumber, teamId);
   if (targetPeriodEnded) {
     return false;
   }
@@ -1119,9 +1164,14 @@ const revertPreviousAutoExitIfEligibleInTx = async (
     return;
   }
 
+  const anchorTeamId = await resolveAnchorTeamIdInTx(
+    normalizedMatchId,
+    existing.matchLineupId,
+  );
   const existingPeriodEnded = await isPeriodEndedInTx(
     normalizedMatchId,
     existing.periodNumber,
+    anchorTeamId,
   );
 
   const revertedExact = await tryRevertExactTimestampExitInTx(
@@ -1139,6 +1189,7 @@ const revertPreviousAutoExitIfEligibleInTx = async (
 
   await tryRevertCrossPeriodDisqualificationExitInTx({
     matchId: normalizedMatchId,
+    teamId: anchorTeamId,
     existing,
     existingRule,
     override,
@@ -1378,6 +1429,7 @@ export const updateGameEventTx = async (
     db.syncQueue,
     ...(db.timeanchors ? [db.timeanchors] : []),
     ...(db.playerpresences ? [db.playerpresences] : []),
+    ...(db.playerrosters ? [db.playerrosters] : []),
     ...(db.tournaments ? [db.tournaments] : []),
     ...(db.sportconfigurations ? [db.sportconfigurations] : []),
   ];
@@ -1488,6 +1540,7 @@ export const deleteGameEventTx = async (eventId: string): Promise<void> => {
     db.syncQueue,
     ...(db.timeanchors ? [db.timeanchors] : []),
     ...(db.playerpresences ? [db.playerpresences] : []),
+    ...(db.playerrosters ? [db.playerrosters] : []),
     ...(db.eventdefinitions ? [db.eventdefinitions] : []),
     ...(db.matches ? [db.matches] : []),
     ...(db.tournaments ? [db.tournaments] : []),
