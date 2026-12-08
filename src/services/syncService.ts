@@ -1291,36 +1291,30 @@ const processSyncBatch = async (
 };
 
 /**
- * Waits until no queue flush is in flight. Loops because another flush may
- * start between the previous one settling and this caller resuming.
+ * Waits until no queue flush is in flight. Re-checks after each settled run,
+ * because another flush may start before this caller resumes.
  */
-export const waitForActiveSyncRun = async (): Promise<void> => {
-  while (activeSyncRun) {
-    await activeSyncRun.catch(() => undefined);
+export const waitForActiveSyncRun = (): Promise<void> => {
+  const current = activeSyncRun;
+  if (!current) {
+    return Promise.resolve();
   }
+  return current.catch(() => undefined).then(() => waitForActiveSyncRun());
 };
 
 /**
- * Processes pending syncQueue items with batching for consecutive identical POST endpoints.
- * Optionally scopes execution to a specific match via targetMatchId.
- * Pass `abortOnConflictOrForbidden` to keep `403`/`409` rejections queued
- * and rethrow them. Such callers wait for an in-flight flush and then run
- * their own pass instead of returning early.
+ * Claims the runner synchronously and starts a flush. Claiming before any
+ * queue work starts means a re-entrant call made from inside the flush still
+ * sees the runner as busy.
  */
-export const processSyncQueue = async (
+const startSyncRun = (
   targetMatchId?: string,
   options?: ProcessSyncQueueOptions,
 ): Promise<number> => {
-  if (options?.abortOnConflictOrForbidden === true) {
-    await waitForActiveSyncRun();
+  if (!navigator.onLine || !db?.syncQueue) {
+    return Promise.resolve(0);
   }
 
-  if (activeSyncRun || !navigator.onLine || !db?.syncQueue) {
-    return 0;
-  }
-
-  // Claim the lock before any queue work starts, so a re-entrant call made
-  // synchronously from inside the flush still sees it.
   const run = Promise.resolve()
     .then(() => runSyncQueue(targetMatchId, options))
     .finally(() => {
@@ -1328,6 +1322,46 @@ export const processSyncQueue = async (
     });
   activeSyncRun = run;
   return run;
+};
+
+/**
+ * Runs an opt-in flush once the runner is free. It re-checks after every
+ * wait and claims the runner synchronously, so concurrent opt-in callers each
+ * get their own pass in turn.
+ */
+const enqueueOptInSyncRun = (
+  targetMatchId?: string,
+  options?: ProcessSyncQueueOptions,
+): Promise<number> => {
+  const current = activeSyncRun;
+  if (current) {
+    return current
+      .catch(() => undefined)
+      .then(() => enqueueOptInSyncRun(targetMatchId, options));
+  }
+  return startSyncRun(targetMatchId, options);
+};
+
+/**
+ * Processes pending syncQueue items with batching for consecutive identical POST endpoints.
+ * Optionally scopes execution to a specific match via targetMatchId.
+ * Pass `abortOnConflictOrForbidden` to keep `403`/`409` rejections queued
+ * and rethrow them. Such callers wait for an in-flight flush and then run
+ * their own pass. Default callers return `0` immediately while a flush runs.
+ */
+export const processSyncQueue = (
+  targetMatchId?: string,
+  options?: ProcessSyncQueueOptions,
+): Promise<number> => {
+  if (options?.abortOnConflictOrForbidden === true) {
+    return enqueueOptInSyncRun(targetMatchId, options);
+  }
+
+  if (activeSyncRun) {
+    return Promise.resolve(0);
+  }
+
+  return startSyncRun(targetMatchId, options);
 };
 
 const runSyncQueue = async (

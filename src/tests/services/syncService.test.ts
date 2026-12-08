@@ -663,6 +663,59 @@ describe("Sync Engine Service", () => {
         consoleWarnSpy.mockRestore();
       });
 
+      it("runs concurrent opt-in flushes one after another while a default caller still returns 0 when busy", async () => {
+        arrangeQueue();
+        const timeline: string[] = [];
+        let resolveBackground: (value: { status: number }) => void = () => {};
+        vi.mocked(apiClient.post).mockImplementationOnce(() => {
+          timeline.push("post");
+          return new Promise((resolve) => {
+            resolveBackground = resolve;
+          });
+        });
+
+        const backgroundFlush = processSyncQueue("m1");
+        await vi.waitFor(() => {
+          expect(apiClient.post).toHaveBeenCalledTimes(1);
+        });
+
+        vi.mocked(apiClient.post).mockImplementation(async () => {
+          timeline.push("post");
+          return { status: 200 };
+        });
+        const firstOptIn = processSyncQueue("m1", {
+          abortOnConflictOrForbidden: true,
+        }).then((count) => {
+          timeline.push("first-done");
+          return count;
+        });
+        const secondOptIn = processSyncQueue("m1", {
+          abortOnConflictOrForbidden: true,
+        }).then((count) => {
+          timeline.push("second-done");
+          return count;
+        });
+
+        await expect(processSyncQueue("m1")).resolves.toBe(0);
+        expect(apiClient.post).toHaveBeenCalledTimes(1);
+
+        resolveBackground({ status: 200 });
+
+        await expect(backgroundFlush).resolves.toBe(2);
+        await expect(firstOptIn).resolves.toBe(2);
+        await expect(secondOptIn).resolves.toBe(2);
+        expect(timeline).toEqual([
+          "post",
+          "post",
+          "post",
+          "post",
+          "first-done",
+          "post",
+          "post",
+          "second-done",
+        ]);
+      });
+
       it("still purges a background 403 for a match that is not being finalized", async () => {
         const { mockModify } = arrangeQueue();
         const consoleWarnSpy = vi
