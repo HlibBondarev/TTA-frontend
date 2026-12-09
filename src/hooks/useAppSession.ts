@@ -117,7 +117,7 @@ export function useAppSession() {
     maxPersonalFouls?: number | null,
   ) => {
     const initiatedUserId = currentUserId;
-    sessionTokenRef.current += 1;
+    const startSessionToken = ++sessionTokenRef.current;
 
     dispatch(
       setPresenceLimits({
@@ -151,12 +151,23 @@ export function useAppSession() {
       throw error;
     }
 
-    if (currentUserIdRef.current !== initiatedUserId) {
-      console.warn(
-        "Account changed during Quick Start hydration. Aborting session activation.",
-      );
-      throw new StaleUserError();
-    }
+    const assertStartUserUnchanged = () => {
+      if (currentUserIdRef.current !== initiatedUserId) {
+        console.warn(
+          "Account changed during Quick Start hydration. Aborting session activation.",
+        );
+        throw new StaleUserError();
+      }
+    };
+
+    assertStartUserUnchanged();
+    if (sessionTokenRef.current !== startSessionToken) return;
+
+    // Restore actions already recorded for this match (e.g. an existing tournament match).
+    const recoveredActions = await recoverRecentActions(matchId);
+
+    assertStartUserUnchanged();
+    if (sessionTokenRef.current !== startSessionToken) return;
 
     activeMatchIdRef.current = matchId;
     dispatch(
@@ -165,6 +176,10 @@ export function useAppSession() {
         teamId: selectedTeamId,
       }),
     );
+
+    if (recoveredActions.length > 0) {
+      dispatch(setRecentActions(recoveredActions));
+    }
   };
 
   const handleResumeMatch = async (matchId: string, teamId: string) => {
@@ -251,6 +266,7 @@ export function useAppSession() {
     currentView,
     activeMatchId,
     handleQuickStart,
+    handleStartMatch: handleQuickStart,
     handleResumeMatch,
   };
 }

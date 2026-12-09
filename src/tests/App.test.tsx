@@ -84,6 +84,16 @@ vi.mock("../services/hydrationService", () => ({
   },
 }));
 
+vi.mock("../services/tournamentService", () => ({
+  tournamentService: {
+    getTournaments: vi.fn().mockResolvedValue([]),
+    getTournamentTeams: vi.fn().mockResolvedValue([]),
+    getTournamentMatches: vi.fn().mockResolvedValue([]),
+    getTeamRoster: vi.fn().mockResolvedValue([]),
+    getMatchLineup: vi.fn().mockResolvedValue([]),
+  },
+}));
+
 vi.mock("../services/syncService", () => ({
   processSyncQueue: vi.fn().mockResolvedValue(0),
   waitForActiveSyncRun: vi.fn().mockResolvedValue(undefined),
@@ -238,6 +248,24 @@ describe("App Bootstrapping Component", () => {
     );
 
     expect(await screen.findByText("TTA Hub Navigation")).toBeDefined();
+  });
+
+  it("should render TournamentsView when navigation view is TOURNAMENTS", async () => {
+    vi.mocked(sportService.getSports).mockResolvedValueOnce(mockSports);
+    const store = createTestStore({
+      navigation: { currentView: "TOURNAMENTS" },
+    });
+
+    render(
+      <Provider store={store}>
+        <App />
+      </Provider>,
+    );
+
+    expect(
+      await screen.findByRole("heading", { name: "Tournaments" }),
+    ).toBeDefined();
+    expect(await screen.findByText("No tournaments found.")).toBeDefined();
   });
 
   it("should render TTAConsole when navigation view is CONSOLE", async () => {

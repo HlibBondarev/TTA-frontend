@@ -755,7 +755,7 @@ describe("MainDashboard Component", () => {
 
   it.each<{ cardText: string; expectedView: AppCurrentView }>([
     { cardText: "My Tracked Matches", expectedView: "MY_MATCHES" },
-    { cardText: "Tournaments", expectedView: "TOURNAMENT_STUB" },
+    { cardText: "Tournaments", expectedView: "TOURNAMENTS" },
   ])(
     `should dispatch setCurrentView('\${
       expectedView
