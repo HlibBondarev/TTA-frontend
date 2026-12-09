@@ -127,6 +127,7 @@ export const EventDefinitionsConfigurator: React.FC<
             }`}
           >
             <svg
+              aria-hidden="true"
               className="w-3.5 h-3.5"
               fill="none"
               stroke="currentColor"
@@ -279,9 +280,11 @@ export const EventDefinitionsConfigurator: React.FC<
                         disabled={isLocked}
                         onClick={() => handleDeleteCustom(defId)}
                         className="p-1 hover:bg-rose-950 hover:text-rose-400 rounded text-gray-500 disabled:opacity-20 transition-colors mr-1"
+                        aria-label="Delete Custom Action"
                         title="Delete Custom Action"
                       >
                         <svg
+                          aria-hidden="true"
                           className="w-3.5 h-3.5"
                           fill="none"
                           stroke="currentColor"
@@ -302,9 +305,11 @@ export const EventDefinitionsConfigurator: React.FC<
                       disabled={isLocked || catIndex === 0}
                       onClick={() => handleMove(defId, "up")}
                       className="p-1 hover:bg-gray-800 rounded disabled:opacity-20 text-gray-400"
+                      aria-label="Move Up"
                       title="Move Up"
                     >
                       <svg
+                        aria-hidden="true"
                         className="w-3.5 h-3.5"
                         fill="none"
                         stroke="currentColor"
@@ -325,9 +330,11 @@ export const EventDefinitionsConfigurator: React.FC<
                       }
                       onClick={() => handleMove(defId, "down")}
                       className="p-1 hover:bg-gray-800 rounded disabled:opacity-20 text-gray-400"
+                      aria-label="Move Down"
                       title="Move Down"
                     >
                       <svg
+                        aria-hidden="true"
                         className="w-3.5 h-3.5"
                         fill="none"
                         stroke="currentColor"
