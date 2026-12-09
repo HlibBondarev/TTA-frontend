@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import {
   act,
   render,
@@ -28,6 +28,7 @@ vi.mock("../../../db/ttaDatabase", () => ({
       bulkPut: vi.fn().mockResolvedValue([]),
       bulkGet: vi.fn().mockResolvedValue([]),
       get: vi.fn(),
+      update: vi.fn().mockResolvedValue(1),
       delete: vi.fn().mockResolvedValue(undefined),
     },
     tournaments: {
@@ -105,6 +106,7 @@ describe("MyMatchesView Component", () => {
     vi.mocked(db.matches.bulkPut).mockResolvedValue([] as never);
     vi.mocked(db.matches.bulkGet).mockResolvedValue([] as never);
     vi.mocked(db.matches.delete).mockResolvedValue(undefined as never);
+    vi.mocked(db.matches.update).mockResolvedValue(1 as never);
     vi.mocked(db.matches.get).mockResolvedValue(undefined as never);
   });
 
@@ -215,6 +217,11 @@ describe("MyMatchesView Component", () => {
     );
 
     expect(await screen.findByText("No tracked matches found.")).toBeDefined();
+    expect(
+      screen.getByText(
+        "Completed matches will automatically appear here once finalized.",
+      ),
+    ).toBeDefined();
   });
 
   it("should render error banner and hide empty list state when fetching catched matches fails", async () => {
@@ -271,7 +278,7 @@ describe("MyMatchesView Component", () => {
     ).toBeDefined();
   });
 
-  it("should handle uncatch/delete action using trackedTeamId, delete from Dexie, and update list", async () => {
+  it("should untrack a single tracked team directly, delete it from Dexie, and update list", async () => {
     vi.mocked(userMatchService.getCatchedMatches).mockResolvedValueOnce(
       mockMatches,
     );
@@ -287,7 +294,7 @@ describe("MyMatchesView Component", () => {
 
     expect(await screen.findByText("Dolphins")).toBeDefined();
 
-    fireEvent.click(screen.getByRole("button", { name: /Delete/i }));
+    fireEvent.click(screen.getByRole("button", { name: "Untrack" }));
 
     await waitFor(() => {
       expect(userMatchService.uncatchMatch).toHaveBeenCalledWith(
@@ -299,7 +306,7 @@ describe("MyMatchesView Component", () => {
     });
   });
 
-  it("should handle uncatch/delete error gracefully when uncatchMatch fails", async () => {
+  it("should handle untrack error gracefully when uncatchMatch fails", async () => {
     vi.mocked(userMatchService.getCatchedMatches).mockResolvedValueOnce(
       mockMatches,
     );
@@ -317,7 +324,7 @@ describe("MyMatchesView Component", () => {
 
     expect(await screen.findByText("Dolphins")).toBeDefined();
 
-    fireEvent.click(screen.getByRole("button", { name: /Delete/i }));
+    fireEvent.click(screen.getByRole("button", { name: "Untrack" }));
 
     await waitFor(() => {
       expect(screen.getByRole("alert")).toBeDefined();
@@ -680,7 +687,7 @@ describe("MyMatchesView Component", () => {
     );
   });
 
-  it("should protect unfinished local draft from deletion and show user-facing feedback when handleUncatch is invoked", async () => {
+  it("should protect unfinished local draft from untracking and show user-facing feedback", async () => {
     vi.mocked(userMatchService.getCatchedMatches).mockResolvedValueOnce(
       mockMatches,
     );
@@ -704,7 +711,7 @@ describe("MyMatchesView Component", () => {
 
     expect(await screen.findByText("Dolphins")).toBeDefined();
 
-    fireEvent.click(screen.getByRole("button", { name: /Delete/i }));
+    fireEvent.click(screen.getByRole("button", { name: "Untrack" }));
 
     await waitFor(() => {
       expect(db.matches.get).toHaveBeenCalledWith("match-101");
@@ -713,7 +720,7 @@ describe("MyMatchesView Component", () => {
       expect(screen.getByRole("alert")).toBeDefined();
       expect(
         screen.getByText(
-          /deletion is blocked to preserve the active local draft/i,
+          /untracking is blocked to preserve the active local draft/i,
         ),
       ).toBeDefined();
       expect(screen.getByText("Dolphins")).toBeDefined();
@@ -754,7 +761,7 @@ describe("MyMatchesView Component", () => {
 
     expect(await screen.findByText("Dolphins")).toBeDefined();
 
-    fireEvent.click(screen.getByRole("button", { name: /Delete/i }));
+    fireEvent.click(screen.getByRole("button", { name: "Untrack" }));
 
     await waitFor(() => {
       expect(userMatchService.uncatchMatch).toHaveBeenCalledWith(
@@ -805,6 +812,364 @@ describe("MyMatchesView Component", () => {
           selectedTeamId: "guest-team-2",
         }),
       ]);
+    });
+  });
+  describe("dual-team tracked matches", () => {
+    const HOME_ID = "home-team-1";
+    const GUEST_ID = "guest-team-2";
+    const dualTeamRows = [
+      { ...mockMatches[0], trackedTeamId: GUEST_ID },
+      { ...mockMatches[0], trackedTeamId: HOME_ID },
+    ];
+
+    const renderView = () =>
+      render(
+        <Provider store={createTestStore()}>
+          <MyMatchesView />
+        </Provider>,
+      );
+
+    const renderDualTeamView = async () => {
+      vi.mocked(userMatchService.getCatchedMatches).mockResolvedValueOnce(
+        dualTeamRows,
+      );
+      const view = renderView();
+      expect(await screen.findByText("Dolphins")).toBeDefined();
+      return view;
+    };
+
+    const getBackgroundContainer = () =>
+      screen.getByRole("heading", { name: "My Tracked Matches" }).parentElement
+        ?.parentElement as HTMLElement;
+
+    it("should render a single card for both tracked teams, mark both as tracked, and cache one record", async () => {
+      const consoleErrorSpy = vi
+        .spyOn(console, "error")
+        .mockImplementation(() => {});
+
+      await renderDualTeamView();
+
+      expect(screen.getAllByText("Dolphins")).toHaveLength(1);
+      expect(screen.getAllByRole("button", { name: "Untrack" })).toHaveLength(1);
+      expect(screen.getByText("Home (Tracked)")).toBeDefined();
+      expect(screen.getByText("Guest (Tracked)")).toBeDefined();
+
+      await waitFor(() => {
+        expect(db.matches.bulkGet).toHaveBeenCalledWith(["match-101"]);
+        expect(db.matches.bulkPut).toHaveBeenCalledWith([
+          expect.objectContaining({
+            id: "match-101",
+            trackedTeamId: HOME_ID,
+            isLocalDraft: false,
+          }),
+        ]);
+      });
+      const duplicateKeyWarnings = consoleErrorSpy.mock.calls.filter((args) =>
+        args.some((arg) => String(arg).includes("same key")),
+      );
+      expect(duplicateKeyWarnings).toEqual([]);
+      consoleErrorSpy.mockRestore();
+    });
+
+    it("should display the tournament name and match metadata on the card", async () => {
+      await renderDualTeamView();
+
+      expect(screen.getByText("Training Cup")).toBeDefined();
+      expect(screen.getByText("Match #1 · Pool 1")).toBeDefined();
+    });
+
+    it("should skip caching a match whose local record is an active draft of an already-scored match", async () => {
+      vi.mocked(db.matches.bulkGet).mockResolvedValueOnce([
+        {
+          ...mockMatches[0],
+          trackedTeamId: GUEST_ID,
+          isLocalDraft: true,
+        },
+      ] as never);
+
+      await renderDualTeamView();
+
+      await waitFor(() => {
+        expect(db.matches.bulkGet).toHaveBeenCalledWith(["match-101"]);
+      });
+      expect(db.matches.bulkPut).not.toHaveBeenCalled();
+    });
+
+    it("should open the report for the primary tracked team with the opposing team available to the switcher", async () => {
+      await renderDualTeamView();
+
+      fireEvent.click(screen.getByRole("button", { name: /View Report/i }));
+
+      expect(await screen.findByTestId("report-modal")).toHaveTextContent(
+        `Mock Report Modal (team: ${HOME_ID}, guest: ${GUEST_ID})`,
+      );
+      expect(getBackgroundContainer()).toHaveAttribute("inert");
+    });
+
+    it("should ask which team to untrack and keep the card with the remaining tracked team", async () => {
+      vi.mocked(userMatchService.uncatchMatch).mockResolvedValueOnce(undefined);
+      vi.mocked(db.matches.get).mockResolvedValue({
+        ...mockMatches[0],
+        trackedTeamId: HOME_ID,
+        isLocalDraft: false,
+      } as never);
+
+      await renderDualTeamView();
+
+      fireEvent.click(screen.getByRole("button", { name: "Untrack" }));
+
+      const dialog = screen.getByRole("dialog", { name: "Untrack Team" });
+      expect(dialog.closest("[inert]")).toBeNull();
+      expect(getBackgroundContainer()).toHaveAttribute("inert");
+      expect(userMatchService.uncatchMatch).not.toHaveBeenCalled();
+
+      const teamSelect = screen.getByLabelText("Team to untrack");
+      expect(teamSelect).toHaveValue(HOME_ID);
+      fireEvent.change(teamSelect, { target: { value: GUEST_ID } });
+
+      fireEvent.click(screen.getByRole("button", { name: "Confirm Untrack" }));
+
+      await waitFor(() => {
+        expect(userMatchService.uncatchMatch).toHaveBeenCalledWith(
+          "match-101",
+          GUEST_ID,
+        );
+        expect(db.matches.update).toHaveBeenCalledWith("match-101", {
+          trackedTeamId: HOME_ID,
+        });
+      });
+
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(getBackgroundContainer()).not.toHaveAttribute("inert");
+      expect(screen.getByText("Dolphins")).toBeDefined();
+      expect(screen.getByText("Home (Tracked)")).toBeDefined();
+      expect(screen.queryByText("Guest (Tracked)")).toBeNull();
+      expect(db.matches.delete).not.toHaveBeenCalled();
+    });
+
+    it("should untrack the remaining team directly and remove the card once no tracked team remains", async () => {
+      vi.mocked(userMatchService.uncatchMatch).mockResolvedValue(undefined);
+
+      await renderDualTeamView();
+
+      fireEvent.click(screen.getByRole("button", { name: "Untrack" }));
+      fireEvent.click(screen.getByRole("button", { name: "Confirm Untrack" }));
+
+      await waitFor(() => {
+        expect(userMatchService.uncatchMatch).toHaveBeenCalledWith(
+          "match-101",
+          HOME_ID,
+        );
+        expect(screen.queryByText("Home (Tracked)")).toBeNull();
+        expect(screen.getByText("Guest (Tracked)")).toBeDefined();
+      });
+
+      await waitFor(() => {
+        expect(
+          screen.getByRole("button", { name: "Untrack" }),
+        ).not.toBeDisabled();
+      });
+      fireEvent.click(screen.getByRole("button", { name: "Untrack" }));
+
+      await waitFor(() => {
+        expect(userMatchService.uncatchMatch).toHaveBeenLastCalledWith(
+          "match-101",
+          GUEST_ID,
+        );
+        expect(db.matches.delete).toHaveBeenCalledWith("match-101");
+        expect(screen.queryByText("Dolphins")).toBeNull();
+      });
+      expect(screen.queryByRole("dialog")).toBeNull();
+    });
+
+    it("should close the untrack dialog without untracking when cancelled", async () => {
+      await renderDualTeamView();
+
+      fireEvent.click(screen.getByRole("button", { name: "Untrack" }));
+      fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(getBackgroundContainer()).not.toHaveAttribute("inert");
+      expect(userMatchService.uncatchMatch).not.toHaveBeenCalled();
+    });
+
+    it("should block a dual-team untrack while an already-scored match has an active local draft", async () => {
+      vi.mocked(db.matches.get).mockResolvedValue({
+        ...mockMatches[0],
+        trackedTeamId: GUEST_ID,
+        isLocalDraft: true,
+      } as never);
+
+      await renderDualTeamView();
+
+      fireEvent.click(screen.getByRole("button", { name: "Untrack" }));
+      fireEvent.click(screen.getByRole("button", { name: "Confirm Untrack" }));
+
+      expect(
+        await screen.findByText(
+          "Cannot untrack match: untracking is blocked to preserve the active local draft. Please complete or discard the draft before untracking the match.",
+        ),
+      ).toBeDefined();
+      expect(userMatchService.uncatchMatch).not.toHaveBeenCalled();
+      expect(db.matches.update).not.toHaveBeenCalled();
+      expect(db.matches.delete).not.toHaveBeenCalled();
+      expect(screen.getByText("Guest (Tracked)")).toBeDefined();
+    });
+
+    it("should ignore duplicate untrack requests while one is in flight", async () => {
+      let resolveUncatch: () => void = () => {};
+      vi.mocked(userMatchService.getCatchedMatches).mockResolvedValueOnce(
+        mockMatches,
+      );
+      vi.mocked(userMatchService.uncatchMatch).mockReturnValueOnce(
+        new Promise<void>((resolve) => {
+          resolveUncatch = resolve;
+        }),
+      );
+
+      renderView();
+      expect(await screen.findByText("Dolphins")).toBeDefined();
+
+      const untrackButton = screen.getByRole("button", { name: "Untrack" });
+      fireEvent.click(untrackButton);
+      fireEvent.click(untrackButton);
+
+      await waitFor(() => {
+        expect(untrackButton).toBeDisabled();
+        expect(userMatchService.uncatchMatch).toHaveBeenCalledTimes(1);
+      });
+
+      await act(async () => {
+        resolveUncatch();
+      });
+
+      await waitFor(() => {
+        expect(screen.queryByText("Dolphins")).toBeNull();
+      });
+      expect(userMatchService.uncatchMatch).toHaveBeenCalledTimes(1);
+    });
+
+    it("should let the user choose which tracked team to share", async () => {
+      vi.mocked(userMatchService.addUserToTrackedMatch).mockResolvedValueOnce(
+        undefined,
+      );
+
+      await renderDualTeamView();
+
+      fireEvent.click(screen.getByRole("button", { name: "Share" }));
+
+      const dialog = screen.getByRole("dialog", {
+        name: "Share Match with User",
+      });
+      expect(dialog.closest("[inert]")).toBeNull();
+      expect(getBackgroundContainer()).toHaveAttribute("inert");
+
+      const teamSelect = screen.getByLabelText("Team to share");
+      expect(teamSelect).toHaveValue(HOME_ID);
+      fireEvent.change(teamSelect, { target: { value: GUEST_ID } });
+      fireEvent.change(screen.getByLabelText("User email"), {
+        target: { value: "assistant@tta.com" },
+      });
+      fireEvent.click(screen.getByRole("button", { name: "Confirm Share" }));
+
+      await waitFor(() => {
+        expect(userMatchService.addUserToTrackedMatch).toHaveBeenCalledWith(
+          "match-101",
+          GUEST_ID,
+          "assistant@tta.com",
+        );
+      });
+    });
+
+    it("should share a single tracked team directly without a team picker", async () => {
+      vi.mocked(userMatchService.getCatchedMatches).mockResolvedValueOnce(
+        mockMatches,
+      );
+
+      renderView();
+      expect(await screen.findByText("Dolphins")).toBeDefined();
+
+      fireEvent.click(screen.getByRole("button", { name: "Share" }));
+
+      expect(screen.queryByRole("combobox")).toBeNull();
+      expect(screen.getByText("Guest: Sharks")).toBeDefined();
+    });
+
+    describe("share auto-close timer", () => {
+      beforeEach(() => {
+        vi.useFakeTimers({ shouldAdvanceTime: true });
+      });
+
+      afterEach(() => {
+        vi.useRealTimers();
+      });
+
+      const shareWithAssistant = async () => {
+        fireEvent.click(screen.getByRole("button", { name: "Share" }));
+        fireEvent.change(screen.getByPlaceholderText("user@example.com"), {
+          target: { value: "assistant@tta.com" },
+        });
+        fireEvent.click(screen.getByRole("button", { name: "Confirm Share" }));
+        expect(
+          await screen.findByText(
+            "Match successfully shared with assistant@tta.com",
+          ),
+        ).toBeDefined();
+      };
+
+      it("should show the success output and close the dialog automatically", async () => {
+        vi.mocked(userMatchService.addUserToTrackedMatch).mockResolvedValue(
+          undefined,
+        );
+        await renderDualTeamView();
+
+        await shareWithAssistant();
+        expect(
+          screen
+            .getByText("Match successfully shared with assistant@tta.com")
+            .closest("output"),
+        ).not.toBeNull();
+
+        await act(async () => {
+          vi.advanceTimersByTime(1500);
+        });
+
+        expect(screen.queryByRole("dialog")).toBeNull();
+      });
+
+      it("should cancel the pending auto-close when the dialog is closed manually", async () => {
+        vi.mocked(userMatchService.addUserToTrackedMatch).mockResolvedValue(
+          undefined,
+        );
+        await renderDualTeamView();
+
+        await shareWithAssistant();
+        fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+        fireEvent.click(screen.getByRole("button", { name: "Share" }));
+
+        await act(async () => {
+          vi.advanceTimersByTime(2000);
+        });
+
+        expect(
+          screen.getByRole("dialog", { name: "Share Match with User" }),
+        ).toBeDefined();
+      });
+
+      it("should clear the pending auto-close on unmount", async () => {
+        vi.mocked(userMatchService.addUserToTrackedMatch).mockResolvedValue(
+          undefined,
+        );
+        const view = await renderDualTeamView();
+
+        await shareWithAssistant();
+        const clearTimeoutSpy = vi.spyOn(globalThis, "clearTimeout");
+
+        view.unmount();
+
+        expect(clearTimeoutSpy).toHaveBeenCalled();
+        clearTimeoutSpy.mockRestore();
+      });
     });
   });
 });

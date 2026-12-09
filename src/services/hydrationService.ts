@@ -290,13 +290,31 @@ const fetchTournamentMetadata = async (
   return { tournament, sportConfig };
 };
 
+/**
+ * Returns `true` when a local match record backs an active tracking session.
+ *
+ * The explicit `isLocalDraft` flag wins, so interrupted tracking of the 2nd team
+ * of an already-scored match is still detected. Legacy records without the flag
+ * fall back to "result not yet recorded" detection.
+ */
+export const isActiveLocalDraft = (
+  match:
+    | Pick<MatchLookup, "isLocalDraft" | "homeScore" | "guestScore">
+    | null
+    | undefined,
+): boolean => {
+  if (!match) return false;
+  if (match.isLocalDraft !== undefined) return match.isLocalDraft;
+  return match.homeScore == null || match.guestScore == null;
+};
+
 export const checkUnfinishedMatch = async (
   userId?: string,
 ): Promise<TrackedMatch | null> => {
   if (!db?.matches || !userId) return null;
   const matches = await db.matches.toArray();
   const match = matches.find(
-    (m) => m.homeScore == null && m.guestScore == null && m.userId === userId,
+    (m) => isActiveLocalDraft(m) && m.userId === userId,
   );
   if (!match) return null;
 
@@ -692,7 +710,7 @@ export const discardUnfinishedMatch = async (
 
     const match = (await db.matches.get(matchId)) as TrackedMatch | undefined;
 
-    if (!match || match.homeScore != null || match.guestScore != null) {
+    if (!match || !isActiveLocalDraft(match)) {
       return;
     }
 
@@ -765,12 +783,15 @@ const verifyAndStoreMatch = async (
     existingMatch?.trackedTeamId ||
     existingMatch?.selectedTeamId;
 
-  const matchToStore = {
+  const matchToStore: MatchLookup = {
     ...match,
     ...(effectiveUserId ? { userId: effectiveUserId } : {}),
     ...(effectiveTrackedTeamId
       ? { trackedTeamId: effectiveTrackedTeamId }
       : {}),
+    // The hydrated record backs an active tracking session, even when the
+    // match result was already recorded during tracking of the other team.
+    isLocalDraft: true,
   };
   await db.matches.put(matchToStore);
 };
