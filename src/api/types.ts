@@ -11,7 +11,28 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get?: never;
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description OK */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "text/plain": components["schemas"]["ClubResponse"][];
+                        "application/json": components["schemas"]["ClubResponse"][];
+                        "text/json": components["schemas"]["ClubResponse"][];
+                    };
+                };
+            };
+        };
         put?: never;
         post: {
             parameters: {
@@ -87,7 +108,41 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get?: never;
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    clubId: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description OK */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "text/plain": components["schemas"]["TeamResponse"][];
+                        "application/json": components["schemas"]["TeamResponse"][];
+                        "text/json": components["schemas"]["TeamResponse"][];
+                    };
+                };
+                /** @description Not Found */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "text/plain": components["schemas"]["ProblemDetails"];
+                        "application/json": components["schemas"]["ProblemDetails"];
+                        "text/json": components["schemas"]["ProblemDetails"];
+                    };
+                };
+            };
+        };
         put?: never;
         post: {
             parameters: {
@@ -495,6 +550,79 @@ export interface paths {
                         "text/plain": components["schemas"]["MatchLineupResponse"][];
                         "application/json": components["schemas"]["MatchLineupResponse"][];
                         "text/json": components["schemas"]["MatchLineupResponse"][];
+                    };
+                };
+                /** @description Not Found */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "text/plain": components["schemas"]["ProblemDetails"];
+                        "application/json": components["schemas"]["ProblemDetails"];
+                        "text/json": components["schemas"]["ProblemDetails"];
+                    };
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/Matches/{matchId}/teams/{teamId}/analysis-snapshot": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    matchId: string;
+                    teamId: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description OK */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "text/plain": components["schemas"]["MatchAnalysisSnapshotResponse"];
+                        "application/json": components["schemas"]["MatchAnalysisSnapshotResponse"];
+                        "text/json": components["schemas"]["MatchAnalysisSnapshotResponse"];
+                    };
+                };
+                /** @description Bad Request */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "text/plain": components["schemas"]["ProblemDetails"];
+                        "application/json": components["schemas"]["ProblemDetails"];
+                        "text/json": components["schemas"]["ProblemDetails"];
+                    };
+                };
+                /** @description Unauthorized */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "text/plain": components["schemas"]["ProblemDetails"];
+                        "application/json": components["schemas"]["ProblemDetails"];
+                        "text/json": components["schemas"]["ProblemDetails"];
                     };
                 };
                 /** @description Not Found */
@@ -2067,7 +2195,9 @@ export interface paths {
         };
         get: {
             parameters: {
-                query?: never;
+                query?: {
+                    teamId?: string;
+                };
                 header?: never;
                 path: {
                     matchId: string;
@@ -2175,6 +2305,17 @@ export interface paths {
                 };
                 /** @description Not Found */
                 404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "text/plain": components["schemas"]["ProblemDetails"];
+                        "application/json": components["schemas"]["ProblemDetails"];
+                        "text/json": components["schemas"]["ProblemDetails"];
+                    };
+                };
+                /** @description Conflict */
+                409: {
                     headers: {
                         [name: string]: unknown;
                     };
@@ -3392,6 +3533,45 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/Teams": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: {
+            parameters: {
+                query?: {
+                    sportId?: string;
+                };
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description OK */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "text/plain": components["schemas"]["TeamResponse"][];
+                        "application/json": components["schemas"]["TeamResponse"][];
+                        "text/json": components["schemas"]["TeamResponse"][];
+                    };
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/Teams/{teamId}": {
         parameters: {
             query?: never;
@@ -3646,7 +3826,31 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get?: never;
+        get: {
+            parameters: {
+                query?: {
+                    sportId?: string;
+                    includeJit?: boolean;
+                };
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description OK */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "text/plain": components["schemas"]["TournamentResponse"][];
+                        "application/json": components["schemas"]["TournamentResponse"][];
+                        "text/json": components["schemas"]["TournamentResponse"][];
+                    };
+                };
+            };
+        };
         put?: never;
         post: {
             parameters: {
@@ -3720,6 +3924,56 @@ export interface paths {
                 };
             };
         };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/Tournaments/{tournamentId}/teams": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    tournamentId: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description OK */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "text/plain": components["schemas"]["TeamResponse"][];
+                        "application/json": components["schemas"]["TeamResponse"][];
+                        "text/json": components["schemas"]["TeamResponse"][];
+                    };
+                };
+                /** @description Not Found */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "text/plain": components["schemas"]["ProblemDetails"];
+                        "application/json": components["schemas"]["ProblemDetails"];
+                        "text/json": components["schemas"]["ProblemDetails"];
+                    };
+                };
+            };
+        };
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -4068,6 +4322,15 @@ export interface components {
         AddUserToTrackedMatchRequest: {
             email?: string | null;
         };
+        ClubResponse: {
+            /** Format: uuid */
+            id?: string;
+            /** Format: uuid */
+            cityId?: string;
+            name?: string | null;
+            /** Format: date-time */
+            createdAt?: string;
+        };
         CopyTeamRosterToMatchLineupRequest: {
             playerRosterIds?: string[] | null;
         };
@@ -4149,6 +4412,8 @@ export interface components {
         CreateTimeAnchorRequest: {
             /** Format: uuid */
             id?: string;
+            /** Format: uuid */
+            teamId?: string;
             /** Format: int32 */
             periodNumber?: number;
             type?: components["schemas"]["TimeAnchorType"];
@@ -4233,6 +4498,100 @@ export interface components {
             /** Format: date-time */
             timeIn?: string;
             presenceItems?: components["schemas"]["PlayerPresenceItemDto"][] | null;
+        };
+        MatchAnalysisEventDefinitionResponse: {
+            /** Format: uuid */
+            id?: string;
+            name?: string | null;
+            shortName?: string | null;
+            isPositive?: boolean;
+            isShot?: boolean;
+            /** Format: int32 */
+            score?: number;
+            /** Format: int32 */
+            foulImpact?: number;
+            /** Format: int32 */
+            penaltyDurationSeconds?: number | null;
+        };
+        MatchAnalysisLineupPlayerResponse: {
+            /** Format: uuid */
+            id?: string;
+            /** Format: uuid */
+            playerRosterId?: string;
+            firstName?: string | null;
+            lastName?: string | null;
+            /** Format: int32 */
+            number?: number;
+            /** Format: uuid */
+            positionId?: string;
+            positionName?: string | null;
+            positionShortName?: string | null;
+        };
+        MatchAnalysisMatchResponse: {
+            /** Format: uuid */
+            id?: string;
+            /** Format: uuid */
+            tournamentId?: string;
+            tournamentName?: string | null;
+            /** Format: date-time */
+            scheduledAt?: string;
+            matchNumber?: string | null;
+            venue?: string | null;
+            /** Format: double */
+            temperature?: number | null;
+            /** Format: int32 */
+            homeScore?: number | null;
+            /** Format: int32 */
+            guestScore?: number | null;
+        };
+        MatchAnalysisSnapshotResponse: {
+            match?: components["schemas"]["MatchAnalysisMatchResponse"];
+            teams?: components["schemas"]["MatchAnalysisTeamsResponse"];
+            sport?: components["schemas"]["MatchAnalysisSportResponse"];
+            sportConfiguration?: components["schemas"]["MatchAnalysisSportConfigurationResponse"];
+            lineup?: components["schemas"]["MatchAnalysisLineupPlayerResponse"][] | null;
+            eventDefinitions?: components["schemas"]["MatchAnalysisEventDefinitionResponse"][] | null;
+        };
+        MatchAnalysisSportConfigurationResponse: {
+            /** Format: uuid */
+            id?: string;
+            usesCleanTime?: boolean;
+            /** Format: int32 */
+            periodsCount?: number;
+            /** Format: int32 */
+            periodDurationMinutes?: number;
+            fieldSize?: string | null;
+            /** Format: int32 */
+            rosterLimit?: number;
+            /** Format: int32 */
+            lineupLimit?: number;
+            /** Format: int32 */
+            activePlayersLimit?: number;
+            /** Format: double */
+            fieldLength?: number;
+            /** Format: double */
+            fieldWidth?: number;
+            /** Format: int32 */
+            maxPersonalFouls?: number | null;
+            playground?: string | null;
+            shotMap?: string | null;
+        };
+        MatchAnalysisSportResponse: {
+            /** Format: uuid */
+            id?: string;
+            name?: string | null;
+            shortName?: string | null;
+        };
+        MatchAnalysisTeamResponse: {
+            /** Format: uuid */
+            id?: string;
+            name?: string | null;
+        };
+        MatchAnalysisTeamsResponse: {
+            home?: components["schemas"]["MatchAnalysisTeamResponse"];
+            guest?: components["schemas"]["MatchAnalysisTeamResponse"];
+            tracked?: components["schemas"]["MatchAnalysisTeamResponse"];
+            opponent?: components["schemas"]["MatchAnalysisTeamResponse"];
         };
         MatchLineupResponse: {
             /** Format: uuid */
@@ -4526,6 +4885,8 @@ export interface components {
             id?: string;
             /** Format: uuid */
             matchId?: string;
+            /** Format: uuid */
+            teamId?: string;
             /** Format: int32 */
             periodNumber?: number;
             type?: components["schemas"]["TimeAnchorType"];

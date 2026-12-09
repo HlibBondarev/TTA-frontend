@@ -84,6 +84,12 @@ export interface MatchLookup {
   userId?: string;
   trackedTeamId?: string;
   selectedTeamId?: string;
+  /**
+   * `true` while the record backs an active local tracking session (draft),
+   * `false` for cached finalized matches. Legacy records omit the flag and are
+   * classified by their recorded scores instead.
+   */
+  isLocalDraft?: boolean;
 }
 
 export interface TrackedMatch extends MatchLookup {
@@ -145,6 +151,7 @@ export interface GameEvent {
 export interface TimeAnchor {
   id: string;
   matchId: string;
+  teamId: string;
   periodNumber: number;
   type: number;
   timestamp: string;
@@ -201,7 +208,8 @@ export class TTADatabase extends Dexie {
         "[userId+eventDefinitionId], userId, sportId, eventDefinitionId, [userId+sportId]",
       gameevents:
         "id, matchLineupId, eventDefinitionId, periodNumber, sequenceNumber, isSynced",
-      timeanchors: "id, matchId, periodNumber, sequenceNumber, isSynced",
+      timeanchors:
+        "id, matchId, teamId, [matchId+teamId], periodNumber, sequenceNumber, isSynced",
       playerpresences:
         "id, matchLineupId, periodNumber, [matchLineupId+periodNumber], sequenceNumber, isSynced",
       syncQueue: "++id, actionType, createdAt",

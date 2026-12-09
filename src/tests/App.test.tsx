@@ -84,8 +84,19 @@ vi.mock("../services/hydrationService", () => ({
   },
 }));
 
+vi.mock("../services/tournamentService", () => ({
+  tournamentService: {
+    getTournaments: vi.fn().mockResolvedValue([]),
+    getTournamentTeams: vi.fn().mockResolvedValue([]),
+    getTournamentMatches: vi.fn().mockResolvedValue([]),
+    getTeamRoster: vi.fn().mockResolvedValue([]),
+    getMatchLineup: vi.fn().mockResolvedValue([]),
+  },
+}));
+
 vi.mock("../services/syncService", () => ({
   processSyncQueue: vi.fn().mockResolvedValue(0),
+  waitForActiveSyncRun: vi.fn().mockResolvedValue(undefined),
 }));
 
 vi.mock("../services/eventDefinitionService", () => ({
@@ -239,6 +250,24 @@ describe("App Bootstrapping Component", () => {
     expect(await screen.findByText("TTA Hub Navigation")).toBeDefined();
   });
 
+  it("should render TournamentsView when navigation view is TOURNAMENTS", async () => {
+    vi.mocked(sportService.getSports).mockResolvedValueOnce(mockSports);
+    const store = createTestStore({
+      navigation: { currentView: "TOURNAMENTS" },
+    });
+
+    render(
+      <Provider store={store}>
+        <App />
+      </Provider>,
+    );
+
+    expect(
+      await screen.findByRole("heading", { name: "Tournaments" }),
+    ).toBeDefined();
+    expect(await screen.findByText("No tournaments found.")).toBeDefined();
+  });
+
   it("should render TTAConsole when navigation view is CONSOLE", async () => {
     const store = createTestStore({
       navigation: { currentView: "CONSOLE" },
@@ -372,7 +401,10 @@ describe("App Bootstrapping Component", () => {
 
     await waitFor(() => {
       expect(hydrateMatchData).not.toHaveBeenCalled();
-      expect(getMatchRecoveryState).toHaveBeenCalledWith("m-interrupted");
+      expect(getMatchRecoveryState).toHaveBeenCalledWith(
+        "m-interrupted",
+        "team-home-99",
+      );
       expect(recoverRecentActions).toHaveBeenCalledWith("m-interrupted");
       expect(store.getState().presence.currentPeriod).toBe(2);
       expect(store.getState().presence.activePlayersLimit).toBe(5);
@@ -520,6 +552,7 @@ describe("App Bootstrapping Component", () => {
       expect(hydrateMatchData).not.toHaveBeenCalled();
       expect(getMatchRecoveryState).toHaveBeenCalledWith(
         "m-interrupted-failed",
+        "team-home-99",
       );
       expect(store.getState().match.activeMatchId).toBeNull();
       expect(store.getState().match.activeTeamId).toBeNull();
@@ -650,7 +683,10 @@ describe("App Bootstrapping Component", () => {
     fireEvent.click(screen.getByRole("button", { name: /Resume Match/i }));
 
     await waitFor(() => {
-      expect(getMatchRecoveryState).toHaveBeenCalledWith("m-interrupted-stale");
+      expect(getMatchRecoveryState).toHaveBeenCalledWith(
+        "m-interrupted-stale",
+        "team-home-99",
+      );
     });
 
     mockIsAuthenticated = true;

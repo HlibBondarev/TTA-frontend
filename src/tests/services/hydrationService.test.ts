@@ -7,6 +7,9 @@ import {
   recoverRecentActions,
   deleteLocalMatchEntitiesForUser,
   StaleUserError,
+  mapTimeAnchorResponseToLocal,
+  isActiveLocalDraft,
+  type TimeAnchorResponse,
 } from "../../services/hydrationService";
 import { apiClient } from "../../api/client";
 import { sportService } from "../../services/sportService";
@@ -827,6 +830,7 @@ describe("Hydration Service", () => {
       title: "Match 1",
       userId: "user-authenticated",
       trackedTeamId: teamId,
+      isLocalDraft: true,
     });
     expect(db.matchlineups.bulkPut).toHaveBeenCalledWith([
       { id: "l1", matchId },
@@ -857,6 +861,7 @@ describe("Hydration Service", () => {
       title: "Match 1",
       userId: "existing-owner-id",
       trackedTeamId: teamId,
+      isLocalDraft: true,
     });
     expect(store.dispatch).toHaveBeenCalledWith(incrementHydrationVersion());
   });
@@ -1356,6 +1361,7 @@ describe("Hydration Service", () => {
       title: "Match 1",
       userId: "existing-owner-id",
       trackedTeamId: teamId,
+      isLocalDraft: true,
     });
     expect(store.dispatch).toHaveBeenCalledWith(incrementHydrationVersion());
   });
@@ -2756,5 +2762,432 @@ describe("Hydration Service", () => {
         isSynced: 1,
       }),
     ]);
+  });
+  describe("team-scoped time anchors", () => {
+    const guestTeamId = "team-guest-789";
+
+    const mockHydrationResponses = (anchors: unknown[]) => {
+      vi.mocked(apiClient.get)
+        .mockResolvedValueOnce({ id: matchId })
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce(anchors)
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([]);
+    };
+
+    it("should request anchors with an encoded ?teamId= query parameter", async () => {
+      mockHydrationResponses([]);
+      const unsafeTeamId = "team/guest 1";
+
+      await hydrateMatchData(matchId, unsafeTeamId);
+
+      expect(apiClient.get).toHaveBeenCalledWith(
+        `/Matches/${matchId}/anchors?teamId=team%2Fguest%201`,
+      );
+      expect(apiClient.get).not.toHaveBeenCalledWith(
+        `/Matches/${matchId}/anchors`,
+      );
+    });
+
+    it("should replace only the active team's synced anchors and stamp teamId on persisted rows", async () => {
+      mockHydrationResponses([
+        {
+          id: "guest-a1",
+          matchId,
+          teamId: guestTeamId,
+          periodNumber: 1,
+          type: 0,
+          timestamp: "2026-09-03T10:00:00.000Z",
+          sequenceNumber: 1,
+        },
+        {
+          id: "legacy-a2",
+          matchId,
+          periodNumber: 1,
+          type: 1,
+          timestamp: "2026-09-03T10:20:00.000Z",
+          sequenceNumber: 2,
+        },
+        {
+          id: "home-a3",
+          matchId,
+          teamId,
+          periodNumber: 1,
+          type: 0,
+          timestamp: "2026-09-03T11:00:00.000Z",
+          sequenceNumber: 3,
+        },
+      ]);
+
+      const keptStatuses: number[] = [];
+      const equalsMock = vi.fn().mockReturnValue({
+        and: vi
+          .fn()
+          .mockImplementation(
+            (predicate: (a: { isSynced: number }) => boolean) => {
+              [1, -1, 0].forEach((isSynced) => {
+                if (!predicate({ isSynced })) keptStatuses.push(isSynced);
+              });
+              return { delete: vi.fn().mockResolvedValue(1) };
+            },
+          ),
+      });
+      vi.mocked(db.timeanchors.where).mockReturnValue({
+        equals: equalsMock,
+      } as unknown as ReturnType<typeof db.timeanchors.where>);
+
+      await hydrateMatchData(matchId, guestTeamId);
+
+      expect(db.timeanchors.where).toHaveBeenCalledWith("[matchId+teamId]");
+      expect(db.timeanchors.where).not.toHaveBeenCalledWith("matchId");
+      expect(equalsMock).toHaveBeenCalledWith([matchId, guestTeamId]);
+      expect(keptStatuses).toEqual([0]);
+      expect(db.timeanchors.bulkPut).toHaveBeenCalledWith([
+        expect.objectContaining({
+          id: "guest-a1",
+          teamId: guestTeamId,
+          isSynced: 1,
+        }),
+        expect.objectContaining({
+          id: "legacy-a2",
+          teamId: guestTeamId,
+          isSynced: 1,
+        }),
+      ]);
+    });
+
+    it("should recover the period strictly from the requested team's anchors", async () => {
+      const equalsMock = vi.fn().mockReturnValueOnce({
+        toArray: vi.fn().mockResolvedValueOnce([{ periodNumber: 2 }]),
+      });
+      vi.mocked(db.timeanchors.where).mockReturnValueOnce({
+        equals: equalsMock,
+      } as unknown as ReturnType<typeof db.timeanchors.where>);
+      vi.mocked(db.matches.get).mockResolvedValueOnce({
+        id: matchId,
+        tournamentId: "t-1",
+      } as never);
+      vi.mocked(db.tournaments.get).mockResolvedValueOnce({
+        id: "t-1",
+        configurationId: "cfg-1",
+      } as never);
+      vi.mocked(db.sportconfigurations.get).mockResolvedValueOnce({
+        id: "cfg-1",
+        activePlayersLimit: 6,
+      } as never);
+
+      const recoveryState = await getMatchRecoveryState(matchId, guestTeamId);
+
+      expect(db.timeanchors.where).toHaveBeenCalledWith("[matchId+teamId]");
+      expect(equalsMock).toHaveBeenCalledWith([matchId, guestTeamId]);
+      expect(recoveryState.recoveredPeriod).toBe(2);
+    });
+
+    it("should fall back to match-wide period recovery when teamId is omitted", async () => {
+      const equalsMock = vi.fn().mockReturnValueOnce({
+        toArray: vi.fn().mockResolvedValueOnce([{ periodNumber: 3 }]),
+      });
+      vi.mocked(db.timeanchors.where).mockReturnValueOnce({
+        equals: equalsMock,
+      } as unknown as ReturnType<typeof db.timeanchors.where>);
+      vi.mocked(db.matches.get).mockResolvedValueOnce({
+        id: matchId,
+        tournamentId: "t-1",
+      } as never);
+      vi.mocked(db.tournaments.get).mockResolvedValueOnce({
+        id: "t-1",
+        configurationId: "cfg-1",
+      } as never);
+      vi.mocked(db.sportconfigurations.get).mockResolvedValueOnce({
+        id: "cfg-1",
+        activePlayersLimit: 6,
+      } as never);
+
+      const recoveryState = await getMatchRecoveryState(matchId);
+
+      expect(db.timeanchors.where).toHaveBeenCalledWith("matchId");
+      expect(equalsMock).toHaveBeenCalledWith(matchId);
+      expect(recoveryState.recoveredPeriod).toBe(3);
+    });
+
+    it("should map OpenAPI TimeAnchorType string values and keep local sequence and sync metadata out of the payload", async () => {
+      const responses: TimeAnchorResponse[] = [
+        {
+          id: "g-start",
+          matchId,
+          teamId: guestTeamId,
+          periodNumber: 1,
+          type: "PeriodStart",
+          timestamp: "2026-09-03T10:00:00.000Z",
+        },
+        {
+          id: "g-stop",
+          matchId,
+          teamId: guestTeamId,
+          periodNumber: 1,
+          type: "StoppageStart",
+          timestamp: "2026-09-03T10:05:00.000Z",
+        },
+        {
+          id: "g-resume",
+          matchId,
+          teamId: guestTeamId,
+          periodNumber: 1,
+          type: "StoppageEnd",
+          timestamp: "2026-09-03T10:06:00.000Z",
+        },
+        {
+          id: "g-end",
+          matchId,
+          teamId: guestTeamId,
+          periodNumber: 1,
+          type: "PeriodEnd",
+          timestamp: "2026-09-03T10:20:00.000Z",
+        },
+        {
+          id: "home-start",
+          matchId,
+          teamId,
+          periodNumber: 1,
+          type: "PeriodStart",
+          timestamp: "2026-09-03T10:00:00.000Z",
+        },
+      ];
+      mockHydrationResponses(responses);
+      vi.mocked(db.timeanchors.where).mockReturnValue({
+        equals: vi.fn().mockReturnValue({
+          and: vi.fn().mockReturnValue({
+            delete: vi.fn().mockResolvedValue(1),
+          }),
+        }),
+      } as unknown as ReturnType<typeof db.timeanchors.where>);
+
+      await hydrateMatchData(matchId, guestTeamId);
+
+      const toLocal = (id: string, type: number, timestamp: string) => ({
+        id,
+        matchId,
+        teamId: guestTeamId,
+        periodNumber: 1,
+        type,
+        timestamp,
+        sequenceNumber: 0,
+        isSynced: 1,
+      });
+      expect(db.timeanchors.bulkPut).toHaveBeenCalledWith([
+        toLocal("g-start", 0, "2026-09-03T10:00:00.000Z"),
+        toLocal("g-stop", 2, "2026-09-03T10:05:00.000Z"),
+        toLocal("g-resume", 3, "2026-09-03T10:06:00.000Z"),
+        toLocal("g-end", 1, "2026-09-03T10:20:00.000Z"),
+      ]);
+    });
+  });
+
+  describe("mapTimeAnchorResponseToLocal", () => {
+    const baseResponse: TimeAnchorResponse = {
+      id: "anchor-1",
+      matchId: "m-1",
+      teamId: "team-a",
+      periodNumber: 2,
+      type: "PeriodEnd",
+      timestamp: "2026-09-03T10:00:00.000Z",
+    };
+
+    it.each([
+      ["PeriodStart", 0],
+      ["PeriodEnd", 1],
+      ["StoppageStart", 2],
+      ["StoppageEnd", 3],
+    ] as const)("should map %s to local type %i", (type, expected) => {
+      expect(
+        mapTimeAnchorResponseToLocal(
+          { ...baseResponse, type },
+          "m-1",
+          "team-a",
+        ),
+      ).toEqual({
+        id: "anchor-1",
+        matchId: "m-1",
+        teamId: "team-a",
+        periodNumber: 2,
+        type: expected,
+        timestamp: "2026-09-03T10:00:00.000Z",
+        sequenceNumber: 0,
+        isSynced: 1,
+      });
+    });
+
+    it("should accept legacy numeric anchor types", () => {
+      const legacy = {
+        ...baseResponse,
+        type: 2,
+      } as unknown as TimeAnchorResponse;
+
+      expect(mapTimeAnchorResponseToLocal(legacy, "m-1", "team-a")).toEqual(
+        expect.objectContaining({ type: 2, sequenceNumber: 0, isSynced: 1 }),
+      );
+    });
+
+    it("should inherit the hydration matchId and teamId when the response omits them", () => {
+      const legacy: TimeAnchorResponse = {
+        ...baseResponse,
+        matchId: undefined,
+        teamId: undefined,
+      };
+
+      expect(mapTimeAnchorResponseToLocal(legacy, "m-1", "team-a")).toEqual(
+        expect.objectContaining({ matchId: "m-1", teamId: "team-a" }),
+      );
+    });
+
+    it.each<[string, TimeAnchorResponse]>([
+      ["another team", { ...baseResponse, teamId: "team-b" }],
+      ["a missing id", { ...baseResponse, id: undefined }],
+      ["an empty id", { ...baseResponse, id: "" }],
+      ["a missing type", { ...baseResponse, type: undefined }],
+      [
+        "an unknown numeric type",
+        { ...baseResponse, type: 7 } as unknown as TimeAnchorResponse,
+      ],
+      ["a missing periodNumber", { ...baseResponse, periodNumber: undefined }],
+      ["a missing timestamp", { ...baseResponse, timestamp: undefined }],
+    ])("should skip an anchor with %s", (_label, response) => {
+      expect(
+        mapTimeAnchorResponseToLocal(response, "m-1", "team-a"),
+      ).toBeNull();
+    });
+  });
+  describe("isActiveLocalDraft", () => {
+    it("should return false for a missing match record", () => {
+      expect(isActiveLocalDraft(undefined)).toBe(false);
+      expect(isActiveLocalDraft(null)).toBe(false);
+    });
+
+    it("should honour an explicit isLocalDraft flag over recorded scores", () => {
+      expect(
+        isActiveLocalDraft({ isLocalDraft: true, homeScore: 3, guestScore: 2 }),
+      ).toBe(true);
+      expect(
+        isActiveLocalDraft({
+          isLocalDraft: false,
+          homeScore: null,
+          guestScore: null,
+        }),
+      ).toBe(false);
+    });
+
+    it("should fall back to unrecorded scores for legacy records without the flag", () => {
+      expect(isActiveLocalDraft({ homeScore: null, guestScore: null })).toBe(
+        true,
+      );
+      expect(isActiveLocalDraft({ homeScore: 4, guestScore: null })).toBe(true);
+      expect(isActiveLocalDraft({ homeScore: 4, guestScore: 1 })).toBe(false);
+    });
+  });
+
+  describe("2nd-team local draft recovery (isLocalDraft)", () => {
+    const scoredMatch: MatchLookup = {
+      id: matchId,
+      tournamentId: "t-1",
+      homeTeamId: "team-home",
+      guestTeamId: teamId,
+      scheduledAt: "2026-09-01T10:00:00Z",
+      matchNumber: "3",
+      venue: "Pool 1",
+      temperature: 24,
+      homeScore: 7,
+      guestScore: 5,
+      createdAt: "2026-09-01T09:00:00Z",
+      userId: "user-1",
+    };
+
+    it("should flag the hydrated match as an active local draft even when its result is already recorded", async () => {
+      vi.mocked(apiClient.get)
+        .mockResolvedValueOnce({ ...scoredMatch, tournamentId: undefined })
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([]);
+
+      await hydrateMatchData(matchId, teamId, "user-1");
+
+      expect(db.matches.put).toHaveBeenCalledWith(
+        expect.objectContaining({
+          id: matchId,
+          homeScore: 7,
+          guestScore: 5,
+          userId: "user-1",
+          trackedTeamId: teamId,
+          isLocalDraft: true,
+        }),
+      );
+    });
+
+    it("should detect an interrupted 2nd-team draft of an already-scored match", async () => {
+      const draft: MatchLookup = {
+        ...scoredMatch,
+        trackedTeamId: teamId,
+        isLocalDraft: true,
+      };
+      vi.mocked(db.matches.toArray).mockResolvedValueOnce([draft]);
+
+      const unfinished = await checkUnfinishedMatch("user-1");
+
+      expect(unfinished).toEqual({ ...draft, trackedTeamId: teamId });
+    });
+
+    it("should ignore cached finalized matches explicitly flagged as non-drafts", async () => {
+      vi.mocked(db.matches.toArray).mockResolvedValueOnce([
+        { ...scoredMatch, isLocalDraft: false },
+        {
+          ...scoredMatch,
+          id: "m-cached-2",
+          homeScore: null,
+          isLocalDraft: false,
+        },
+      ]);
+
+      const unfinished = await checkUnfinishedMatch("user-1");
+
+      expect(unfinished).toBeNull();
+    });
+
+    it("should purge an already-scored 2nd-team draft and uncatch only the discarded team", async () => {
+      vi.mocked(apiClient.delete).mockResolvedValueOnce({});
+      vi.mocked(db.matches.get).mockResolvedValue({
+        ...scoredMatch,
+        trackedTeamId: teamId,
+        isLocalDraft: true,
+      } as never);
+
+      await discardUnfinishedMatch(matchId, undefined, undefined, "user-1");
+
+      expect(db.matches.delete).toHaveBeenCalledWith(matchId);
+      expect(db.syncQueue.put).toHaveBeenCalledWith(
+        expect.objectContaining({
+          actionType: "DELETE",
+          endpoint: `/Matches/${matchId}/teams/${teamId}/catch`,
+        }),
+      );
+      expect(apiClient.delete).toHaveBeenCalledTimes(1);
+      expect(apiClient.delete).toHaveBeenCalledWith(
+        `/Matches/${matchId}/teams/${teamId}/catch`,
+      );
+    });
+
+    it("should not discard a cached finalized match flagged as a non-draft", async () => {
+      vi.mocked(db.matches.get).mockResolvedValue({
+        ...scoredMatch,
+        isLocalDraft: false,
+      } as never);
+
+      await discardUnfinishedMatch(matchId, teamId, undefined, "user-1");
+
+      expect(db.matches.delete).not.toHaveBeenCalled();
+      expect(db.syncQueue.put).not.toHaveBeenCalled();
+      expect(apiClient.delete).not.toHaveBeenCalled();
+    });
   });
 });

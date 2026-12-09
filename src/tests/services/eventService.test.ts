@@ -32,6 +32,7 @@ const mockWhereEquals = vi.fn();
 const mockUserPresetsWhere = vi.fn();
 const mockUserPresetsDelete = vi.fn();
 const mockMatchLineupsWhere = vi.fn();
+const mockPlayerRostersGet = vi.fn();
 
 vi.mock("../../db/ttaDatabase", () => ({
   db: {
@@ -68,6 +69,9 @@ vi.mock("../../db/ttaDatabase", () => ({
     },
     matches: {
       get: (...args: unknown[]) => mockMatchesGet(...args),
+    },
+    playerrosters: {
+      get: (...args: unknown[]) => mockPlayerRostersGet(...args),
     },
     tournaments: {
       get: (...args: unknown[]) => mockTournamentsGet(...args),
@@ -4089,6 +4093,169 @@ describe("Event Database Service (eventService)", () => {
           isSynced: 0,
         },
       );
+    });
+  });
+  describe("Team-scoped PeriodEnd checks for disciplinary auto-exit revert", () => {
+    const matchId = "match-dual";
+    const exitTimestamp = "2026-07-22T23:50:41.000Z";
+
+    const periodEndAnchor = (teamId: string) => ({
+      id: `anchor-end-${teamId}`,
+      matchId,
+      teamId,
+      periodNumber: 2,
+      type: 1,
+      timestamp: "2026-07-22T23:55:00.000Z",
+      sequenceNumber: 20,
+      isSynced: 0,
+    });
+
+    /**
+     * Emulates Dexie index lookups: the match-wide index sees every anchor, while the
+     * `[matchId+teamId]` index only sees anchors of the requested team.
+     */
+    const mockAnchorIndexes = (
+      anchors: ReadonlyArray<ReturnType<typeof periodEndAnchor>>,
+    ) => {
+      const equalsCalls: unknown[] = [];
+      mockTimeAnchorsWhere.mockImplementation((index: string) => ({
+        equals: vi.fn((key: unknown) => {
+          equalsCalls.push(key);
+          const scoped =
+            index === "[matchId+teamId]" && Array.isArray(key)
+              ? anchors.filter((a) => a.teamId === key[1])
+              : anchors;
+          return {
+            filter: vi.fn(
+              (predicate: (a: (typeof anchors)[number]) => boolean) => ({
+                first: vi.fn().mockResolvedValue(scoped.find(predicate)),
+              }),
+            ),
+          };
+        }),
+      }));
+      return equalsCalls;
+    };
+
+    const setupRevertEligibleDeletion = (lineup: Record<string, unknown>) => {
+      mockGameEventsGet.mockResolvedValue({
+        id: "evt-timed",
+        matchLineupId: "lineup-guest-7",
+        eventDefinitionId: "def-ex",
+        periodNumber: 2,
+        eventTimestamp: exitTimestamp,
+        foulImpact: "PersonalFoul",
+        penaltyDurationSeconds: 20,
+        isSynced: 0,
+      });
+      mockMatchLineupsGet.mockResolvedValue(lineup);
+      mockSyncQueueFilter.mockImplementation(
+        (predicate: (item: { endpoint: string }) => boolean) => ({
+          toArray: vi.fn().mockResolvedValue(
+            [
+              {
+                id: 69,
+                actionType: "POST",
+                endpoint: `/Matches/${matchId}/teams/team-guest/events`,
+                payload: JSON.stringify([{ id: "evt-timed" }]),
+              },
+              {
+                id: 70,
+                actionType: "PUT",
+                endpoint: `/Matches/${matchId}/presence/terminate`,
+                payload: JSON.stringify({
+                  periodNumber: 2,
+                  playerLineupIds: ["lineup-guest-7"],
+                  timeOut: exitTimestamp,
+                }),
+                createdAt: exitTimestamp,
+              },
+            ].filter(predicate),
+          ),
+        }),
+      );
+      mockPlayerPresencesWhere.mockImplementation((arg: unknown) => {
+        if (arg === "periodNumber") {
+          return {
+            equals: vi.fn().mockReturnValue({
+              filter: vi.fn().mockReturnValue({
+                toArray: vi.fn().mockResolvedValue([]),
+              }),
+            }),
+          };
+        }
+        const closedPresence = {
+          id: "pres-guest-7",
+          matchLineupId: "lineup-guest-7",
+          periodNumber: 2,
+          timeIn: "2026-07-22T23:35:00.000Z",
+          timeOut: exitTimestamp,
+          sequenceNumber: 2,
+          isSynced: 0,
+        };
+        return {
+          toArray: vi.fn().mockResolvedValue([closedPresence]),
+          equals: vi.fn().mockReturnValue({
+            toArray: vi.fn().mockResolvedValue([closedPresence]),
+          }),
+        };
+      });
+    };
+
+    beforeEach(() => {
+      mockPlayerRostersGet.mockReset().mockResolvedValue(undefined);
+    });
+
+    it("should revert the auto-exit when only the other team has a PeriodEnd anchor (team resolved from roster)", async () => {
+      setupRevertEligibleDeletion({
+        id: "lineup-guest-7",
+        matchId,
+        playerRosterId: "roster-guest-7",
+      });
+      mockPlayerRostersGet.mockResolvedValue({
+        id: "roster-guest-7",
+        teamId: "team-guest",
+      });
+      const equalsCalls = mockAnchorIndexes([periodEndAnchor("team-home")]);
+
+      await deleteGameEventTx("evt-timed");
+
+      expect(mockTimeAnchorsWhere).toHaveBeenCalledWith("[matchId+teamId]");
+      expect(mockTimeAnchorsWhere).not.toHaveBeenCalledWith("matchId");
+      expect(equalsCalls).toContainEqual([matchId, "team-guest"]);
+      expect(mockSyncQueueDelete).toHaveBeenCalledWith(70);
+      expect(mockPlayerPresencesUpdate).toHaveBeenCalledWith("pres-guest-7", {
+        timeOut: null,
+        isSynced: 0,
+      });
+    });
+
+    it("should NOT revert the auto-exit when the same team has a PeriodEnd anchor (team resolved from tracked match)", async () => {
+      setupRevertEligibleDeletion({ id: "lineup-guest-7", matchId });
+      mockMatchesGet.mockResolvedValue({
+        id: matchId,
+        trackedTeamId: "team-guest",
+      });
+      const equalsCalls = mockAnchorIndexes([
+        periodEndAnchor("team-home"),
+        periodEndAnchor("team-guest"),
+      ]);
+
+      await deleteGameEventTx("evt-timed");
+
+      expect(equalsCalls).toContainEqual([matchId, "team-guest"]);
+      expect(mockPlayerPresencesUpdate).not.toHaveBeenCalled();
+      expect(mockSyncQueueDelete).not.toHaveBeenCalledWith(70);
+    });
+
+    it("should fall back to the match-wide PeriodEnd lookup when no team context is available", async () => {
+      setupRevertEligibleDeletion({ id: "lineup-guest-7", matchId });
+      mockAnchorIndexes([periodEndAnchor("team-home")]);
+
+      await deleteGameEventTx("evt-timed");
+
+      expect(mockTimeAnchorsWhere).toHaveBeenCalledWith("matchId");
+      expect(mockPlayerPresencesUpdate).not.toHaveBeenCalled();
     });
   });
 });

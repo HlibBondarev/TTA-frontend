@@ -395,6 +395,13 @@ export const MatchReportModal: React.FC<MatchReportModalProps> = ({
             </div>
           )}
 
+          {/* Single tracked team label */}
+          {!selectedLineupId && !guestTeamId && teamName && (
+            <div className="bg-gray-950 py-1.5 px-2 rounded-xl border border-gray-800 text-center text-[11px] font-bold text-indigo-300 truncate">
+              {teamName}
+            </div>
+          )}
+
           {/* Team Switcher Tabs */}
           {!selectedLineupId && guestTeamId && (
             <div className="flex bg-gray-950 p-1 rounded-xl border border-gray-800 gap-1">

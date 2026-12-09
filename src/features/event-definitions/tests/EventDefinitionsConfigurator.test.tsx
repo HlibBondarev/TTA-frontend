@@ -202,6 +202,39 @@ describe("EventDefinitionsConfigurator Component", () => {
     ).toBeTruthy();
   });
 
+  it("should expose accessible names on icon-only buttons and hide decorative svgs", () => {
+    vi.mocked(useEventDefinitionsConfigurator).mockReturnValue({
+      ...defaultHookReturn,
+      activeCategoryDefs: [
+        {
+          id: "def-custom-1",
+          name: "Counter Attack Goal",
+          shortName: "CAG+",
+          isPositive: true,
+          isShot: true,
+          isCustom: true,
+          isEnabled: true,
+          sortOrder: 1,
+        },
+      ],
+    });
+
+    render(<EventDefinitionsConfigurator sportId="water-polo" />);
+
+    for (const name of ["Delete Custom Action", "Move Up", "Move Down"]) {
+      const button = screen.getByRole("button", { name });
+      expect(button.querySelector("svg")).toHaveAttribute(
+        "aria-hidden",
+        "true",
+      );
+    }
+    expect(
+      screen
+        .getByRole("button", { name: /Positive Action/ })
+        .querySelector("svg"),
+    ).toHaveAttribute("aria-hidden", "true");
+  });
+
   it("should render Select all checkbox for active category, reflect checked/indeterminate states, and trigger handleToggleAll", () => {
     vi.mocked(useEventDefinitionsConfigurator).mockReturnValue({
       ...defaultHookReturn,

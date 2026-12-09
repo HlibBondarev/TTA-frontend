@@ -240,6 +240,57 @@ describe("MatchReportModal Component", () => {
     });
   });
 
+  describe("single tracked team mode", () => {
+    const emptyStatsSummary = [
+      {
+        matchLineupId: "lineup-empty-1",
+        firstName: "Quiet",
+        lastName: "Player",
+        number: 7,
+        scores: 0,
+        positiveGoalLeadingActions: 0,
+        negativeGoalLeadingActions: 0,
+        totalPositiveActions: 0,
+        totalNegativeActions: 0,
+        playPercentage: 100.0,
+      },
+    ];
+
+    it("shows the team name without switcher tabs and never switches to another team on all-zero stats", async () => {
+      vi.mocked(reportService.getTeamSummaryReport).mockResolvedValue(
+        emptyStatsSummary,
+      );
+
+      render(<MatchReportModal {...defaultProps} />);
+
+      expect(await screen.findByText("Quiet Player")).toBeInTheDocument();
+      expect(screen.getByText("Home Squad")).toBeInTheDocument();
+      expect(screen.queryByText("Guest Team")).not.toBeInTheDocument();
+      expect(
+        screen.queryByRole("button", { name: /Home Squad/i }),
+      ).not.toBeInTheDocument();
+
+      await waitFor(() => {
+        expect(reportService.getTeamSummaryReport).toHaveBeenCalledTimes(1);
+      });
+      expect(reportService.getTeamSummaryReport).toHaveBeenCalledWith(
+        "match-101",
+        "team-202",
+      );
+    });
+
+    it("does not render the team label when the team name is omitted", async () => {
+      vi.mocked(reportService.getTeamSummaryReport).mockResolvedValue(
+        mockTeamSummary,
+      );
+
+      render(<MatchReportModal {...defaultProps} teamName={undefined} />);
+
+      expect(await screen.findByText("Michael Jordan")).toBeInTheDocument();
+      expect(screen.queryByText("Home Squad")).not.toBeInTheDocument();
+    });
+  });
+
   it("preserves guest team selection when guest summary report promise resolves after a delay", async () => {
     const mockEmptyHomeSummary = [
       {

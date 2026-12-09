@@ -3,7 +3,7 @@ import { TTAConsole } from "./features/matches/components/TTAConsole";
 import { MatchSetupWizard } from "./features/setup/components/MatchSetupWizard";
 import { MainDashboard } from "./features/dashboard/components/MainDashboard";
 import { MyMatchesView } from "./features/matches/components/MyMatchesView";
-import { TournamentStubView } from "./features/tournaments/components/TournamentStubView";
+import { TournamentsView } from "./features/tournaments/components/TournamentsView";
 import { useAppSession } from "./hooks/useAppSession";
 
 export const App: React.FC = () => {
@@ -15,6 +15,7 @@ export const App: React.FC = () => {
     currentView,
     activeMatchId,
     handleQuickStart,
+    handleStartMatch,
     handleResumeMatch,
   } = useAppSession();
 
@@ -72,7 +73,9 @@ export const App: React.FC = () => {
         <MatchSetupWizard onQuickStart={handleQuickStart} />
       )}
       {currentView === "MY_MATCHES" && <MyMatchesView />}
-      {currentView === "TOURNAMENT_STUB" && <TournamentStubView />}
+      {currentView === "TOURNAMENTS" && (
+        <TournamentsView onStartTournamentMatch={handleStartMatch} />
+      )}
     </div>
   );
 };
