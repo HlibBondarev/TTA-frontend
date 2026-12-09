@@ -8,6 +8,7 @@ import {
   deleteLocalMatchEntitiesForUser,
   StaleUserError,
   mapTimeAnchorResponseToLocal,
+  isActiveLocalDraft,
   type TimeAnchorResponse,
 } from "../../services/hydrationService";
 import { apiClient } from "../../api/client";
@@ -829,6 +830,7 @@ describe("Hydration Service", () => {
       title: "Match 1",
       userId: "user-authenticated",
       trackedTeamId: teamId,
+      isLocalDraft: true,
     });
     expect(db.matchlineups.bulkPut).toHaveBeenCalledWith([
       { id: "l1", matchId },
@@ -859,6 +861,7 @@ describe("Hydration Service", () => {
       title: "Match 1",
       userId: "existing-owner-id",
       trackedTeamId: teamId,
+      isLocalDraft: true,
     });
     expect(store.dispatch).toHaveBeenCalledWith(incrementHydrationVersion());
   });
@@ -1358,6 +1361,7 @@ describe("Hydration Service", () => {
       title: "Match 1",
       userId: "existing-owner-id",
       trackedTeamId: teamId,
+      isLocalDraft: true,
     });
     expect(store.dispatch).toHaveBeenCalledWith(incrementHydrationVersion());
   });
@@ -3052,6 +3056,138 @@ describe("Hydration Service", () => {
       expect(
         mapTimeAnchorResponseToLocal(response, "m-1", "team-a"),
       ).toBeNull();
+    });
+  });
+  describe("isActiveLocalDraft", () => {
+    it("should return false for a missing match record", () => {
+      expect(isActiveLocalDraft(undefined)).toBe(false);
+      expect(isActiveLocalDraft(null)).toBe(false);
+    });
+
+    it("should honour an explicit isLocalDraft flag over recorded scores", () => {
+      expect(
+        isActiveLocalDraft({ isLocalDraft: true, homeScore: 3, guestScore: 2 }),
+      ).toBe(true);
+      expect(
+        isActiveLocalDraft({
+          isLocalDraft: false,
+          homeScore: null,
+          guestScore: null,
+        }),
+      ).toBe(false);
+    });
+
+    it("should fall back to unrecorded scores for legacy records without the flag", () => {
+      expect(isActiveLocalDraft({ homeScore: null, guestScore: null })).toBe(
+        true,
+      );
+      expect(isActiveLocalDraft({ homeScore: 4, guestScore: null })).toBe(true);
+      expect(isActiveLocalDraft({ homeScore: 4, guestScore: 1 })).toBe(false);
+    });
+  });
+
+  describe("2nd-team local draft recovery (isLocalDraft)", () => {
+    const scoredMatch: MatchLookup = {
+      id: matchId,
+      tournamentId: "t-1",
+      homeTeamId: "team-home",
+      guestTeamId: teamId,
+      scheduledAt: "2026-09-01T10:00:00Z",
+      matchNumber: "3",
+      venue: "Pool 1",
+      temperature: 24,
+      homeScore: 7,
+      guestScore: 5,
+      createdAt: "2026-09-01T09:00:00Z",
+      userId: "user-1",
+    };
+
+    it("should flag the hydrated match as an active local draft even when its result is already recorded", async () => {
+      vi.mocked(apiClient.get)
+        .mockResolvedValueOnce({ ...scoredMatch, tournamentId: undefined })
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([]);
+
+      await hydrateMatchData(matchId, teamId, "user-1");
+
+      expect(db.matches.put).toHaveBeenCalledWith(
+        expect.objectContaining({
+          id: matchId,
+          homeScore: 7,
+          guestScore: 5,
+          userId: "user-1",
+          trackedTeamId: teamId,
+          isLocalDraft: true,
+        }),
+      );
+    });
+
+    it("should detect an interrupted 2nd-team draft of an already-scored match", async () => {
+      const draft: MatchLookup = {
+        ...scoredMatch,
+        trackedTeamId: teamId,
+        isLocalDraft: true,
+      };
+      vi.mocked(db.matches.toArray).mockResolvedValueOnce([draft]);
+
+      const unfinished = await checkUnfinishedMatch("user-1");
+
+      expect(unfinished).toEqual({ ...draft, trackedTeamId: teamId });
+    });
+
+    it("should ignore cached finalized matches explicitly flagged as non-drafts", async () => {
+      vi.mocked(db.matches.toArray).mockResolvedValueOnce([
+        { ...scoredMatch, isLocalDraft: false },
+        {
+          ...scoredMatch,
+          id: "m-cached-2",
+          homeScore: null,
+          isLocalDraft: false,
+        },
+      ]);
+
+      const unfinished = await checkUnfinishedMatch("user-1");
+
+      expect(unfinished).toBeNull();
+    });
+
+    it("should purge an already-scored 2nd-team draft and uncatch only the discarded team", async () => {
+      vi.mocked(apiClient.delete).mockResolvedValueOnce({});
+      vi.mocked(db.matches.get).mockResolvedValue({
+        ...scoredMatch,
+        trackedTeamId: teamId,
+        isLocalDraft: true,
+      } as never);
+
+      await discardUnfinishedMatch(matchId, undefined, undefined, "user-1");
+
+      expect(db.matches.delete).toHaveBeenCalledWith(matchId);
+      expect(db.syncQueue.put).toHaveBeenCalledWith(
+        expect.objectContaining({
+          actionType: "DELETE",
+          endpoint: `/Matches/${matchId}/teams/${teamId}/catch`,
+        }),
+      );
+      expect(apiClient.delete).toHaveBeenCalledTimes(1);
+      expect(apiClient.delete).toHaveBeenCalledWith(
+        `/Matches/${matchId}/teams/${teamId}/catch`,
+      );
+    });
+
+    it("should not discard a cached finalized match flagged as a non-draft", async () => {
+      vi.mocked(db.matches.get).mockResolvedValue({
+        ...scoredMatch,
+        isLocalDraft: false,
+      } as never);
+
+      await discardUnfinishedMatch(matchId, teamId, undefined, "user-1");
+
+      expect(db.matches.delete).not.toHaveBeenCalled();
+      expect(db.syncQueue.put).not.toHaveBeenCalled();
+      expect(apiClient.delete).not.toHaveBeenCalled();
     });
   });
 });

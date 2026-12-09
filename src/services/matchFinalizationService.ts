@@ -1,5 +1,6 @@
 import { apiClient } from "../api/client";
 import { db, type TimeAnchor } from "../db/ttaDatabase";
+import { persistDraftMatchResult } from "../db/draftMatchResultService";
 import {
   processSyncQueue,
   syncMatchBatch,
@@ -16,6 +17,11 @@ export interface FinalizeMatchParams {
   guestScore: number;
   temperature: number | null;
   userId?: string;
+  /**
+   * Skips `PUT /Matches/{matchId}/result` when the match result is already
+   * recorded (e.g. while finalizing tracking of the 2nd team of a match).
+   */
+  skipResultUpdate?: boolean;
 }
 
 const PERIOD_START_ANCHOR_TYPE = 0;
@@ -182,10 +188,34 @@ const autoCloseOpenPeriodAndPresences = async (
   );
 };
 
+/**
+ * Throws when the offline sync queue still holds items targeting the match.
+ */
+const assertMatchSyncQueueDrained = async (matchId: string): Promise<void> => {
+  const exactEndpoint = `/Matches/${matchId}`;
+  const endpointPrefix = `/Matches/${matchId}/`;
+
+  const remainingQueueCount = await db.syncQueue
+    .filter(
+      (item) =>
+        typeof item.endpoint === "string" &&
+        (item.endpoint === exactEndpoint ||
+          item.endpoint.startsWith(endpointPrefix)),
+    )
+    .count();
+
+  if (remainingQueueCount > 0) {
+    throw new Error(
+      "Cannot finalize match: offline sync queue is not empty. Please ensure all pending actions are synchronized.",
+    );
+  }
+};
+
 export const matchFinalizationService = {
   /**
    * Sequentially completes match recording by syncing offline queue,
-   * sending match results, normalizing event times, and purging local DB.
+   * sending match results (unless `skipResultUpdate` is set), normalizing
+   * event times, and purging local DB.
    */
   async finalizeMatch(params: FinalizeMatchParams): Promise<void> {
     const {
@@ -195,6 +225,7 @@ export const matchFinalizationService = {
       guestScore,
       temperature,
       userId,
+      skipResultUpdate = false,
     } = params;
 
     const normalizedMatchId = matchId?.trim();
@@ -245,30 +276,24 @@ export const matchFinalizationService = {
         abortOnConflictOrForbidden: true,
       });
 
-      const exactEndpoint = `/Matches/${normalizedMatchId}`;
-      const endpointPrefix = `/Matches/${normalizedMatchId}/`;
+      await assertMatchSyncQueueDrained(normalizedMatchId);
 
-      const remainingQueueCount = await db.syncQueue
-        .filter(
-          (item) =>
-            typeof item.endpoint === "string" &&
-            (item.endpoint === exactEndpoint ||
-              item.endpoint.startsWith(endpointPrefix)),
-        )
-        .count();
-
-      if (remainingQueueCount > 0) {
-        throw new Error(
-          "Cannot finalize match: offline sync queue is not empty. Please ensure all pending actions are synchronized.",
-        );
+      // Step 2: Record match result scores and weather/water temperature,
+      // unless the result is already recorded on the backend. The saved result
+      // is mirrored into the local draft before normalization, so a retry after
+      // a failed normalization skips this step.
+      if (!skipResultUpdate) {
+        await apiClient.put(`/Matches/${normalizedMatchId}/result`, {
+          homeScore,
+          guestScore,
+          temperature,
+        });
+        await persistDraftMatchResult(normalizedMatchId, {
+          homeScore,
+          guestScore,
+          temperature,
+        });
       }
-
-      // Step 2: Record match result scores and weather/water temperature
-      await apiClient.put(`/Matches/${normalizedMatchId}/result`, {
-        homeScore,
-        guestScore,
-        temperature,
-      });
 
       // Step 3: Trigger event time normalization for the active tracking team.
       // 409 Conflict / 403 Forbidden propagate to the caller before any local purge.

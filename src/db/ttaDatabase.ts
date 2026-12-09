@@ -84,6 +84,12 @@ export interface MatchLookup {
   userId?: string;
   trackedTeamId?: string;
   selectedTeamId?: string;
+  /**
+   * `true` while the record backs an active local tracking session (draft),
+   * `false` for cached finalized matches. Legacy records omit the flag and are
+   * classified by their recorded scores instead.
+   */
+  isLocalDraft?: boolean;
 }
 
 export interface TrackedMatch extends MatchLookup {

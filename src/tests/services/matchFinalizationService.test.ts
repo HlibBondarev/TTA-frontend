@@ -92,6 +92,7 @@ vi.mock("../../db/ttaDatabase", () => {
       },
       matches: {
         get: vi.fn().mockResolvedValue(undefined),
+        update: vi.fn().mockResolvedValue(1),
         delete: mockDelete,
       },
       transaction: vi.fn((_mode, _tables, cb) => cb()),
@@ -211,6 +212,227 @@ describe("matchFinalizationService", () => {
 
     expect(deleteMatchLocally).toHaveBeenCalledWith(matchId);
     expect(matchLockService.isMatchLocked(matchId)).toBe(false);
+  });
+
+  describe("skipResultUpdate", () => {
+    const recordedMatchId = "match-recorded-1";
+    const guestTeamId = "team-guest-2";
+
+    const firstCallOrder = (mockFn: {
+      mock: { invocationCallOrder: number[] };
+    }): number => mockFn.mock.invocationCallOrder[0];
+
+    it("should skip PUT /result while still auto-closing, syncing, normalizing, and purging locally in order", async () => {
+      await matchFinalizationService.finalizeMatch({
+        matchId: recordedMatchId,
+        activeTeamId: guestTeamId,
+        homeScore: 7,
+        guestScore: 5,
+        temperature: 24,
+        skipResultUpdate: true,
+      });
+
+      expect(waitForActiveSyncRun).toHaveBeenCalledTimes(1);
+      expect(db.timeanchors.where).toHaveBeenCalledWith("[matchId+teamId]");
+      expect(syncMatchBatch).toHaveBeenCalledWith(recordedMatchId, guestTeamId);
+      expect(processSyncQueue).toHaveBeenCalledWith(recordedMatchId, {
+        abortOnConflictOrForbidden: true,
+      });
+      expect(db.syncQueue.filter).toHaveBeenCalled();
+      expect(apiClient.put).toHaveBeenCalledTimes(1);
+      expect(apiClient.put).toHaveBeenCalledWith(
+        `/Matches/${recordedMatchId}/teams/${guestTeamId}/events/normalize`,
+      );
+      expect(apiClient.put).not.toHaveBeenCalledWith(
+        `/Matches/${recordedMatchId}/result`,
+        expect.anything(),
+      );
+      expect(deleteMatchLocally).toHaveBeenCalledWith(recordedMatchId);
+
+      const steps = [
+        firstCallOrder(vi.mocked(waitForActiveSyncRun)),
+        firstCallOrder(vi.mocked(db.timeanchors.where)),
+        firstCallOrder(vi.mocked(syncMatchBatch)),
+        firstCallOrder(vi.mocked(processSyncQueue)),
+        firstCallOrder(vi.mocked(db.syncQueue.filter)),
+        firstCallOrder(vi.mocked(apiClient.put)),
+        firstCallOrder(vi.mocked(deleteMatchLocally)),
+      ];
+      expect(steps).toEqual([...steps].sort((a, b) => a - b));
+      expect(matchLockService.isMatchLocked(recordedMatchId)).toBe(false);
+    });
+
+    it("should record the result before normalizing when skipResultUpdate is false", async () => {
+      await matchFinalizationService.finalizeMatch({
+        matchId: recordedMatchId,
+        activeTeamId: guestTeamId,
+        homeScore: 7,
+        guestScore: 5,
+        temperature: null,
+        skipResultUpdate: false,
+      });
+
+      expect(apiClient.put).toHaveBeenNthCalledWith(
+        1,
+        `/Matches/${recordedMatchId}/result`,
+        { homeScore: 7, guestScore: 5, temperature: null },
+      );
+      expect(apiClient.put).toHaveBeenNthCalledWith(
+        2,
+        `/Matches/${recordedMatchId}/teams/${guestTeamId}/events/normalize`,
+      );
+      expect(deleteMatchLocally).toHaveBeenCalledWith(recordedMatchId);
+    });
+
+    it("should persist the saved result into the local draft after PUT /result and before PUT /normalize", async () => {
+      await matchFinalizationService.finalizeMatch({
+        matchId: recordedMatchId,
+        activeTeamId: guestTeamId,
+        homeScore: 7,
+        guestScore: 5,
+        temperature: 21.5,
+      });
+
+      expect(db.matches.update).toHaveBeenCalledTimes(1);
+      expect(db.matches.update).toHaveBeenCalledWith(recordedMatchId, {
+        homeScore: 7,
+        guestScore: 5,
+        temperature: 21.5,
+        isLocalDraft: true,
+      });
+
+      const [resultPutOrder, normalizePutOrder] = vi.mocked(apiClient.put).mock
+        .invocationCallOrder;
+      const localUpdateOrder = firstCallOrder(vi.mocked(db.matches.update));
+      expect(resultPutOrder).toBeLessThan(localUpdateOrder);
+      expect(localUpdateOrder).toBeLessThan(normalizePutOrder);
+    });
+
+    it("should keep the persisted result in the local draft when normalization fails after PUT /result", async () => {
+      vi.mocked(apiClient.put)
+        .mockResolvedValueOnce({})
+        .mockRejectedValueOnce(new Error("API Error 409: Conflict"));
+
+      await expect(
+        matchFinalizationService.finalizeMatch({
+          matchId: recordedMatchId,
+          activeTeamId: guestTeamId,
+          homeScore: 7,
+          guestScore: 5,
+          temperature: null,
+        }),
+      ).rejects.toThrow("API Error 409: Conflict");
+
+      expect(db.matches.update).toHaveBeenCalledWith(recordedMatchId, {
+        homeScore: 7,
+        guestScore: 5,
+        temperature: null,
+        isLocalDraft: true,
+      });
+      expect(deleteMatchLocally).not.toHaveBeenCalled();
+      expect(matchLockService.isMatchLocked(recordedMatchId)).toBe(false);
+    });
+
+    it("should continue finalization when persisting the saved result locally fails", async () => {
+      const consoleWarnSpy = vi
+        .spyOn(console, "warn")
+        .mockImplementation(() => {});
+      vi.mocked(db.matches.update).mockRejectedValueOnce(
+        new Error("IndexedDB write failed"),
+      );
+
+      await matchFinalizationService.finalizeMatch({
+        matchId: recordedMatchId,
+        activeTeamId: guestTeamId,
+        homeScore: 7,
+        guestScore: 5,
+        temperature: null,
+      });
+
+      expect(apiClient.put).toHaveBeenCalledTimes(2);
+      expect(deleteMatchLocally).toHaveBeenCalledWith(recordedMatchId);
+      expect(consoleWarnSpy).toHaveBeenCalledWith(
+        "Failed to persist the recorded match result locally:",
+        expect.any(Error),
+      );
+      consoleWarnSpy.mockRestore();
+    });
+
+    it("should surface the normalization error when both the local write and normalization fail after PUT /result", async () => {
+      const consoleWarnSpy = vi
+        .spyOn(console, "warn")
+        .mockImplementation(() => {});
+      vi.mocked(db.matches.update).mockRejectedValueOnce(
+        new Error("IndexedDB write failed"),
+      );
+      vi.mocked(apiClient.put)
+        .mockResolvedValueOnce({})
+        .mockRejectedValueOnce(new Error("API Error 409: Conflict"));
+
+      await expect(
+        matchFinalizationService.finalizeMatch({
+          matchId: recordedMatchId,
+          activeTeamId: guestTeamId,
+          homeScore: 7,
+          guestScore: 5,
+          temperature: null,
+        }),
+      ).rejects.toThrow("API Error 409: Conflict");
+
+      expect(apiClient.put).toHaveBeenNthCalledWith(
+        1,
+        `/Matches/${recordedMatchId}/result`,
+        { homeScore: 7, guestScore: 5, temperature: null },
+      );
+      expect(apiClient.put).toHaveBeenNthCalledWith(
+        2,
+        `/Matches/${recordedMatchId}/teams/${guestTeamId}/events/normalize`,
+      );
+      expect(consoleWarnSpy).toHaveBeenCalledWith(
+        "Failed to persist the recorded match result locally:",
+        expect.any(Error),
+      );
+      expect(deleteMatchLocally).not.toHaveBeenCalled();
+      expect(matchLockService.isMatchLocked(recordedMatchId)).toBe(false);
+      consoleWarnSpy.mockRestore();
+    });
+
+    it("should not touch the local draft result when skipResultUpdate is set", async () => {
+      await matchFinalizationService.finalizeMatch({
+        matchId: recordedMatchId,
+        activeTeamId: guestTeamId,
+        homeScore: 7,
+        guestScore: 5,
+        temperature: null,
+        skipResultUpdate: true,
+      });
+
+      expect(db.matches.update).not.toHaveBeenCalled();
+    });
+
+    it("should keep local data and unlock when normalization fails with skipResultUpdate", async () => {
+      vi.mocked(apiClient.put).mockRejectedValueOnce(
+        new Error("API Error 409: Conflict"),
+      );
+
+      await expect(
+        matchFinalizationService.finalizeMatch({
+          matchId: recordedMatchId,
+          activeTeamId: guestTeamId,
+          homeScore: 7,
+          guestScore: 5,
+          temperature: null,
+          skipResultUpdate: true,
+        }),
+      ).rejects.toThrow("API Error 409: Conflict");
+
+      expect(apiClient.put).toHaveBeenCalledTimes(1);
+      expect(apiClient.put).toHaveBeenCalledWith(
+        `/Matches/${recordedMatchId}/teams/${guestTeamId}/events/normalize`,
+      );
+      expect(deleteMatchLocally).not.toHaveBeenCalled();
+      expect(matchLockService.isMatchLocked(recordedMatchId)).toBe(false);
+    });
   });
 
   it("should auto-close open active period and active presences in IndexedDB prior to syncQueue flush", async () => {
@@ -540,33 +762,39 @@ describe("matchFinalizationService", () => {
     expect(apiClient.put).not.toHaveBeenCalled();
   });
 
-  it("should ABORT finalization if sync queue still contains pending items for the target match after processSyncQueue", async () => {
-    vi.mocked(db.syncQueue.filter).mockReturnValueOnce({
-      count: vi.fn().mockResolvedValueOnce(2),
-    } as unknown as ReturnType<typeof db.syncQueue.filter>);
+  it.each([false, true])(
+    "should ABORT finalization if sync queue still contains pending items for the target match after processSyncQueue (skipResultUpdate: %s)",
+    async (skipResultUpdate) => {
+      vi.mocked(db.syncQueue.filter).mockReturnValueOnce({
+        count: vi.fn().mockResolvedValueOnce(2),
+      } as unknown as ReturnType<typeof db.syncQueue.filter>);
 
-    const params = {
-      matchId: "match-123",
-      activeTeamId: "team-456",
-      homeScore: 12,
-      guestScore: 9,
-      temperature: 26.5,
-    };
+      const params = {
+        matchId: "match-123",
+        activeTeamId: "team-456",
+        homeScore: 12,
+        guestScore: 9,
+        temperature: 26.5,
+        skipResultUpdate,
+      };
 
-    await expect(
-      matchFinalizationService.finalizeMatch(params),
-    ).rejects.toThrow(
-      "Cannot finalize match: offline sync queue is not empty. Please ensure all pending actions are synchronized.",
-    );
+      await expect(
+        matchFinalizationService.finalizeMatch(params),
+      ).rejects.toThrow(
+        "Cannot finalize match: offline sync queue is not empty. Please ensure all pending actions are synchronized.",
+      );
 
-    expect(syncMatchBatch).toHaveBeenCalledWith("match-123", "team-456");
-    expect(processSyncQueue).toHaveBeenCalledTimes(1);
-    expect(processSyncQueue).toHaveBeenCalledWith("match-123", {
-      abortOnConflictOrForbidden: true,
-    });
-    expect(apiClient.put).not.toHaveBeenCalled();
-    expect(deleteMatchLocally).not.toHaveBeenCalled();
-  });
+      expect(syncMatchBatch).toHaveBeenCalledWith("match-123", "team-456");
+      expect(processSyncQueue).toHaveBeenCalledTimes(1);
+      expect(processSyncQueue).toHaveBeenCalledWith("match-123", {
+        abortOnConflictOrForbidden: true,
+      });
+      expect(apiClient.put).not.toHaveBeenCalled();
+      expect(db.matches.update).not.toHaveBeenCalled();
+      expect(deleteMatchLocally).not.toHaveBeenCalled();
+      expect(matchLockService.isMatchLocked("match-123")).toBe(false);
+    },
+  );
 
   it("should ABORT IndexedDB purge if record result API fails", async () => {
     vi.mocked(apiClient.put).mockRejectedValueOnce(
