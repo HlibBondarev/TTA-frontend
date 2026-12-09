@@ -1124,6 +1124,64 @@ describe("TournamentsView", () => {
       expect(screen.queryByText("Admin")).toBeNull();
     });
 
+    it("should stay fail-closed after an A -> B -> A switch until the returning admin's new lookup settles", async () => {
+      mockUser = GLOBAL_ADMIN;
+      let adminLookups = 0;
+      let resolveReturningAdminRole!: (user: CurrentUserResponse) => void;
+      vi.mocked(userService.getCurrentUser).mockImplementation(() => {
+        if (mockUser.sub === VIEWER.sub) {
+          // B's lookup never settles, so the switch back to A happens first.
+          return new Promise<CurrentUserResponse>(() => undefined);
+        }
+        adminLookups += 1;
+        if (adminLookups === 1) {
+          return Promise.resolve(buildCurrentUser(GLOBAL_ADMIN.sub));
+        }
+        return new Promise<CurrentUserResponse>((resolve) => {
+          resolveReturningAdminRole = resolve;
+        });
+      });
+      const { rerender } = renderView();
+      await expandFirstMatch();
+
+      expect(
+        await screen.findByRole("button", { name: "Track Dynamo" }),
+      ).toBeEnabled();
+      expect(screen.getByText("Admin")).toBeInTheDocument();
+
+      mockUser = VIEWER;
+      rerender();
+      expect(queryTrackButtons()).toHaveLength(0);
+
+      mockUser = GLOBAL_ADMIN;
+      rerender();
+
+      expect(queryTrackButtons()).toHaveLength(0);
+      expect(screen.queryByText("Admin")).toBeNull();
+      await waitFor(() => {
+        expect(userService.getCurrentUser).toHaveBeenCalledTimes(3);
+      });
+      await flushPendingUpdates();
+      expect(queryTrackButtons()).toHaveLength(0);
+      expect(screen.queryByText("Admin")).toBeNull();
+
+      await act(async () => {
+        resolveReturningAdminRole(buildCurrentUser(GLOBAL_ADMIN.sub));
+        await Promise.resolve();
+      });
+
+      expect(
+        await screen.findByRole("button", { name: "Track Dynamo" }),
+      ).toBeEnabled();
+      expect(screen.getByText("Admin")).toBeInTheDocument();
+
+      // Re-rendering without a subject change keeps the settled admin result.
+      rerender();
+      expect(screen.getByRole("button", { name: "Track Dynamo" })).toBeEnabled();
+      expect(screen.getByText("Admin")).toBeInTheDocument();
+      expect(userService.getCurrentUser).toHaveBeenCalledTimes(3);
+    });
+
     it("should show a permission error when the backend rejects tracking with 403", async () => {
       const errorSpy = vi
         .spyOn(console, "error")

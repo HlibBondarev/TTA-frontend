@@ -172,7 +172,10 @@ export const apiClient = {
 
       return await parseResponseBody<T>(response);
     } catch (err) {
-      if (err instanceof Error && err.name === "AbortError") {
+      // Caller-initiated aborts (unmount, StrictMode cleanup, superseded requests) are
+      // intentional and stay silent; timeouts and unexpected aborts are still logged.
+      const isCallerAbort = externalSignal?.aborted === true;
+      if (err instanceof Error && err.name === "AbortError" && !isCallerAbort) {
         console.warn(
           `[apiClient] Request aborted for ${normalizedEndpoint}:`,
           err.message,

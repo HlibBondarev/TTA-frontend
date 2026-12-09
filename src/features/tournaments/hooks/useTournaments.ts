@@ -147,6 +147,9 @@ function useCurrentUserRole(userSub?: string): boolean {
 
     return () => {
       controller.abort();
+      // Forget the role once its subject ends, so an A -> B -> A switch stays fail-closed
+      // until A's new lookup settles instead of reusing A's earlier result.
+      setRole(null);
     };
   }, [userSub]);
 

@@ -164,6 +164,126 @@ describe("API Client", () => {
     );
   });
 
+  describe("abort warning logging", () => {
+    const buildAbortError = (message = "The operation was aborted.") => {
+      const error = new Error(message);
+      error.name = "AbortError";
+      return error;
+    };
+
+    /**
+     * Mocks fetch so it never settles on its own and rejects with the given error
+     * once the effective (combined) request signal is aborted.
+     */
+    const mockAbortableFetch = (
+      toRejection: (signal: AbortSignal) => unknown,
+    ) =>
+      vi.spyOn(globalThis, "fetch").mockImplementation((_url, options) => {
+        const signal = options?.signal as AbortSignal;
+        if (signal.aborted) return Promise.reject(toRejection(signal));
+        return new Promise<Response>((_resolve, reject) => {
+          signal.addEventListener("abort", () => reject(toRejection(signal)), {
+            once: true,
+          });
+        });
+      });
+
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it("does not warn when the caller aborts the request via its own AbortSignal", async () => {
+      const warnSpy = vi
+        .spyOn(console, "warn")
+        .mockImplementation(() => undefined);
+      mockAbortableFetch(() => buildAbortError());
+      const externalController = new AbortController();
+
+      const request = apiClient.get("users/me", {
+        signal: externalController.signal,
+      });
+      externalController.abort();
+
+      await expect(request).rejects.toMatchObject({ name: "AbortError" });
+      expect(warnSpy).not.toHaveBeenCalled();
+    });
+
+    it("does not warn when the caller signal is already aborted before the request", async () => {
+      const warnSpy = vi
+        .spyOn(console, "warn")
+        .mockImplementation(() => undefined);
+      mockAbortableFetch(() => buildAbortError());
+      const externalController = new AbortController();
+      externalController.abort();
+
+      await expect(
+        apiClient.get("users/me", { signal: externalController.signal }),
+      ).rejects.toMatchObject({ name: "AbortError" });
+      expect(warnSpy).not.toHaveBeenCalled();
+    });
+
+    it("warns on an unexpected AbortError when no caller signal is provided", async () => {
+      const warnSpy = vi
+        .spyOn(console, "warn")
+        .mockImplementation(() => undefined);
+      vi.spyOn(globalThis, "fetch").mockRejectedValueOnce(
+        buildAbortError("Connection reset"),
+      );
+
+      await expect(apiClient.get("aborted-endpoint")).rejects.toThrow(
+        "Connection reset",
+      );
+      expect(warnSpy).toHaveBeenCalledWith(
+        "[apiClient] Request aborted for /aborted-endpoint:",
+        "Connection reset",
+      );
+    });
+
+    it("warns on an unexpected AbortError while the caller signal is still active", async () => {
+      const warnSpy = vi
+        .spyOn(console, "warn")
+        .mockImplementation(() => undefined);
+      vi.spyOn(globalThis, "fetch").mockRejectedValueOnce(
+        buildAbortError("Connection reset"),
+      );
+      const externalController = new AbortController();
+
+      await expect(
+        apiClient.get("users/me", { signal: externalController.signal }),
+      ).rejects.toThrow("Connection reset");
+      expect(externalController.signal.aborted).toBe(false);
+      expect(warnSpy).toHaveBeenCalledWith(
+        "[apiClient] Request aborted for /users/me:",
+        "Connection reset",
+      );
+    });
+
+    it("warns when the request times out even though a caller signal was provided", async () => {
+      vi.useFakeTimers();
+      const warnSpy = vi
+        .spyOn(console, "warn")
+        .mockImplementation(() => undefined);
+      const fetchSpy = mockAbortableFetch(() =>
+        buildAbortError("The operation timed out."),
+      );
+      const externalController = new AbortController();
+
+      const outcome = apiClient
+        .get("users/me", { signal: externalController.signal })
+        .catch((error: unknown) => error);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(15000);
+
+      await expect(outcome).resolves.toMatchObject({ name: "AbortError" });
+      expect(externalController.signal.aborted).toBe(false);
+      expect(warnSpy).toHaveBeenCalledWith(
+        "[apiClient] Request aborted for /users/me:",
+        "The operation timed out.",
+      );
+    });
+  });
+
   it("throws ApiError containing problemDetails and detail message on RFC 7807 Problem Details response", async () => {
     const problemPayload = {
       title: "Status 409",
