@@ -518,7 +518,7 @@ describe("MyMatchesView Component", () => {
     const reportModal = await screen.findByTestId("report-modal");
     expect(reportModal).toBeDefined();
     expect(reportModal).toHaveTextContent(
-      "Mock Report Modal (team: home-team-1, guest: guest-team-2)",
+      "Mock Report Modal (team: home-team-1, guest: )",
     );
   });
 
@@ -998,6 +998,51 @@ describe("MyMatchesView Component", () => {
         `Mock Report Modal (team: ${HOME_ID}, guest: ${GUEST_ID})`,
       );
       expect(getBackgroundContainer()).toHaveAttribute("inert");
+    });
+
+    it("should open the report scoped to the Home team only when only Home is tracked", async () => {
+      vi.mocked(userMatchService.getCatchedMatches).mockResolvedValueOnce([
+        { ...mockMatches[0], trackedTeamId: HOME_ID },
+      ]);
+      renderView();
+      expect(await screen.findByText("Dolphins")).toBeDefined();
+
+      fireEvent.click(screen.getByRole("button", { name: /View Report/i }));
+
+      const modal = await screen.findByTestId("report-modal");
+      expect(modal).toHaveTextContent(`team: ${HOME_ID}, guest: )`);
+      expect(modal).not.toHaveTextContent(GUEST_ID);
+    });
+
+    it("should open the report scoped to the Guest team only when only Guest is tracked", async () => {
+      vi.mocked(userMatchService.getCatchedMatches).mockResolvedValueOnce([
+        { ...mockMatches[0], trackedTeamId: GUEST_ID },
+      ]);
+      renderView();
+      expect(await screen.findByText("Dolphins")).toBeDefined();
+
+      fireEvent.click(screen.getByRole("button", { name: /View Report/i }));
+
+      const modal = await screen.findByTestId("report-modal");
+      expect(modal).toHaveTextContent(`team: ${GUEST_ID}, guest: )`);
+      expect(modal).not.toHaveTextContent(HOME_ID);
+    });
+
+    it("should disable View Report and not open the report when the tracked team is unrecognized", async () => {
+      vi.mocked(userMatchService.getCatchedMatches).mockResolvedValueOnce([
+        { ...mockMatches[0], trackedTeamId: "unrecognized-team" },
+      ]);
+      renderView();
+      expect(await screen.findByText("Dolphins")).toBeDefined();
+
+      const viewReportButton = screen.getByRole("button", {
+        name: /View Report/i,
+      });
+      expect(viewReportButton).toBeDisabled();
+
+      fireEvent.click(viewReportButton);
+
+      expect(screen.queryByTestId("report-modal")).toBeNull();
     });
 
     it("should ask which team to untrack and keep the card with the remaining tracked team", async () => {

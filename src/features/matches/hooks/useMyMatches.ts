@@ -163,13 +163,16 @@ export const useMyMatches = (): MyMatchesState => {
   }, []);
 
   const openReport = useCallback(async (match: GroupedTrackedMatch) => {
+    const teamContext = getReportTeamContext(match);
+    if (!teamContext) return;
+
     const requestId = ++reportRequestIdRef.current;
     const svgs = await loadReportSvgs(match);
     if (requestId !== reportRequestIdRef.current) return;
 
     setActiveReport({
       matchId: match.id,
-      ...getReportTeamContext(match),
+      ...teamContext,
       ...svgs,
     });
   }, []);

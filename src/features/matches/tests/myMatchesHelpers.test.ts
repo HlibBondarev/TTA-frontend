@@ -201,7 +201,7 @@ describe("myMatchesHelpers", () => {
   });
 
   describe("getReportTeamContext", () => {
-    it("should use the Home team as the report team when it is tracked first", () => {
+    it("should offer both teams when Home and Guest are tracked", () => {
       expect(
         getReportTeamContext(buildGroupedMatch([HOME_ID, GUEST_ID])),
       ).toEqual({
@@ -212,13 +212,30 @@ describe("myMatchesHelpers", () => {
       });
     });
 
-    it("should use the Guest team as the report team when only the Guest team is tracked", () => {
-      expect(getReportTeamContext(buildGroupedMatch([GUEST_ID]))).toEqual({
-        teamId: GUEST_ID,
-        teamName: "Sharks",
-        guestTeamId: HOME_ID,
-        guestTeamName: "Dolphins",
-      });
+    it("should scope the report to the Home team only when only Home is tracked", () => {
+      const context = getReportTeamContext(buildGroupedMatch([HOME_ID]));
+
+      expect(context).toEqual({ teamId: HOME_ID, teamName: "Dolphins" });
+      expect(context?.guestTeamId).toBeUndefined();
+      expect(context?.guestTeamName).toBeUndefined();
+    });
+
+    it("should scope the report to the Guest team only when only Guest is tracked", () => {
+      const context = getReportTeamContext(buildGroupedMatch([GUEST_ID]));
+
+      expect(context).toEqual({ teamId: GUEST_ID, teamName: "Sharks" });
+      expect(context?.guestTeamId).toBeUndefined();
+      expect(context?.guestTeamName).toBeUndefined();
+    });
+
+    it("should return null when the tracked team is not a team of the match", () => {
+      expect(
+        getReportTeamContext(buildGroupedMatch(["unrecognized-team"])),
+      ).toBeNull();
+    });
+
+    it("should return null when no team is tracked", () => {
+      expect(getReportTeamContext(buildGroupedMatch([]))).toBeNull();
     });
   });
 

@@ -118,7 +118,8 @@ export const MyMatchCard: React.FC<MyMatchCardProps> = ({
         <button
           type="button"
           onClick={() => onViewReport(match)}
-          className="flex-1 py-1.5 bg-emerald-700/80 hover:bg-emerald-600 text-white font-bold text-[11px] rounded transition-colors"
+          disabled={!hasTrackedTeams}
+          className="flex-1 py-1.5 bg-emerald-700/80 hover:bg-emerald-600 disabled:opacity-40 text-white font-bold text-[11px] rounded transition-colors"
         >
           View Report
         </button>

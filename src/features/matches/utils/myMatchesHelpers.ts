@@ -39,8 +39,9 @@ export interface TrackedTeamOption {
 export interface ReportTeamContext {
   teamId: string;
   teamName: string;
-  guestTeamId: string;
-  guestTeamName: string;
+  /** Second tracked team; omitted when only one team is tracked. */
+  guestTeamId?: string;
+  guestTeamName?: string;
 }
 
 type MatchTeams = Pick<
@@ -185,25 +186,27 @@ export const formatMatchDate = (dateStr: string): string => {
 };
 
 /**
- * Resolves the report team context: the primary tracked team is the report
- * team and the opposing team is offered by the report's team switcher.
+ * Resolves the report team context strictly from the tracked teams of a match:
+ * the first tracked team is the report team and, only when both teams are
+ * tracked, the second one is offered by the report's team switcher. Returns
+ * `null` when no tracked team is recognized.
  */
 export const getReportTeamContext = (
   match: MatchTeams & Pick<GroupedTrackedMatch, "trackedTeamIds">,
-): ReportTeamContext => {
-  if (match.trackedTeamIds[0] === match.guestTeamId) {
-    return {
-      teamId: match.guestTeamId,
-      teamName: match.guestTeamName,
-      guestTeamId: match.homeTeamId,
-      guestTeamName: match.homeTeamName,
-    };
-  }
+): ReportTeamContext | null => {
+  const [primary, secondary] = getTrackedTeamsForMatch(match);
+  if (!primary) return null;
+
+  const context: ReportTeamContext = {
+    teamId: primary.teamId,
+    teamName: primary.teamName,
+  };
+  if (!secondary) return context;
+
   return {
-    teamId: match.homeTeamId,
-    teamName: match.homeTeamName,
-    guestTeamId: match.guestTeamId,
-    guestTeamName: match.guestTeamName,
+    ...context,
+    guestTeamId: secondary.teamId,
+    guestTeamName: secondary.teamName,
   };
 };
 
