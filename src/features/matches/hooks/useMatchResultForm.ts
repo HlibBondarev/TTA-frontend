@@ -1,11 +1,13 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useAuth0 } from "@auth0/auth0-react";
 import { useAppSelector } from "../../../hooks/hooks";
+import { apiClient } from "../../../api/client";
 import {
   db,
   type MatchLookup,
   type PlayerRosterLookup,
 } from "../../../db/ttaDatabase";
+import { persistDraftMatchResult } from "../../../db/draftMatchResultService";
 import {
   EMPTY_SPORT_CONFIG_SVGS,
   loadTournamentSportConfigSvgs,
@@ -13,15 +15,18 @@ import {
 } from "../../../db/sportConfigSvgService";
 import { matchFinalizationService } from "../../../services/matchFinalizationService";
 import {
+  areEditableResultInputsValid,
   calculateEventBasedScores,
   formatTemperatureInput,
   getFinalizationErrorMessage,
   hasRecordedMatchResult,
-  isValidScoreInput,
+  parseEditableResult,
   parseTemperatureInput,
+  RESULT_LOOKUP_FAILED_ERROR,
   stepScoreInput,
   toFallbackScores,
-  type RecordedResult,
+  toRecordedMatchResult,
+  type RecordedMatchResult,
   type ScoreTotals,
 } from "../utils/matchResultHelpers";
 
@@ -39,10 +44,14 @@ export interface MatchResultFormState {
   homeScoreInput: string;
   guestScoreInput: string;
   temperatureInput: string;
-  /** `true` until the stored match result has been inspected. */
+  /** `true` while the current match result status is being verified. */
   isCheckingResult: boolean;
+  /** Result already recorded on the backend (read-only mode), or `null`. */
+  recordedResult: RecordedMatchResult | null;
   /** `true` when the match result is already recorded (read-only mode). */
   isResultAlreadyRecorded: boolean;
+  /** Set when the result status could not be verified; submission is blocked. */
+  resultLookupError: string | null;
   isSubmitting: boolean;
   errorMessage: string | null;
   isValidTemperature: boolean;
@@ -53,14 +62,28 @@ export interface MatchResultFormState {
   changeTemperature: (value: string) => void;
   stepHomeScore: (delta: number) => void;
   stepGuestScore: (delta: number) => void;
+  retryResultCheck: () => void;
   submit: () => Promise<void>;
 }
 
+type TeamSides = Pick<MatchLookup, "homeTeamId" | "guestTeamId">;
+
+/** Current result status of a match, resolved before any submission. */
+type MatchResultStatus =
+  | { kind: "recorded"; result: RecordedMatchResult }
+  | {
+      kind: "absent";
+      teams: TeamSides;
+      storedTemperature: number | null | undefined;
+    }
+  | { kind: "unknown" };
+
 interface ResultInitializationHandlers {
   isCancelled: () => boolean;
-  onRecordedResult: (match: RecordedResult<MatchLookup>) => void;
-  onEditableResult: (match: MatchLookup | undefined) => void;
+  onRecordedResult: (result: RecordedMatchResult) => void;
+  onAbsentResult: (storedTemperature: number | null | undefined) => void;
   onEventScores: (scores: ScoreTotals | null) => void;
+  onLookupFailed: () => void;
 }
 
 const loadRosters = (rosterIds: string[]): Promise<PlayerRosterLookup[]> =>
@@ -75,7 +98,7 @@ const loadRosters = (rosterIds: string[]): Promise<PlayerRosterLookup[]> =>
 const loadEventBasedScores = async (
   matchId: string,
   activeTeamId: string | null,
-  match: MatchLookup | undefined,
+  teams: TeamSides,
 ): Promise<ScoreTotals | null> => {
   const lineups = await db.matchlineups
     .where("matchId")
@@ -101,33 +124,125 @@ const loadEventBasedScores = async (
     rosters,
     definitions,
     events,
-    homeTeamId: match?.homeTeamId,
-    guestTeamId: match?.guestTeamId,
+    homeTeamId: teams.homeTeamId,
+    guestTeamId: teams.guestTeamId,
     activeTeamId,
   });
 };
 
 /**
- * Inspects the stored match: an already recorded result is reported as-is and
- * never replaced by event-based scores; otherwise scores are aggregated from
- * the tracked events.
+ * Event-based scores for the editable form; a failed event query yields `null`
+ * so the form keeps its live (Redux) score fallback.
+ */
+const loadEventScoresOrNull = async (
+  matchId: string,
+  activeTeamId: string | null,
+  teams: TeamSides,
+): Promise<ScoreTotals | null> => {
+  try {
+    return await loadEventBasedScores(matchId, activeTeamId, teams);
+  } catch (err) {
+    console.error("Failed to calculate initial match scores from events:", err);
+    return null;
+  }
+};
+
+const fetchServerMatch = async (matchId: string): Promise<MatchLookup> => {
+  const match = await apiClient.get<MatchLookup>(`/Matches/${matchId}`);
+  if (!match?.id) {
+    throw new Error(`Match ${matchId} was not returned by the server.`);
+  }
+  return match;
+};
+
+/**
+ * Resolves whether the match result is already recorded: the local draft
+ * record first, then the current server match (mirrored into the local draft
+ * once it holds a result). Rejects when either lookup fails.
+ */
+const lookupMatchResultStatus = async (
+  matchId: string,
+): Promise<MatchResultStatus> => {
+  const localMatch = await db.matches.get(matchId);
+  if (hasRecordedMatchResult(localMatch)) {
+    return { kind: "recorded", result: toRecordedMatchResult(localMatch) };
+  }
+
+  const remoteMatch = await fetchServerMatch(matchId);
+  if (hasRecordedMatchResult(remoteMatch)) {
+    const result = toRecordedMatchResult(remoteMatch);
+    await persistDraftMatchResult(matchId, result);
+    return { kind: "recorded", result };
+  }
+
+  return {
+    kind: "absent",
+    teams: localMatch ?? remoteMatch,
+    storedTemperature: remoteMatch.temperature ?? localMatch?.temperature,
+  };
+};
+
+/**
+ * Never treats an unverifiable status as "no result recorded": a failed lookup
+ * resolves to `unknown`, which blocks submission until a retry succeeds.
+ */
+const resolveMatchResultStatus = async (
+  matchId: string,
+): Promise<MatchResultStatus> => {
+  try {
+    return await lookupMatchResultStatus(matchId);
+  } catch (err) {
+    console.error("Failed to verify the current match result status:", err);
+    return { kind: "unknown" };
+  }
+};
+
+/**
+ * Phase 1 verifies the result status; phase 2 (editable mode only) aggregates
+ * scores from the tracked events. A recorded result is never replaced by
+ * event-based scores.
  */
 const initializeMatchResult = async (
   matchId: string,
   activeTeamId: string | null,
   handlers: ResultInitializationHandlers,
 ): Promise<void> => {
-  const match = await db.matches.get(matchId);
+  const status = await resolveMatchResultStatus(matchId);
   if (handlers.isCancelled()) return;
 
-  if (hasRecordedMatchResult(match)) {
-    handlers.onRecordedResult(match);
+  if (status.kind === "unknown") {
+    handlers.onLookupFailed();
     return;
   }
 
-  handlers.onEditableResult(match);
-  const scores = await loadEventBasedScores(matchId, activeTeamId, match);
+  if (status.kind === "recorded") {
+    handlers.onRecordedResult(status.result);
+    return;
+  }
+
+  handlers.onAbsentResult(status.storedTemperature);
+  const scores = await loadEventScoresOrNull(
+    matchId,
+    activeTeamId,
+    status.teams,
+  );
   if (!handlers.isCancelled()) handlers.onEventScores(scores);
+};
+
+/**
+ * Reads a result that a partially failed finalization already recorded on the
+ * backend and mirrored into the local draft, or `null`.
+ */
+const readDraftRecordedResult = async (
+  matchId: string,
+): Promise<RecordedMatchResult | null> => {
+  try {
+    const match = await db.matches.get(matchId);
+    return hasRecordedMatchResult(match) ? toRecordedMatchResult(match) : null;
+  } catch (err) {
+    console.error("Failed to read the locally recorded match result:", err);
+    return null;
+  }
 };
 
 /**
@@ -168,7 +283,12 @@ export const useMatchResultForm = ({
   const [isCheckingResult, setIsCheckingResult] = useState(() =>
     Boolean(activeMatchId),
   );
-  const [isResultAlreadyRecorded, setIsResultAlreadyRecorded] = useState(false);
+  const [recordedResult, setRecordedResult] =
+    useState<RecordedMatchResult | null>(null);
+  const [resultLookupError, setResultLookupError] = useState<string | null>(
+    null,
+  );
+  const [resultCheckAttempt, setResultCheckAttempt] = useState(0);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
@@ -180,6 +300,13 @@ export const useMatchResultForm = ({
   useEffect(() => {
     fallbackScoresRef.current = toFallbackScores(homeScore, guestScore);
   }, [homeScore, guestScore]);
+
+  const applyRecordedResult = useCallback((result: RecordedMatchResult) => {
+    setRecordedResult(result);
+    setHomeScoreInput(String(result.homeScore));
+    setGuestScoreInput(String(result.guestScore));
+    setTemperatureInput(formatTemperatureInput(result.temperature));
+  }, []);
 
   useEffect(() => {
     if (!activeMatchId) return;
@@ -195,42 +322,42 @@ export const useMatchResultForm = ({
 
     void initializeMatchResult(activeMatchId, activeTeamId, {
       isCancelled: () => isCancelled,
-      onRecordedResult: (match) => {
-        setIsResultAlreadyRecorded(true);
-        setHomeScoreInput(String(match.homeScore));
-        setGuestScoreInput(String(match.guestScore));
-        setTemperatureInput(formatTemperatureInput(match.temperature));
+      onRecordedResult: (result) => {
+        applyRecordedResult(result);
         setIsCheckingResult(false);
       },
-      onEditableResult: (match) => {
-        const storedTemperature = formatTemperatureInput(match?.temperature);
-        setTemperatureInput((current) => current || storedTemperature);
+      onAbsentResult: (storedTemperature) => {
+        const formatted = formatTemperatureInput(storedTemperature);
+        setTemperatureInput((current) => current || formatted);
         setIsCheckingResult(false);
       },
       onEventScores: (scores) =>
         applyScores(scores ?? fallbackScoresRef.current),
-    }).catch((err: unknown) => {
-      console.error(
-        "Failed to calculate initial match scores from events:",
-        err,
-      );
-      if (isCancelled) return;
-      setIsCheckingResult(false);
-      applyScores(fallbackScoresRef.current);
+      onLookupFailed: () => {
+        setResultLookupError(RESULT_LOOKUP_FAILED_ERROR);
+        setIsCheckingResult(false);
+      },
     });
 
     return () => {
       isCancelled = true;
     };
-  }, [activeMatchId, activeTeamId]);
+  }, [activeMatchId, activeTeamId, resultCheckAttempt, applyRecordedResult]);
 
+  const isResultAlreadyRecorded = recordedResult !== null;
   const parsedTemperature = parseTemperatureInput(temperatureInput);
+  const isReadyToSubmit =
+    !isSubmitting && !isCheckingResult && resultLookupError === null;
+  // A recorded result is submitted as stored: the editable input rules (e.g.
+  // the decimal-only temperature format) never apply to it.
   const isFormValid =
-    isValidScoreInput(homeScoreInput) &&
-    isValidScoreInput(guestScoreInput) &&
-    parsedTemperature.isValid &&
-    !isSubmitting &&
-    !isCheckingResult;
+    isReadyToSubmit &&
+    (isResultAlreadyRecorded ||
+      areEditableResultInputsValid(
+        homeScoreInput,
+        guestScoreInput,
+        parsedTemperature,
+      ));
 
   const editScores = (
     setter: (update: (current: string) => string) => void,
@@ -240,11 +367,21 @@ export const useMatchResultForm = ({
     setter(update);
   };
 
+  const retryResultCheck = () => {
+    if (!activeMatchId || isCheckingResult) return;
+    setResultLookupError(null);
+    setIsCheckingResult(true);
+    setResultCheckAttempt((attempt) => attempt + 1);
+  };
+
   const submit = async (): Promise<void> => {
     if (!isFormValid || !activeMatchId || !activeTeamId) return;
 
     const matchId = activeMatchId;
     const teamId = activeTeamId;
+    const result =
+      recordedResult ??
+      parseEditableResult(homeScoreInput, guestScoreInput, parsedTemperature);
     setIsSubmitting(true);
     setErrorMessage(null);
 
@@ -254,9 +391,9 @@ export const useMatchResultForm = ({
       await matchFinalizationService.finalizeMatch({
         matchId,
         activeTeamId: teamId,
-        homeScore: Number.parseInt(homeScoreInput.trim(), 10),
-        guestScore: Number.parseInt(guestScoreInput.trim(), 10),
-        temperature: parsedTemperature.value,
+        homeScore: result.homeScore,
+        guestScore: result.guestScore,
+        temperature: result.temperature,
         userId: currentUserId,
         skipResultUpdate: isResultAlreadyRecorded,
       });
@@ -264,6 +401,12 @@ export const useMatchResultForm = ({
     } catch (err) {
       console.error("Failed to finalize match:", err);
       setErrorMessage(getFinalizationErrorMessage(err));
+      // `PUT /result` may have succeeded before a later step failed: switch to
+      // recorded mode so the retry only syncs and normalizes.
+      const savedResult = isResultAlreadyRecorded
+        ? null
+        : await readDraftRecordedResult(matchId);
+      if (savedResult) applyRecordedResult(savedResult);
       setIsSubmitting(false);
     }
   };
@@ -273,13 +416,14 @@ export const useMatchResultForm = ({
     guestScoreInput,
     temperatureInput,
     isCheckingResult,
+    recordedResult,
     isResultAlreadyRecorded,
+    resultLookupError,
     isSubmitting,
     errorMessage,
-    isValidTemperature: parsedTemperature.isValid,
+    isValidTemperature: isResultAlreadyRecorded || parsedTemperature.isValid,
     isFormValid,
-    areResultInputsDisabled:
-      isSubmitting || isCheckingResult || isResultAlreadyRecorded,
+    areResultInputsDisabled: !isReadyToSubmit || isResultAlreadyRecorded,
     changeHomeScore: (value) => editScores(setHomeScoreInput, () => value),
     changeGuestScore: (value) => editScores(setGuestScoreInput, () => value),
     changeTemperature: setTemperatureInput,
@@ -291,6 +435,7 @@ export const useMatchResultForm = ({
       editScores(setGuestScoreInput, (current) =>
         stepScoreInput(current, delta),
       ),
+    retryResultCheck,
     submit,
   };
 };

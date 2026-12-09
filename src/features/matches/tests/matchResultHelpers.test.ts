@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
 import {
+  areEditableResultInputsValid,
   calculateEventBasedScores,
   FINALIZATION_ABORTED_ERROR,
   FINALIZATION_FAILED_ERROR,
@@ -7,9 +8,11 @@ import {
   getFinalizationErrorMessage,
   hasRecordedMatchResult,
   isValidScoreInput,
+  parseEditableResult,
   parseTemperatureInput,
   stepScoreInput,
   toFallbackScores,
+  toRecordedMatchResult,
   type EventScoreSource,
 } from "../utils/matchResultHelpers";
 
@@ -39,6 +42,62 @@ describe("matchResultHelpers", () => {
     it("should return false for a missing match", () => {
       expect(hasRecordedMatchResult(undefined)).toBe(false);
       expect(hasRecordedMatchResult(null)).toBe(false);
+    });
+  });
+
+  describe("toRecordedMatchResult", () => {
+    it("should keep the recorded scores and a finite temperature as stored", () => {
+      expect(
+        toRecordedMatchResult({
+          homeScore: 7,
+          guestScore: 5,
+          temperature: 0.0000001,
+        }),
+      ).toEqual({ homeScore: 7, guestScore: 5, temperature: 0.0000001 });
+    });
+
+    it("should map a missing or non-finite temperature to null", () => {
+      expect(toRecordedMatchResult({ homeScore: 1, guestScore: 2 })).toEqual({
+        homeScore: 1,
+        guestScore: 2,
+        temperature: null,
+      });
+      expect(
+        toRecordedMatchResult({
+          homeScore: 1,
+          guestScore: 2,
+          temperature: Number.NaN,
+        }).temperature,
+      ).toBeNull();
+    });
+  });
+
+  describe("areEditableResultInputsValid", () => {
+    it("should require valid scores and a valid temperature", () => {
+      const validTemperature = parseTemperatureInput("21.5");
+      expect(areEditableResultInputsValid("3", "2", validTemperature)).toBe(
+        true,
+      );
+      expect(areEditableResultInputsValid("", "2", validTemperature)).toBe(
+        false,
+      );
+      expect(areEditableResultInputsValid("3", "-1", validTemperature)).toBe(
+        false,
+      );
+      expect(
+        areEditableResultInputsValid("3", "2", parseTemperatureInput("1e-7")),
+      ).toBe(false);
+    });
+  });
+
+  describe("parseEditableResult", () => {
+    it("should convert trimmed score inputs and the parsed temperature", () => {
+      expect(
+        parseEditableResult(" 4 ", "6", parseTemperatureInput("-2.5")),
+      ).toEqual({ homeScore: 4, guestScore: 6, temperature: -2.5 });
+      expect(parseEditableResult("0", "0", parseTemperatureInput(""))).toEqual(
+        { homeScore: 0, guestScore: 0, temperature: null },
+      );
     });
   });
 

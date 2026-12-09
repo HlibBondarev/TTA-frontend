@@ -116,6 +116,29 @@ const TemperatureField: React.FC<TemperatureFieldProps> = ({
   );
 };
 
+interface ResultLookupErrorAlertProps {
+  message: string;
+  onRetry: () => void;
+}
+
+const ResultLookupErrorAlert: React.FC<ResultLookupErrorAlertProps> = ({
+  message,
+  onRetry,
+}) => (
+  <div className="p-2 bg-red-900/50 border border-red-800 rounded-lg text-center space-y-2">
+    <p role="alert" className="text-[11px] text-red-200 font-medium">
+      {message}
+    </p>
+    <button
+      type="button"
+      onClick={onRetry}
+      className="px-3 py-1.5 bg-red-800 hover:bg-red-700 text-white font-bold text-[10px] uppercase rounded-lg transition-colors"
+    >
+      Retry
+    </button>
+  </div>
+);
+
 interface MatchResultFormDialogProps {
   onClose: () => void;
   onFinalized: (context: FinalizedMatchContext) => void;
@@ -177,6 +200,13 @@ const MatchResultFormDialog: React.FC<MatchResultFormDialogProps> = ({
           >
             {RECORDED_RESULT_NOTE}
           </div>
+        )}
+
+        {form.resultLookupError && (
+          <ResultLookupErrorAlert
+            message={form.resultLookupError}
+            onRetry={form.retryResultCheck}
+          />
         )}
 
         {form.errorMessage && (

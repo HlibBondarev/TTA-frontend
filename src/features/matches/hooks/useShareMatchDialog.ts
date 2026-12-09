@@ -38,6 +38,10 @@ export const useShareMatchDialog = (): ShareMatchDialogState => {
   const [success, setSuccess] = useState<string | null>(null);
 
   const autoCloseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const isMountedRef = useRef(true);
+  // Incremented on open, close and submit: a share completing for an older
+  // request id is stale and must not touch the dialog state.
+  const requestIdRef = useRef(0);
 
   const clearAutoCloseTimer = useCallback(() => {
     if (autoCloseTimerRef.current === null) return;
@@ -45,19 +49,28 @@ export const useShareMatchDialog = (): ShareMatchDialogState => {
     autoCloseTimerRef.current = null;
   }, []);
 
-  // Never let a pending auto-close fire after unmount.
-  useEffect(() => clearAutoCloseTimer, [clearAutoCloseTimer]);
+  // Never let a pending auto-close fire or a share complete after unmount.
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      clearAutoCloseTimer();
+    };
+  }, [clearAutoCloseTimer]);
 
   const open = (match: GroupedTrackedMatch) => {
+    requestIdRef.current += 1;
     clearAutoCloseTimer();
     setTarget(match);
     setSelectedTeamId(getTrackedTeamsForMatch(match)[0]?.teamId ?? "");
     setEmail("");
+    setIsSharing(false);
     setError(null);
     setSuccess(null);
   };
 
   const close = () => {
+    requestIdRef.current += 1;
     clearAutoCloseTimer();
     setTarget(null);
   };
@@ -74,6 +87,10 @@ export const useShareMatchDialog = (): ShareMatchDialogState => {
     const trimmedEmail = email.trim();
     if (!target || !selectedTeamId || !trimmedEmail || isSharing) return;
 
+    const requestId = ++requestIdRef.current;
+    const isCurrentRequest = () =>
+      isMountedRef.current && requestId === requestIdRef.current;
+
     setIsSharing(true);
     setError(null);
     setSuccess(null);
@@ -84,13 +101,16 @@ export const useShareMatchDialog = (): ShareMatchDialogState => {
         selectedTeamId,
         trimmedEmail,
       );
+      if (!isCurrentRequest()) return;
       setSuccess(`Match successfully shared with ${trimmedEmail}`);
       setEmail("");
       scheduleAutoClose();
     } catch (err) {
-      setError(resolveErrorMessage(err, SHARE_FAILED_ERROR));
+      if (isCurrentRequest()) {
+        setError(resolveErrorMessage(err, SHARE_FAILED_ERROR));
+      }
     } finally {
-      setIsSharing(false);
+      if (isCurrentRequest()) setIsSharing(false);
     }
   };
 

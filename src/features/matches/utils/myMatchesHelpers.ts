@@ -140,6 +140,19 @@ export const removeTrackedTeamFromMatches = (
   });
 
 /**
+ * Returns the tracked team that remains after untracking `teamId`, resolved
+ * from the latest entry of the match in `matches` (falling back to `match`).
+ */
+export const findRemainingTrackedTeamId = (
+  matches: readonly GroupedTrackedMatch[],
+  match: Pick<GroupedTrackedMatch, "id" | "trackedTeamIds">,
+  teamId: string,
+): string | undefined => {
+  const latestMatch = matches.find((entry) => entry.id === match.id) ?? match;
+  return latestMatch.trackedTeamIds.find((id) => id !== teamId);
+};
+
+/**
  * Formats the optional match number and venue, e.g. "Match #3 · Pool 1".
  * Returns an empty string when neither is set.
  */

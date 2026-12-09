@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import type { MatchWithDetailsResponse } from "../../../services/userMatchService";
 import {
+  findRemainingTrackedTeamId,
   formatMatchDate,
   formatMatchMetadata,
   formatTrackedTeamLabel,
@@ -143,6 +144,34 @@ describe("myMatchesHelpers", () => {
       );
 
       expect(result).toEqual([]);
+    });
+  });
+
+  describe("findRemainingTrackedTeamId", () => {
+    it("should resolve the remaining team from the latest entry of the match", () => {
+      const staleMatch = buildGroupedMatch([HOME_ID]);
+      const latest = [buildGroupedMatch([HOME_ID, GUEST_ID])];
+
+      expect(findRemainingTrackedTeamId(latest, staleMatch, HOME_ID)).toBe(
+        GUEST_ID,
+      );
+    });
+
+    it("should fall back to the given match when it is not in the list", () => {
+      expect(
+        findRemainingTrackedTeamId(
+          [],
+          buildGroupedMatch([HOME_ID, GUEST_ID]),
+          GUEST_ID,
+        ),
+      ).toBe(HOME_ID);
+    });
+
+    it("should return undefined once no other tracked team remains", () => {
+      const match = buildGroupedMatch([GUEST_ID]);
+      expect(findRemainingTrackedTeamId([match], match, GUEST_ID)).toBe(
+        undefined,
+      );
     });
   });
 

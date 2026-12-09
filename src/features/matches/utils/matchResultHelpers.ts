@@ -15,6 +15,9 @@ export const FINALIZATION_FAILED_ERROR =
 export const FINALIZATION_ABORTED_ERROR =
   "Request timed out or was cancelled. Please check backend sync and retry.";
 
+export const RESULT_LOOKUP_FAILED_ERROR =
+  "Unable to verify current match result status. Please check your connection and try again.";
+
 const SCORE_INPUT_PATTERN = /^\d+$/;
 const TEMPERATURE_INPUT_PATTERN = /^-?\d+(\.\d+)?$/;
 
@@ -32,6 +35,16 @@ export interface MatchScoreFields {
 
 /** A match whose result has been recorded with finite scores. */
 export type RecordedResult<T extends MatchScoreFields> = T & ScoreTotals;
+
+/** Match result fields, including the optional temperature. */
+export interface MatchResultFields extends MatchScoreFields {
+  temperature?: number | null;
+}
+
+/** Match result as recorded, or about to be recorded, on the backend. */
+export interface RecordedMatchResult extends ScoreTotals {
+  temperature: number | null;
+}
 
 /** Outcome of parsing the optional temperature input. */
 export interface ParsedTemperatureInput {
@@ -73,6 +86,18 @@ export const hasRecordedMatchResult = <T extends MatchScoreFields>(
   isFiniteNumber(match?.homeScore) && isFiniteNumber(match?.guestScore);
 
 /**
+ * Extracts the recorded result of a match; a missing or non-finite temperature
+ * becomes `null`.
+ */
+export const toRecordedMatchResult = (
+  match: RecordedResult<MatchResultFields>,
+): RecordedMatchResult => ({
+  homeScore: match.homeScore,
+  guestScore: match.guestScore,
+  temperature: isFiniteNumber(match.temperature) ? match.temperature : null,
+});
+
+/**
  * Resolves the live (Redux) scores used when no event-based score is available.
  */
 export const toFallbackScores = (
@@ -111,6 +136,31 @@ export const parseTemperatureInput = (
     ? { isValid: true, value }
     : { isValid: false, value: null };
 };
+
+/**
+ * Returns `true` when the editable score and temperature inputs are valid.
+ */
+export const areEditableResultInputsValid = (
+  homeScoreInput: string,
+  guestScoreInput: string,
+  temperature: ParsedTemperatureInput,
+): boolean =>
+  isValidScoreInput(homeScoreInput) &&
+  isValidScoreInput(guestScoreInput) &&
+  temperature.isValid;
+
+/**
+ * Converts validated editable inputs into the result to record.
+ */
+export const parseEditableResult = (
+  homeScoreInput: string,
+  guestScoreInput: string,
+  temperature: ParsedTemperatureInput,
+): RecordedMatchResult => ({
+  homeScore: Number.parseInt(homeScoreInput.trim(), 10),
+  guestScore: Number.parseInt(guestScoreInput.trim(), 10),
+  temperature: temperature.value,
+});
 
 /**
  * Applies a stepper delta to a score input, clamping the result at zero.

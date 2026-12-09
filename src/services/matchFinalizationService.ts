@@ -1,5 +1,6 @@
 import { apiClient } from "../api/client";
 import { db, type TimeAnchor } from "../db/ttaDatabase";
+import { persistDraftMatchResult } from "../db/draftMatchResultService";
 import {
   processSyncQueue,
   syncMatchBatch,
@@ -278,9 +279,16 @@ export const matchFinalizationService = {
       await assertMatchSyncQueueDrained(normalizedMatchId);
 
       // Step 2: Record match result scores and weather/water temperature,
-      // unless the result is already recorded on the backend.
+      // unless the result is already recorded on the backend. The saved result
+      // is mirrored into the local draft before normalization, so a retry after
+      // a failed normalization skips this step.
       if (!skipResultUpdate) {
         await apiClient.put(`/Matches/${normalizedMatchId}/result`, {
+          homeScore,
+          guestScore,
+          temperature,
+        });
+        await persistDraftMatchResult(normalizedMatchId, {
           homeScore,
           guestScore,
           temperature,

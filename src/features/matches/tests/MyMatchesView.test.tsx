@@ -398,6 +398,100 @@ describe("MyMatchesView Component", () => {
     });
   });
 
+  it("should ignore a share that completes after the dialog was closed", async () => {
+    let resolveShare: () => void = () => {};
+    vi.mocked(userMatchService.getCatchedMatches).mockResolvedValueOnce(
+      mockMatches,
+    );
+    vi.mocked(userMatchService.addUserToTrackedMatch).mockReturnValueOnce(
+      new Promise<void>((resolve) => {
+        resolveShare = resolve;
+      }),
+    );
+
+    render(
+      <Provider store={createTestStore()}>
+        <MyMatchesView />
+      </Provider>,
+    );
+    expect(await screen.findByText("Dolphins")).toBeDefined();
+
+    fireEvent.click(screen.getByRole("button", { name: "Share" }));
+    fireEvent.change(screen.getByPlaceholderText("user@example.com"), {
+      target: { value: "assistant@tta.com" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Confirm Share" }));
+    expect(
+      await screen.findByRole("button", { name: "Sharing..." }),
+    ).toBeDefined();
+
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+
+    const setTimeoutSpy = vi.spyOn(globalThis, "setTimeout");
+    await act(async () => {
+      resolveShare();
+    });
+
+    expect(setTimeoutSpy).not.toHaveBeenCalledWith(
+      expect.any(Function),
+      1500,
+    );
+    setTimeoutSpy.mockRestore();
+
+    fireEvent.click(screen.getByRole("button", { name: "Share" }));
+    expect(
+      screen.getByRole("dialog", { name: "Share Match with User" }),
+    ).toBeDefined();
+    expect(screen.getByRole("button", { name: "Confirm Share" })).toBeDefined();
+    expect(screen.queryByText(/Match successfully shared/)).toBeNull();
+  });
+
+  it("should clear the previous untrack error banner when the untrack is retried", async () => {
+    let resolveRetry: () => void = () => {};
+    vi.mocked(userMatchService.getCatchedMatches).mockResolvedValueOnce(
+      mockMatches,
+    );
+    vi.mocked(userMatchService.uncatchMatch)
+      .mockRejectedValueOnce(new Error("Delete failed"))
+      .mockReturnValueOnce(
+        new Promise<void>((resolve) => {
+          resolveRetry = resolve;
+        }),
+      );
+
+    render(
+      <Provider store={createTestStore()}>
+        <MyMatchesView />
+      </Provider>,
+    );
+    expect(await screen.findByText("Dolphins")).toBeDefined();
+
+    fireEvent.click(screen.getByRole("button", { name: "Untrack" }));
+    expect(await screen.findByText("Delete failed")).toBeDefined();
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole("button", { name: "Untrack" }),
+      ).not.toBeDisabled();
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Untrack" }));
+
+    await waitFor(() => {
+      expect(userMatchService.uncatchMatch).toHaveBeenCalledTimes(2);
+    });
+    expect(screen.queryByText("Delete failed")).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+
+    await act(async () => {
+      resolveRetry();
+    });
+
+    await waitFor(() => {
+      expect(screen.queryByText("Dolphins")).toBeNull();
+    });
+  });
+
   it("should support home team tracked context (isTrackedHome = true) and fallback invalid date formatting", async () => {
     const homeTrackedMatch = {
       ...mockMatches[0],

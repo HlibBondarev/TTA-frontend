@@ -1,4 +1,4 @@
-import { vi, describe, test, expect, beforeEach } from "vitest";
+import { vi, describe, test, expect, beforeEach, afterEach } from "vitest";
 import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import { Provider } from "react-redux";
 import { configureStore } from "@reduxjs/toolkit";
@@ -9,6 +9,7 @@ import navigationReducer, {
 } from "../../../store/slices/navigationSlice";
 import { matchFinalizationService } from "../../../services/matchFinalizationService";
 import { reportService } from "../../../services/reportService";
+import { apiClient } from "../../../api/client";
 
 vi.mock("@auth0/auth0-react", () => ({
   useAuth0: () => ({
@@ -20,6 +21,12 @@ vi.mock("@auth0/auth0-react", () => ({
 vi.mock("../../../services/matchFinalizationService", () => ({
   matchFinalizationService: {
     finalizeMatch: vi.fn(),
+  },
+}));
+
+vi.mock("../../../api/client", () => ({
+  apiClient: {
+    get: vi.fn(),
   },
 }));
 
@@ -60,6 +67,7 @@ vi.mock("../../../db/ttaDatabase", () => ({
   db: {
     matches: {
       get: vi.fn(),
+      update: vi.fn(),
     },
     tournaments: {
       get: vi.fn(),
@@ -84,6 +92,17 @@ vi.mock("../../../db/ttaDatabase", () => ({
 
 import { db } from "../../../db/ttaDatabase";
 
+/** Server match without a recorded result (the default lookup outcome). */
+const UNSCORED_SERVER_MATCH = {
+  id: "test-match-123",
+  homeTeamId: "home-team-id",
+  guestTeamId: "guest-team-id",
+  tournamentId: "tour-1",
+  homeScore: null,
+  guestScore: null,
+  temperature: null,
+};
+
 const setupDefaultDbMocks = () => {
   vi.mocked(db.matches.get).mockResolvedValue({
     id: "test-match-123",
@@ -91,6 +110,10 @@ const setupDefaultDbMocks = () => {
     guestTeamId: "guest-team-id",
     tournamentId: "tour-1",
   } as unknown as Record<string, unknown>);
+
+  vi.mocked(db.matches.update).mockResolvedValue(1 as never);
+
+  vi.mocked(apiClient.get).mockResolvedValue(UNSCORED_SERVER_MATCH);
 
   vi.mocked(db.tournaments.get).mockResolvedValue({
     id: "tour-1",
@@ -864,6 +887,7 @@ describe("MatchResultModal Component", () => {
         expect(stepper).toBeDisabled();
       }
       expect(getSubmitButton()).not.toBeDisabled();
+      expect(apiClient.get).not.toHaveBeenCalled();
     });
 
     test("should never overwrite the recorded score with event-based scores", async () => {
@@ -1032,15 +1056,173 @@ describe("MatchResultModal Component", () => {
       });
     });
 
-    test("should fall back to editable Redux scores when the stored match cannot be read", async () => {
-      const consoleErrorSpy = vi
-        .spyOn(console, "error")
-        .mockImplementation(() => {});
-      vi.mocked(db.matches.get).mockRejectedValueOnce(
-        new Error("IndexedDB unavailable"),
+    test("should use and cache a result already recorded on the server when the local draft has no scores", async () => {
+      vi.mocked(db.matches.get).mockResolvedValue({
+        ...recordedMatch,
+        homeScore: null,
+        guestScore: null,
+        temperature: null,
+      } as unknown as Record<string, unknown>);
+      vi.mocked(apiClient.get).mockResolvedValue(recordedMatch);
+      vi.mocked(matchFinalizationService.finalizeMatch).mockResolvedValueOnce(
+        undefined,
       );
 
-      const store = createTestStore({ homeScore: 4, guestScore: 6 });
+      const store = createTestStore({ homeScore: 1, guestScore: 1 });
+      render(
+        <Provider store={store}>
+          <MatchResultModal isOpen={true} onClose={mockOnClose} />
+        </Provider>,
+      );
+
+      expect(await screen.findByRole("note")).toHaveTextContent(RECORDED_NOTE);
+      expect(apiClient.get).toHaveBeenCalledWith("/Matches/test-match-123");
+      expect(db.matches.update).toHaveBeenCalledWith("test-match-123", {
+        homeScore: 7,
+        guestScore: 5,
+        temperature: 24.5,
+        isLocalDraft: true,
+      });
+
+      const [homeInput, guestInput, temperatureInput] =
+        screen.getAllByRole("textbox");
+      expect(homeInput).toHaveValue("7");
+      expect(guestInput).toHaveValue("5");
+      expect(temperatureInput).toHaveValue("24.5");
+      expect(homeInput).toBeDisabled();
+
+      await waitForResultCheck();
+      fireEvent.click(getSubmitButton());
+
+      await waitFor(() => {
+        expect(matchFinalizationService.finalizeMatch).toHaveBeenCalledWith(
+          expect.objectContaining({
+            homeScore: 7,
+            guestScore: 5,
+            temperature: 24.5,
+            skipResultUpdate: true,
+          }),
+        );
+      });
+    });
+
+    test("should submit a recorded scientific-notation temperature as stored without validating it", async () => {
+      vi.mocked(db.matches.get).mockResolvedValue({
+        ...recordedMatch,
+        temperature: 0.0000001,
+      } as unknown as Record<string, unknown>);
+      vi.mocked(matchFinalizationService.finalizeMatch).mockResolvedValueOnce(
+        undefined,
+      );
+
+      const store = createTestStore();
+      render(
+        <Provider store={store}>
+          <MatchResultModal isOpen={true} onClose={mockOnClose} />
+        </Provider>,
+      );
+
+      await waitForResultCheck();
+
+      expect(screen.getAllByRole("textbox")[2]).toHaveValue("1e-7");
+      expect(
+        screen.queryByText("Enter a valid numeric temperature value."),
+      ).toBeNull();
+
+      fireEvent.click(getSubmitButton());
+
+      await waitFor(() => {
+        expect(matchFinalizationService.finalizeMatch).toHaveBeenCalledWith(
+          expect.objectContaining({
+            homeScore: 7,
+            guestScore: 5,
+            temperature: 0.0000001,
+            skipResultUpdate: true,
+          }),
+        );
+      });
+    });
+  });
+
+  describe("result status lookup failures", () => {
+    const LOOKUP_ERROR =
+      "Unable to verify current match result status. Please check your connection and try again.";
+
+    let consoleErrorSpy: ReturnType<typeof vi.spyOn>;
+
+    beforeEach(() => {
+      consoleErrorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    });
+
+    afterEach(() => {
+      consoleErrorSpy.mockRestore();
+    });
+
+    test.each([
+      {
+        failingLookup: "the local draft read",
+        failLookup: () =>
+          vi
+            .mocked(db.matches.get)
+            .mockRejectedValueOnce(new Error("IndexedDB unavailable")),
+      },
+      {
+        failingLookup: "the server match request",
+        failLookup: () =>
+          vi
+            .mocked(apiClient.get)
+            .mockRejectedValueOnce(new Error("Network error")),
+      },
+      {
+        failingLookup: "an empty server match response",
+        failLookup: () => vi.mocked(apiClient.get).mockResolvedValueOnce({}),
+      },
+    ])(
+      "should block submission when $failingLookup fails and recover on Retry",
+      async ({ failLookup }) => {
+        failLookup();
+
+        const store = createTestStore({ homeScore: 4, guestScore: 6 });
+        render(
+          <Provider store={store}>
+            <MatchResultModal isOpen={true} onClose={mockOnClose} />
+          </Provider>,
+        );
+
+        expect(await screen.findByRole("alert")).toHaveTextContent(
+          LOOKUP_ERROR,
+        );
+        expect(getSubmitButton()).toBeDisabled();
+        for (const input of screen.getAllByRole("textbox")) {
+          expect(input).toBeDisabled();
+        }
+
+        fireEvent.click(getSubmitButton());
+        expect(matchFinalizationService.finalizeMatch).not.toHaveBeenCalled();
+
+        fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+
+        await waitForResultCheck();
+        expect(screen.queryByRole("alert")).toBeNull();
+        expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+
+        const [homeInput, guestInput] = screen.getAllByRole("textbox");
+        expect(homeInput).toHaveValue("4");
+        expect(guestInput).toHaveValue("6");
+        expect(homeInput).not.toBeDisabled();
+        expect(consoleErrorSpy).toHaveBeenCalledWith(
+          "Failed to verify the current match result status:",
+          expect.any(Error),
+        );
+      },
+    );
+
+    test("should keep the editable Redux fallback when event queries fail after the result is confirmed absent", async () => {
+      vi.mocked(db.matchlineups.where).mockImplementationOnce(() => {
+        throw new Error("IndexedDB events unavailable");
+      });
+
+      const store = createTestStore({ homeScore: 3, guestScore: 9 });
       render(
         <Provider store={store}>
           <MatchResultModal isOpen={true} onClose={mockOnClose} />
@@ -1050,12 +1232,81 @@ describe("MatchResultModal Component", () => {
       await waitForResultCheck();
 
       const [homeInput, guestInput] = screen.getAllByRole("textbox");
-      expect(homeInput).toHaveValue("4");
-      expect(guestInput).toHaveValue("6");
+      await waitFor(() => {
+        expect(consoleErrorSpy).toHaveBeenCalledWith(
+          "Failed to calculate initial match scores from events:",
+          expect.any(Error),
+        );
+      });
+      expect(homeInput).toHaveValue("3");
+      expect(guestInput).toHaveValue("9");
       expect(homeInput).not.toBeDisabled();
-      expect(consoleErrorSpy).toHaveBeenCalledWith(
-        "Failed to calculate initial match scores from events:",
-        expect.any(Error),
+      expect(screen.queryByRole("alert")).toBeNull();
+    });
+  });
+
+  describe("partial finalization failure", () => {
+    test("should switch to recorded mode after the result was saved but normalization failed, so the retry skips PUT /result", async () => {
+      const consoleErrorSpy = vi
+        .spyOn(console, "error")
+        .mockImplementation(() => {});
+      vi.mocked(matchFinalizationService.finalizeMatch)
+        .mockImplementationOnce(async () => {
+          // The service mirrors the saved result into the local draft before
+          // normalization fails.
+          vi.mocked(db.matches.get).mockResolvedValue({
+            ...UNSCORED_SERVER_MATCH,
+            homeScore: 6,
+            guestScore: 4,
+            temperature: 21,
+          } as unknown as Record<string, unknown>);
+          throw new Error("API Error 409: Conflict");
+        })
+        .mockResolvedValueOnce(undefined);
+
+      const store = createTestStore({ homeScore: 6, guestScore: 4 });
+      render(
+        <Provider store={store}>
+          <MatchResultModal isOpen={true} onClose={mockOnClose} />
+        </Provider>,
+      );
+
+      await waitForResultCheck();
+      fireEvent.change(screen.getAllByRole("textbox")[2], {
+        target: { value: "21" },
+      });
+      fireEvent.click(getSubmitButton());
+
+      expect(await screen.findByRole("alert")).toHaveTextContent(
+        "API Error 409: Conflict",
+      );
+      expect(await screen.findByRole("note")).toHaveTextContent(
+        "Match result is already recorded.",
+      );
+      expect(matchFinalizationService.finalizeMatch).toHaveBeenLastCalledWith(
+        expect.objectContaining({ skipResultUpdate: false }),
+      );
+
+      const [homeInput, guestInput, temperatureInput] =
+        screen.getAllByRole("textbox");
+      expect(homeInput).toHaveValue("6");
+      expect(guestInput).toHaveValue("4");
+      expect(temperatureInput).toHaveValue("21");
+      expect(homeInput).toBeDisabled();
+
+      await waitForResultCheck();
+      fireEvent.click(getSubmitButton());
+
+      await waitFor(() => {
+        expect(matchFinalizationService.finalizeMatch).toHaveBeenCalledTimes(2);
+      });
+      expect(matchFinalizationService.finalizeMatch).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          homeScore: 6,
+          guestScore: 4,
+          temperature: 21,
+          skipResultUpdate: true,
+        }),
       );
       consoleErrorSpy.mockRestore();
     });

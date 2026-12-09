@@ -8,6 +8,7 @@ import {
 import { isActiveLocalDraft } from "../../../services/hydrationService";
 import { userMatchService } from "../../../services/userMatchService";
 import {
+  findRemainingTrackedTeamId,
   getReportTeamContext,
   groupFinalizedMatches,
   LOAD_MATCHES_FAILED_ERROR,
@@ -118,6 +119,19 @@ export const useMyMatches = (): MyMatchesState => {
 
   const reportRequestIdRef = useRef(0);
   const inFlightUntracksRef = useRef(new Set<string>());
+  const isMountedRef = useRef(true);
+  const matchesRef = useRef(matches);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    matchesRef.current = matches;
+  }, [matches]);
 
   useEffect(() => {
     let isMounted = true;
@@ -170,42 +184,53 @@ export const useMyMatches = (): MyMatchesState => {
       } else {
         inFlight.delete(matchId);
       }
-      setUntrackingMatchIds(new Set(inFlight));
+      if (isMountedRef.current) setUntrackingMatchIds(new Set(inFlight));
     },
     [],
   );
 
+  const showErrorIfMounted = useCallback((message: string) => {
+    if (isMountedRef.current) setErrorMessage(message);
+  }, []);
+
   const untrackTeam = useCallback(
     async (match: GroupedTrackedMatch, teamId: string) => {
       if (inFlightUntracksRef.current.has(match.id)) return;
+      setErrorMessage(null);
       setUntrackInFlight(match.id, true);
 
       try {
         if (await hasActiveLocalDraft(match.id)) {
-          setErrorMessage(UNTRACK_BLOCKED_BY_DRAFT_ERROR);
+          showErrorIfMounted(UNTRACK_BLOCKED_BY_DRAFT_ERROR);
           return;
         }
 
         await userMatchService.uncatchMatch(match.id, teamId);
-        setMatches((prev) =>
-          removeTrackedTeamFromMatches(prev, match.id, teamId),
+        // Resolve the remaining team from the latest list, not the (possibly
+        // stale) match captured when the untrack was requested.
+        const remainingTeamId = findRemainingTrackedTeamId(
+          matchesRef.current,
+          match,
+          teamId,
         );
+        if (isMountedRef.current) {
+          setMatches((prev) =>
+            removeTrackedTeamFromMatches(prev, match.id, teamId),
+          );
+        }
 
-        const remainingTeamId = match.trackedTeamIds.find(
-          (id) => id !== teamId,
-        );
         await syncLocalMatchAfterUntrack(match.id, remainingTeamId).catch(
           (dbErr: unknown) => {
             console.error("Failed to update untracked match locally:", dbErr);
           },
         );
       } catch (err) {
-        setErrorMessage(resolveErrorMessage(err, UNTRACK_FAILED_ERROR));
+        showErrorIfMounted(resolveErrorMessage(err, UNTRACK_FAILED_ERROR));
       } finally {
         setUntrackInFlight(match.id, false);
       }
     },
-    [setUntrackInFlight],
+    [setUntrackInFlight, showErrorIfMounted],
   );
 
   return {
