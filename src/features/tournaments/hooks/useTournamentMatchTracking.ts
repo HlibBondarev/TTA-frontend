@@ -152,6 +152,7 @@ export function useTournamentMatchTracking({
         verifyFreshness();
 
         const hadLocalRecord = await hasLocalMatchRecord(target.matchId);
+        verifyFreshness();
         await userMatchService.catchMatch(target.matchId, target.teamId);
         shouldCleanupLocally = !hadLocalRecord;
         verifyFreshness();

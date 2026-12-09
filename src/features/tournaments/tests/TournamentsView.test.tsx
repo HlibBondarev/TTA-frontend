@@ -247,13 +247,15 @@ const renderView = (onStart = vi.fn().mockResolvedValue(undefined)) => {
     preloadedState: { navigation: { currentView: "TOURNAMENTS" as const } },
   });
 
-  render(
+  // A fresh element per render so React re-renders after the mocked user changes.
+  const buildUi = () => (
     <Provider store={store}>
       <TournamentsView onStartTournamentMatch={onStart} />
-    </Provider>,
+    </Provider>
   );
+  const view = render(buildUi());
 
-  return { store, onStart };
+  return { store, onStart, rerender: () => view.rerender(buildUi()) };
 };
 
 const openSuperLeague = async () => {
@@ -681,6 +683,44 @@ describe("TournamentsView", () => {
         expect(apiClient.delete).not.toHaveBeenCalled();
       } finally {
         await db.matches.delete("m-1");
+      }
+    });
+
+    it("should abort before linking when the account changes during the local record lookup", async () => {
+      let resolveLookup!: (value: undefined) => void;
+      const pendingLookup = new Promise<undefined>((resolve) => {
+        resolveLookup = resolve;
+      });
+      const getSpy = vi
+        .spyOn(db.matches, "get")
+        .mockReturnValueOnce(
+          pendingLookup as unknown as ReturnType<typeof db.matches.get>,
+        );
+
+      try {
+        const { onStart, rerender } = renderView();
+        await expandFirstMatch();
+
+        fireEvent.click(screen.getByRole("button", { name: "Track Dynamo" }));
+        await waitFor(() => {
+          expect(getSpy).toHaveBeenCalledWith("m-1");
+        });
+
+        mockUser = { email: "other@tta.com", sub: "auth0|other-user" };
+        rerender();
+        resolveLookup(undefined);
+
+        await waitFor(() => {
+          expect(
+            screen.getByRole("button", { name: "Track Dynamo" }),
+          ).toBeEnabled();
+        });
+        expect(userMatchService.catchMatch).not.toHaveBeenCalled();
+        expect(onStart).not.toHaveBeenCalled();
+        expect(deleteLocalMatchEntitiesForUser).not.toHaveBeenCalled();
+        expect(screen.queryByRole("alert")).toBeNull();
+      } finally {
+        getSpy.mockRestore();
       }
     });
 
