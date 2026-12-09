@@ -324,8 +324,8 @@ export const MainDashboard: React.FC<MainDashboardProps> = ({
             </span>
           </div>
           <p className="text-[11px] text-gray-400 leading-tight">
-            Browse real tournaments, view team rosters and match lineups, and
-            select a team to track TTA.
+            Browse real tournaments, schedules, scores, team rosters, and match
+            lineups.
           </p>
         </button>
       </div>
