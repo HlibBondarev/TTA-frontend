@@ -169,9 +169,9 @@ describe("myMatchesHelpers", () => {
 
     it("should return undefined once no other tracked team remains", () => {
       const match = buildGroupedMatch([GUEST_ID]);
-      expect(findRemainingTrackedTeamId([match], match, GUEST_ID)).toBe(
-        undefined,
-      );
+      expect(
+        findRemainingTrackedTeamId([match], match, GUEST_ID),
+      ).toBeUndefined();
     });
   });
 
