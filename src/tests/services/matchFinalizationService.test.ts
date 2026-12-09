@@ -358,6 +358,45 @@ describe("matchFinalizationService", () => {
       consoleWarnSpy.mockRestore();
     });
 
+    it("should surface the normalization error when both the local write and normalization fail after PUT /result", async () => {
+      const consoleWarnSpy = vi
+        .spyOn(console, "warn")
+        .mockImplementation(() => {});
+      vi.mocked(db.matches.update).mockRejectedValueOnce(
+        new Error("IndexedDB write failed"),
+      );
+      vi.mocked(apiClient.put)
+        .mockResolvedValueOnce({})
+        .mockRejectedValueOnce(new Error("API Error 409: Conflict"));
+
+      await expect(
+        matchFinalizationService.finalizeMatch({
+          matchId: recordedMatchId,
+          activeTeamId: guestTeamId,
+          homeScore: 7,
+          guestScore: 5,
+          temperature: null,
+        }),
+      ).rejects.toThrow("API Error 409: Conflict");
+
+      expect(apiClient.put).toHaveBeenNthCalledWith(
+        1,
+        `/Matches/${recordedMatchId}/result`,
+        { homeScore: 7, guestScore: 5, temperature: null },
+      );
+      expect(apiClient.put).toHaveBeenNthCalledWith(
+        2,
+        `/Matches/${recordedMatchId}/teams/${guestTeamId}/events/normalize`,
+      );
+      expect(consoleWarnSpy).toHaveBeenCalledWith(
+        "Failed to persist the recorded match result locally:",
+        expect.any(Error),
+      );
+      expect(deleteMatchLocally).not.toHaveBeenCalled();
+      expect(matchLockService.isMatchLocked(recordedMatchId)).toBe(false);
+      consoleWarnSpy.mockRestore();
+    });
+
     it("should not touch the local draft result when skipResultUpdate is set", async () => {
       await matchFinalizationService.finalizeMatch({
         matchId: recordedMatchId,

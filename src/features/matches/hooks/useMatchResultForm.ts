@@ -230,22 +230,6 @@ const initializeMatchResult = async (
 };
 
 /**
- * Reads a result that a partially failed finalization already recorded on the
- * backend and mirrored into the local draft, or `null`.
- */
-const readDraftRecordedResult = async (
-  matchId: string,
-): Promise<RecordedMatchResult | null> => {
-  try {
-    const match = await db.matches.get(matchId);
-    return hasRecordedMatchResult(match) ? toRecordedMatchResult(match) : null;
-  } catch (err) {
-    console.error("Failed to read the locally recorded match result:", err);
-    return null;
-  }
-};
-
-/**
  * Loads the sport configuration SVGs BEFORE finalization purges the local
  * match record that links to the tournament.
  */
@@ -292,10 +276,20 @@ export const useMatchResultForm = ({
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
+  // Starts `false` on every mount and is never reset, so a Retry of the
+  // result check never overwrites scores the user already entered.
   const hasUserEditedScoresRef = useRef(false);
+  const isMountedRef = useRef(true);
   const fallbackScoresRef = useRef<ScoreTotals>(
     toFallbackScores(homeScore, guestScore),
   );
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     fallbackScoresRef.current = toFallbackScores(homeScore, guestScore);
@@ -312,7 +306,6 @@ export const useMatchResultForm = ({
     if (!activeMatchId) return;
 
     let isCancelled = false;
-    hasUserEditedScoresRef.current = false;
 
     const applyScores = (scores: ScoreTotals) => {
       if (isCancelled || hasUserEditedScoresRef.current) return;
@@ -374,6 +367,34 @@ export const useMatchResultForm = ({
     setResultCheckAttempt((attempt) => attempt + 1);
   };
 
+  /**
+   * Re-verifies the result status (local draft, then server) after a failed
+   * finalization: `PUT /result` may have succeeded before a later step failed,
+   * even when mirroring it into the local draft failed too.
+   */
+  const recheckResultAfterFailure = async (matchId: string): Promise<void> => {
+    const status = await resolveMatchResultStatus(matchId);
+    if (!isMountedRef.current) return;
+
+    if (status.kind === "recorded") {
+      applyRecordedResult(status.result);
+    } else if (status.kind === "unknown") {
+      setResultLookupError(RESULT_LOOKUP_FAILED_ERROR);
+    }
+  };
+
+  const handleFinalizationFailure = async (
+    matchId: string,
+    err: unknown,
+  ): Promise<void> => {
+    console.error("Failed to finalize match:", err);
+    if (!isMountedRef.current) return;
+
+    setErrorMessage(getFinalizationErrorMessage(err));
+    if (!isResultAlreadyRecorded) await recheckResultAfterFailure(matchId);
+    if (isMountedRef.current) setIsSubmitting(false);
+  };
+
   const submit = async (): Promise<void> => {
     if (!isFormValid || !activeMatchId || !activeTeamId) return;
 
@@ -399,15 +420,7 @@ export const useMatchResultForm = ({
       });
       onFinalized({ matchId, teamId, ...svgs });
     } catch (err) {
-      console.error("Failed to finalize match:", err);
-      setErrorMessage(getFinalizationErrorMessage(err));
-      // `PUT /result` may have succeeded before a later step failed: switch to
-      // recorded mode so the retry only syncs and normalizes.
-      const savedResult = isResultAlreadyRecorded
-        ? null
-        : await readDraftRecordedResult(matchId);
-      if (savedResult) applyRecordedResult(savedResult);
-      setIsSubmitting(false);
+      await handleFinalizationFailure(matchId, err);
     }
   };
 
