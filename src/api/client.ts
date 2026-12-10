@@ -63,6 +63,31 @@ function combineAbortSignals(
 }
 
 /**
+ * Logs request aborts worth investigating: timeouts and unexpected `AbortError`s.
+ * A timeout is identified by its own abort reason, because `fetch` rejects with
+ * `signal.reason` (a plain `Error`), not with an `AbortError`. Caller-initiated aborts
+ * (unmount, StrictMode cleanup, superseded requests) are intentional and stay silent,
+ * and unrelated errors never enter this path.
+ */
+function warnOnUnexpectedAbort(
+  err: unknown,
+  endpoint: string,
+  timeoutSignal: AbortSignal,
+  externalSignal?: AbortSignal | null,
+): void {
+  const isCallerAbort = externalSignal?.aborted === true;
+  const isTimeoutAbort = timeoutSignal.aborted && err === timeoutSignal.reason;
+  const isAbortError = err instanceof Error && err.name === "AbortError";
+
+  if ((isTimeoutAbort || isAbortError) && !isCallerAbort) {
+    console.warn(
+      `[apiClient] Request aborted for ${endpoint}:`,
+      err instanceof Error ? err.message : "Request aborted.",
+    );
+  }
+}
+
+/**
  * Safely parses RFC 7807 Problem Details payload or constructs fallback error message from HTTP response.
  */
 async function parseProblemDetails(
@@ -172,12 +197,12 @@ export const apiClient = {
 
       return await parseResponseBody<T>(response);
     } catch (err) {
-      if (err instanceof Error && err.name === "AbortError") {
-        console.warn(
-          `[apiClient] Request aborted for ${normalizedEndpoint}:`,
-          err.message,
-        );
-      }
+      warnOnUnexpectedAbort(
+        err,
+        normalizedEndpoint,
+        timeoutController.signal,
+        externalSignal,
+      );
       throw err;
     } finally {
       clearTimeout(timeoutId);

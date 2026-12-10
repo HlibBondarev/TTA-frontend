@@ -9,6 +9,7 @@ import {
   MISSING_IDENTITY_ERROR,
   MISSING_TOURNAMENT_CONFIG_ERROR,
   resolveTrackingConfiguration,
+  TRACKING_FORBIDDEN_ERROR,
   UNFINISHED_MATCH_NOTICE,
   validateTrackingRequest,
   type TrackingRequestInput,
@@ -18,6 +19,7 @@ const baseInput: TrackingRequestInput = {
   match: { id: "m-1" },
   teamId: "team-a",
   tournament: { sportId: "sport-1", configurationId: "config-1" },
+  canTrack: true,
   hasUnfinishedMatch: false,
   lineupSize: 7,
 };
@@ -40,7 +42,7 @@ const buildConfig = (
 
 describe("trackingHelpers", () => {
   describe("validateTrackingRequest", () => {
-    it("should return a normalized tracking target for valid input", () => {
+    it("should return a normalized tracking target for valid input from an authorized user", () => {
       expect(validateTrackingRequest(baseInput)).toEqual({
         ok: true,
         target: {
@@ -50,6 +52,25 @@ describe("trackingHelpers", () => {
           configurationId: "config-1",
         },
       });
+    });
+
+    it("should reject users who are neither the organizer nor a global admin", () => {
+      expect(
+        validateTrackingRequest({ ...baseInput, canTrack: false }),
+      ).toEqual({ ok: false, error: TRACKING_FORBIDDEN_ERROR });
+    });
+
+    it("should check permission before any other precondition", () => {
+      expect(
+        validateTrackingRequest({
+          match: { id: undefined },
+          teamId: "  ",
+          tournament: {},
+          canTrack: false,
+          hasUnfinishedMatch: true,
+          lineupSize: 0,
+        }),
+      ).toEqual({ ok: false, error: TRACKING_FORBIDDEN_ERROR });
     });
 
     it.each<[string, Partial<TrackingRequestInput>, string]>([

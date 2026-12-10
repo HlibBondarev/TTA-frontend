@@ -33,6 +33,28 @@ export const isTournamentOrganizer = (
   return ownerId === normalizedSub;
 };
 
+/**
+ * Returns true when the user may launch TTA tracking for the tournament's matches:
+ * only the tournament organizer or a global administrator.
+ */
+export const canTrackTournamentMatches = (
+  tournament: Pick<TournamentResponse, "ownerId">,
+  userSub?: string | null,
+  isGlobalAdmin = false,
+): boolean =>
+  Boolean(isGlobalAdmin) || isTournamentOrganizer(tournament, userSub);
+
+/**
+ * Returns true when the user may track matches of at least one of the given tournaments.
+ */
+export const canTrackAnyTournament = (
+  tournaments: readonly Pick<TournamentResponse, "ownerId">[],
+  userSub?: string | null,
+  isGlobalAdmin = false,
+): boolean =>
+  Boolean(isGlobalAdmin) ||
+  tournaments.some((tournament) => isTournamentOrganizer(tournament, userSub));
+
 const compareOptionalNumbers = (a?: number, b?: number): number => {
   const aMissing = typeof a !== "number" || !Number.isFinite(a);
   const bMissing = typeof b !== "number" || !Number.isFinite(b);

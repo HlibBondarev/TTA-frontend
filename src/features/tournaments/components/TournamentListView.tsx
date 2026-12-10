@@ -3,6 +3,7 @@ import type { SportLookup } from "../../../db/ttaDatabase";
 import type { TournamentResponse } from "../../../services/tournamentService";
 import {
   ALL_SPORTS_FILTER,
+  canTrackAnyTournament,
   formatTournamentDateRange,
   isTournamentOrganizer,
   resolveSportName,
@@ -24,6 +25,7 @@ export interface TournamentListViewProps {
   isLoading: boolean;
   errorMessage: string | null;
   hasUnfinishedMatch: boolean;
+  isGlobalAdmin: boolean;
   userSub?: string;
   onSelectSport: (sportId: string) => void;
   onRetry: () => void;
@@ -119,6 +121,7 @@ export const TournamentListView: React.FC<TournamentListViewProps> = ({
   isLoading,
   errorMessage,
   hasUnfinishedMatch,
+  isGlobalAdmin,
   userSub,
   onSelectSport,
   onRetry,
@@ -127,6 +130,10 @@ export const TournamentListView: React.FC<TournamentListViewProps> = ({
   onBackToMenu,
 }) => {
   const sportFilterId = useId();
+  // Read-only viewers cannot track tournament matches, so the tracking notice is irrelevant to them.
+  const showUnfinishedMatchNotice =
+    hasUnfinishedMatch &&
+    canTrackAnyTournament(tournaments, userSub, isGlobalAdmin);
 
   return (
     <div className="w-full max-w-md mx-auto flex flex-col flex-1 p-4 bg-gray-950 text-gray-100 overflow-y-auto">
@@ -144,7 +151,7 @@ export const TournamentListView: React.FC<TournamentListViewProps> = ({
       </header>
 
       <div className="space-y-4">
-        {hasUnfinishedMatch && (
+        {showUnfinishedMatchNotice && (
           <UnfinishedMatchNotice message={UNFINISHED_MATCH_NOTICE} />
         )}
 

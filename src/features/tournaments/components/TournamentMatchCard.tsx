@@ -31,6 +31,8 @@ export interface TournamentMatchCardProps {
   match: MatchWithDetailsResponse;
   isExpanded: boolean;
   lineupEntry?: LazyResourceEntry<MatchLineups>;
+  /** Whether the user may launch TTA tracking: the tournament organizer or a global admin. */
+  canTrack: boolean;
   hasUnfinishedMatch: boolean;
   submitting: TrackingSubmission | null;
   onToggle: (match: MatchWithDetailsResponse) => void;
@@ -38,22 +40,20 @@ export interface TournamentMatchCardProps {
   onTrack: TrackTeamHandler;
 }
 
-interface TeamLineupSectionProps {
-  title: string;
+interface TrackTeamActionProps {
   teamName: string;
   teamId: string;
-  lineup: readonly MatchLineupResponse[];
+  lineupSize: number;
   match: MatchWithDetailsResponse;
   hasUnfinishedMatch: boolean;
   submitting: TrackingSubmission | null;
   onTrack: TrackTeamHandler;
 }
 
-const TeamLineupSection: React.FC<TeamLineupSectionProps> = ({
-  title,
+const TrackTeamAction: React.FC<TrackTeamActionProps> = ({
   teamName,
   teamId,
-  lineup,
+  lineupSize,
   match,
   hasUnfinishedMatch,
   submitting,
@@ -62,7 +62,7 @@ const TeamLineupSection: React.FC<TeamLineupSectionProps> = ({
   const reasonId = useId();
   const blockReason = getTrackingBlockReason(
     hasUnfinishedMatch,
-    lineup.length,
+    lineupSize,
     teamName,
   );
   const isThisSubmitting =
@@ -72,20 +72,12 @@ const TeamLineupSection: React.FC<TeamLineupSectionProps> = ({
   const isDisabled = submitting !== null || blockReason !== null;
 
   return (
-    <section aria-label={`${title}: ${teamName}`} className="space-y-1.5">
-      <h4 className="text-[10px] uppercase font-bold text-gray-400">
-        {title} <span className="text-gray-200 normal-case">{teamName}</span>
-      </h4>
-      <PlayerList
-        label={`${title} players`}
-        players={lineup}
-        emptyMessage="No lineup submitted."
-      />
+    <>
       <button
         type="button"
         disabled={isDisabled}
         aria-describedby={blockReason ? reasonId : undefined}
-        onClick={() => onTrack(match, teamId, lineup.length)}
+        onClick={() => onTrack(match, teamId, lineupSize)}
         className="w-full py-2 bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 disabled:cursor-not-allowed text-white font-black uppercase text-[10px] rounded-xl transition-colors tracking-wider cursor-pointer"
       >
         {isThisSubmitting ? "Starting tracking..." : `Track ${teamName}`}
@@ -95,9 +87,46 @@ const TeamLineupSection: React.FC<TeamLineupSectionProps> = ({
           {blockReason}
         </p>
       )}
-    </section>
+    </>
   );
 };
+
+interface TeamLineupSectionProps extends Omit<
+  TrackTeamActionProps,
+  "lineupSize"
+> {
+  title: string;
+  lineup: readonly MatchLineupResponse[];
+  canTrack: boolean;
+}
+
+/**
+ * Read-only team lineup; the tracking action is rendered only for users allowed to track.
+ */
+const TeamLineupSection: React.FC<TeamLineupSectionProps> = ({
+  title,
+  lineup,
+  canTrack,
+  ...actionProps
+}) => (
+  <section
+    aria-label={`${title}: ${actionProps.teamName}`}
+    className="space-y-1.5"
+  >
+    <h4 className="text-[10px] uppercase font-bold text-gray-400">
+      {title}{" "}
+      <span className="text-gray-200 normal-case">{actionProps.teamName}</span>
+    </h4>
+    <PlayerList
+      label={`${title} players`}
+      players={lineup}
+      emptyMessage="No lineup submitted."
+    />
+    {canTrack && (
+      <TrackTeamAction lineupSize={lineup.length} {...actionProps} />
+    )}
+  </section>
+);
 
 type MatchLineupsPanelProps = Omit<
   TournamentMatchCardProps,

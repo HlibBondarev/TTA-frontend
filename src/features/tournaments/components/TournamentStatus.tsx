@@ -42,6 +42,12 @@ export const OrganizerBadge: React.FC = () => (
   </span>
 );
 
+export const AdminBadge: React.FC = () => (
+  <span className="inline-block px-2 py-0.5 text-[10px] uppercase font-bold bg-sky-900/70 text-sky-200 border border-sky-700/60 rounded">
+    Admin
+  </span>
+);
+
 export const UnfinishedMatchNotice: React.FC<StatusMessageProps> = ({
   message,
 }) => (
