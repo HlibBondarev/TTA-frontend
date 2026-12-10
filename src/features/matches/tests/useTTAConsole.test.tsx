@@ -2,7 +2,7 @@ import { renderHook, act } from "@testing-library/react";
 import { Provider } from "react-redux";
 import { configureStore } from "@reduxjs/toolkit";
 import React from "react";
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { useTTAConsole } from "../hooks/useTTAConsole";
 import matchReducer from "../store/matchSlice";
 import presenceReducer from "../../playerpresences/store/presenceSlice";
@@ -81,22 +81,243 @@ describe("useTTAConsole Custom Hook", () => {
     expect(result.current.selectedPlayerId).toBeNull();
   });
 
-  it("should disable recording when inside stoppage time or period is inactive", () => {
-    mockUseMatchLifecycle.mockReturnValue({
-      periodNumber: 1,
-      isPeriodActive: true,
-      isInsideStoppage: true,
+  it.each([
+    { isPeriodActive: true, isInsideStoppage: false, expected: true },
+    { isPeriodActive: true, isInsideStoppage: true, expected: true },
+    { isPeriodActive: false, isInsideStoppage: false, expected: false },
+    { isPeriodActive: false, isInsideStoppage: true, expected: false },
+  ])(
+    "should set isRecordingEnabled=$expected when isPeriodActive=$isPeriodActive and isInsideStoppage=$isInsideStoppage",
+    ({ isPeriodActive, isInsideStoppage, expected }) => {
+      mockUseMatchLifecycle.mockReturnValue({
+        periodNumber: 1,
+        isPeriodActive,
+        isInsideStoppage,
+      });
+
+      const store = createTestStore({
+        match: { activeMatchId: "m-123" },
+      });
+
+      const { result } = renderHook(() => useTTAConsole(), {
+        wrapper: createWrapper(store),
+      });
+
+      expect(result.current.isRecordingEnabled).toBe(expected);
+    },
+  );
+
+  describe("clock stoppage", () => {
+    const STOPPAGE_STARTED_AT = "2026-09-03T10:05:00.000Z";
+    const mockStartTime = vi.fn<() => Promise<void>>();
+
+    const mockStoppedLifecycle = (overrides: Record<string, unknown> = {}) => {
+      mockUseMatchLifecycle.mockReturnValue({
+        periodNumber: 1,
+        isPeriodActive: true,
+        isInsideStoppage: true,
+        stoppageStartedAt: STOPPAGE_STARTED_AT,
+        startTime: mockStartTime,
+        ...overrides,
+      });
+    };
+
+    const renderConsole = () => {
+      const store = createTestStore({
+        match: { activeMatchId: "m-123" },
+      });
+      return renderHook(() => useTTAConsole(), {
+        wrapper: createWrapper(store),
+      });
+    };
+
+    beforeEach(() => {
+      mockStartTime.mockReset();
+      mockStartTime.mockResolvedValue(undefined);
     });
 
-    const store = createTestStore({
-      match: { activeMatchId: "m-123" },
+    afterEach(() => {
+      vi.restoreAllMocks();
     });
 
-    const { result } = renderHook(() => useTTAConsole(), {
-      wrapper: createWrapper(store),
+    it("should expose isClockStopped and stoppageStartedAt while the clock is stopped", () => {
+      mockStoppedLifecycle();
+
+      const { result } = renderConsole();
+
+      expect(result.current.isClockStopped).toBe(true);
+      expect(result.current.stoppageStartedAt).toBe(STOPPAGE_STARTED_AT);
+      expect(result.current.isResumingClock).toBe(false);
     });
 
-    expect(result.current.isRecordingEnabled).toBe(false);
+    it("should not report a stopped clock when the period is inactive", () => {
+      mockStoppedLifecycle({ isPeriodActive: false });
+
+      const { result } = renderConsole();
+
+      expect(result.current.isClockStopped).toBe(false);
+      expect(result.current.isRecordingEnabled).toBe(false);
+    });
+
+    it("should default stoppageStartedAt to null when the lifecycle omits it", () => {
+      const { result } = renderConsole();
+
+      expect(result.current.isClockStopped).toBe(false);
+      expect(result.current.stoppageStartedAt).toBeNull();
+    });
+
+    it("should record a game event while the clock is stopped", async () => {
+      mockStoppedLifecycle();
+
+      const { result } = renderConsole();
+
+      act(() => {
+        result.current.handleActionSelect("Goal", true, "def-goal-1", true);
+        result.current.setSelectedPlayerId("player-7");
+      });
+
+      await act(async () => {
+        await result.current.handleEnter();
+      });
+
+      expect(mockRecordGameEvent).toHaveBeenCalledWith(
+        expect.objectContaining({
+          selectedPlayerId: "player-7",
+          actionName: "Goal",
+          eventDefinitionId: "def-goal-1",
+        }),
+      );
+      expect(result.current.consoleError).toBeNull();
+      expect(result.current.pendingAction).toBeNull();
+    });
+
+    it("should resume the clock through startTime", async () => {
+      mockStoppedLifecycle();
+
+      const { result } = renderConsole();
+
+      await act(async () => {
+        await result.current.handleResumeClock();
+      });
+
+      expect(mockStartTime).toHaveBeenCalledTimes(1);
+      expect(result.current.isResumingClock).toBe(false);
+      expect(result.current.consoleError).toBeNull();
+    });
+
+    it("should ignore repeated resume requests while one is in flight", async () => {
+      let resolveStartTime: () => void = () => {};
+      mockStartTime.mockImplementation(
+        () =>
+          new Promise<void>((resolve) => {
+            resolveStartTime = resolve;
+          }),
+      );
+      mockStoppedLifecycle();
+
+      const { result } = renderConsole();
+
+      let firstResume: Promise<void> = Promise.resolve();
+      act(() => {
+        firstResume = result.current.handleResumeClock();
+        void result.current.handleResumeClock();
+      });
+
+      expect(result.current.isResumingClock).toBe(true);
+
+      await act(async () => {
+        await result.current.handleResumeClock();
+      });
+
+      expect(mockStartTime).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        resolveStartTime();
+        await firstResume;
+      });
+
+      expect(result.current.isResumingClock).toBe(false);
+    });
+
+    it("should surface resume failures in consoleError", async () => {
+      vi.spyOn(console, "error").mockImplementation(() => {});
+      mockStartTime.mockRejectedValueOnce(new Error("Clock write failed"));
+      mockStoppedLifecycle();
+
+      const { result } = renderConsole();
+
+      await act(async () => {
+        await result.current.handleResumeClock();
+      });
+
+      expect(result.current.consoleError).toBe("Clock write failed");
+      expect(result.current.isResumingClock).toBe(false);
+    });
+
+    it("should use a fallback message for non-Error resume failures", async () => {
+      vi.spyOn(console, "error").mockImplementation(() => {});
+      mockStartTime.mockRejectedValueOnce("unknown failure");
+      mockStoppedLifecycle();
+
+      const { result } = renderConsole();
+
+      await act(async () => {
+        await result.current.handleResumeClock();
+      });
+
+      expect(result.current.consoleError).toBe(
+        "Failed to resume the game clock.",
+      );
+    });
+
+    it("should ignore resume requests while an event is being submitted", async () => {
+      let resolveRecord: () => void = () => {};
+      mockRecordGameEvent.mockImplementationOnce(
+        () =>
+          new Promise<void>((resolve) => {
+            resolveRecord = resolve;
+          }),
+      );
+      mockStoppedLifecycle();
+
+      const { result } = renderConsole();
+
+      act(() => {
+        result.current.handleActionSelect("Goal", true, "def-goal-1", true);
+        result.current.setSelectedPlayerId("player-7");
+      });
+
+      let enterPromise: Promise<void> = Promise.resolve();
+      act(() => {
+        enterPromise = result.current.handleEnter();
+      });
+
+      expect(result.current.isSubmitting).toBe(true);
+
+      await act(async () => {
+        await result.current.handleResumeClock();
+      });
+
+      expect(mockStartTime).not.toHaveBeenCalled();
+
+      await act(async () => {
+        resolveRecord();
+        await enterPromise;
+      });
+    });
+
+    it("should do nothing when the lifecycle does not provide startTime", async () => {
+      mockStoppedLifecycle({ startTime: undefined });
+
+      const { result } = renderConsole();
+
+      await act(async () => {
+        await result.current.handleResumeClock();
+      });
+
+      expect(result.current.isResumingClock).toBe(false);
+      expect(result.current.consoleError).toBeNull();
+    });
   });
 
   it("should update action selection when handleActionSelect is called", () => {

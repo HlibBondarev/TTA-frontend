@@ -146,6 +146,7 @@ const createStore = () =>
         periodNumber: 1,
         isPeriodActive: true,
         isInsideStoppage: false,
+        stoppageStartedAt: null,
         isPeriodEnded: false,
         globalSequenceNumber: 1,
         recentActions: [],

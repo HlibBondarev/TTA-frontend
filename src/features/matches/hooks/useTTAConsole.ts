@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useSelector, useDispatch, useStore } from "react-redux";
 import { useMatchLifecycle } from "./useMatchLifecycle";
 import { useGameEvents } from "./useGameEvents";
@@ -7,6 +7,11 @@ import { resetPresenceState } from "../../playerpresences/store/presenceSlice";
 import type { RootState, AppDispatch } from "../../../store";
 
 const EMPTY_LINEUP_IDS: string[] = [];
+const RECORD_EVENT_ERROR_MESSAGE = "Failed to record action into database.";
+const RESUME_CLOCK_ERROR_MESSAGE = "Failed to resume the game clock.";
+
+const resolveErrorMessage = (err: unknown, fallbackMessage: string): string =>
+  err instanceof Error ? err.message : fallbackMessage;
 
 export interface UseTTAConsoleOptions {
   onCompleteMatch?: () => void;
@@ -24,8 +29,13 @@ export function useTTAConsole({ onCompleteMatch }: UseTTAConsoleOptions = {}) {
   const benchLineupIds = useSelector(
     (state: RootState) => state.presence?.benchLineupIds ?? EMPTY_LINEUP_IDS,
   );
-  const { periodNumber, isPeriodActive, isInsideStoppage } =
-    useMatchLifecycle();
+  const {
+    periodNumber,
+    isPeriodActive,
+    isInsideStoppage,
+    stoppageStartedAt,
+    startTime,
+  } = useMatchLifecycle();
 
   const { recordGameEvent } = useGameEvents(activeMatchId || "");
 
@@ -45,6 +55,8 @@ export function useTTAConsole({ onCompleteMatch }: UseTTAConsoleOptions = {}) {
   const [selectedPlayerId, setSelectedPlayerId] = useState<string | null>(null);
   const [consoleError, setConsoleError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [isResumingClock, setIsResumingClock] = useState(false);
+  const isResumingClockRef = useRef(false);
 
   const [prevPeriod, setPrevPeriod] = useState(periodNumber);
 
@@ -68,7 +80,10 @@ export function useTTAConsole({ onCompleteMatch }: UseTTAConsoleOptions = {}) {
     setSelectedPlayerId(null);
   }
 
-  const isRecordingEnabled = isPeriodActive && !isInsideStoppage;
+  // Recording stays available during a stoppage: events keep their real
+  // wall-clock timestamps and the backend normalizes them to the stoppage start.
+  const isRecordingEnabled = isPeriodActive;
+  const isClockStopped = isPeriodActive && isInsideStoppage;
 
   const handleFinalizeSuccess = () => {
     dispatch(resetMatchState());
@@ -146,14 +161,33 @@ export function useTTAConsole({ onCompleteMatch }: UseTTAConsoleOptions = {}) {
         setSelectedPlayerId(null);
       } catch (err: unknown) {
         console.error("Failed to record game event:", err);
-        setConsoleError(
-          err instanceof Error
-            ? err.message
-            : "Failed to record action into database.",
-        );
+        setConsoleError(resolveErrorMessage(err, RECORD_EVENT_ERROR_MESSAGE));
       } finally {
         setIsSubmitting(false);
       }
+    }
+  };
+
+  const handleResumeClock = async (): Promise<void> => {
+    if (
+      typeof startTime !== "function" ||
+      isResumingClockRef.current ||
+      isSubmitting
+    ) {
+      return;
+    }
+
+    isResumingClockRef.current = true;
+    setIsResumingClock(true);
+    setConsoleError(null);
+    try {
+      await startTime();
+    } catch (err: unknown) {
+      console.error("Failed to resume the game clock:", err);
+      setConsoleError(resolveErrorMessage(err, RESUME_CLOCK_ERROR_MESSAGE));
+    } finally {
+      isResumingClockRef.current = false;
+      setIsResumingClock(false);
     }
   };
 
@@ -175,6 +209,9 @@ export function useTTAConsole({ onCompleteMatch }: UseTTAConsoleOptions = {}) {
     activeMatchId,
     periodNumber,
     isRecordingEnabled,
+    isClockStopped,
+    stoppageStartedAt: stoppageStartedAt ?? null,
+    isResumingClock,
     pendingAction,
     pendingLocation,
     pendingShotLocation,
@@ -184,6 +221,7 @@ export function useTTAConsole({ onCompleteMatch }: UseTTAConsoleOptions = {}) {
     isSubmitting,
     handleFinalizeSuccess,
     handleEnter,
+    handleResumeClock,
     handleActionSelect,
     handleLocationSelect,
     handleShotLocationSelect,

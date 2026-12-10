@@ -115,6 +115,7 @@ const createTestStore = (
         guestScore: 0,
         isPeriodActive: true,
         isInsideStoppage: false,
+        stoppageStartedAt: null,
         isPeriodEnded: false,
         globalSequenceNumber: 1,
         recentActions: [],
@@ -590,6 +591,73 @@ describe("TTAPanel Component", () => {
 
     const actionBtn = await screen.findByText("Goal");
     expect(actionBtn).toBeDisabled();
+  });
+
+  it("applies an amber accent while the clock is stopped and keeps controls interactive", async () => {
+    const store = createTestStore();
+    const onActionSelect = vi.fn();
+
+    const { container } = render(
+      <Provider store={store}>
+        <TTAPanel
+          onActionSelect={onActionSelect}
+          selectedActionDefinitionId={null}
+          disabled={false}
+          isClockStopped={true}
+        />
+      </Provider>,
+    );
+
+    expect(container.firstChild).toHaveClass(
+      "border-amber-500/70",
+      "ring-1",
+      "ring-amber-500/40",
+    );
+    expect(container.firstChild).not.toHaveClass("opacity-50");
+    expect(container.firstChild).not.toHaveClass("border-gray-800");
+
+    const negativeTabBtn = screen.getByRole("tab", { name: /Negative/i });
+    expect(negativeTabBtn).toBeEnabled();
+
+    const actionBtn = await screen.findByText("Goal");
+    expect(actionBtn).toBeEnabled();
+    fireEvent.click(actionBtn);
+    expect(onActionSelect).toHaveBeenCalledWith("Goal", true, "1", true);
+
+    fireEvent.click(negativeTabBtn);
+    expect(negativeTabBtn).toHaveAttribute("aria-selected", "true");
+  });
+
+  it("does not apply the clock-stopped accent while disabled or when the clock runs", () => {
+    const store = createTestStore();
+
+    const { container, rerender } = render(
+      <Provider store={store}>
+        <TTAPanel
+          onActionSelect={vi.fn()}
+          selectedActionDefinitionId={null}
+          disabled={true}
+          isClockStopped={true}
+        />
+      </Provider>,
+    );
+
+    expect(container.firstChild).toHaveClass("opacity-50");
+    expect(container.firstChild).not.toHaveClass("border-amber-500/70");
+
+    rerender(
+      <Provider store={store}>
+        <TTAPanel
+          onActionSelect={vi.fn()}
+          selectedActionDefinitionId={null}
+          disabled={false}
+        />
+      </Provider>,
+    );
+
+    expect(container.firstChild).toHaveClass("border-gray-800");
+    expect(container.firstChild).not.toHaveClass("border-amber-500/70");
+    expect(container.firstChild).not.toHaveClass("opacity-50");
   });
 
   it("returns empty event definitions when targetSportId cannot be resolved", async () => {
