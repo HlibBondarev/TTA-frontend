@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useState, useSyncExternalStore } from "react";
 import {
   calculateElapsedSecondsSince,
   parseStoppageStartMs,
@@ -6,53 +6,82 @@ import {
 
 export const STOPPAGE_TICK_INTERVAL_MS = 1000;
 
-interface StoppageClockTick {
-  /** Wall-clock time of the latest tick (or of the first render). */
-  nowMs: number;
-  /** Moment the clock was observed as stopped, used when no valid start timestamp is known. */
-  fallbackStartedAtMs: number | null;
+interface StoppageClockSnapshot {
+  /** Moment the clock was first observed as stopped; the fallback stoppage start. */
+  readonly observedSinceMs: number;
+  /** Wall-clock time of the latest observation. */
+  readonly nowMs: number;
 }
 
-const createInitialTick = (): StoppageClockTick => ({
-  nowMs: Date.now(),
-  fallbackStartedAtMs: null,
-});
+interface StoppageClock {
+  subscribe: (onStoreChange: () => void) => () => void;
+  getSnapshot: () => StoppageClockSnapshot;
+}
+
+/**
+ * Creates a wall-clock store for a single stoppage. The first snapshot read
+ * captures the current time, so the render that observes the stoppage
+ * already measures from "now". Subscribing ticks the snapshot every second.
+ */
+const createStoppageClock = (): StoppageClock => {
+  let snapshot: StoppageClockSnapshot | null = null;
+
+  const getSnapshot = (): StoppageClockSnapshot => {
+    if (snapshot === null) {
+      const nowMs = Date.now();
+      snapshot = { observedSinceMs: nowMs, nowMs };
+    }
+    return snapshot;
+  };
+
+  const subscribe = (onStoreChange: () => void): (() => void) => {
+    const intervalId = setInterval(() => {
+      snapshot = {
+        observedSinceMs: getSnapshot().observedSinceMs,
+        nowMs: Date.now(),
+      };
+      onStoreChange();
+    }, STOPPAGE_TICK_INTERVAL_MS);
+    return () => clearInterval(intervalId);
+  };
+
+  return { subscribe, getSnapshot };
+};
+
+const subscribeWhileRunning = (): (() => void) => () => {};
+const getRunningSnapshot = (): null => null;
 
 /**
  * Returns whole seconds elapsed in the active stoppage, refreshed every second.
  *
  * While the clock runs it returns 0 and registers no timer. While the clock is
  * stopped it measures from `stoppageStartedAt`, or from the moment the clock was
- * observed as stopped when that timestamp is missing or invalid.
+ * observed as stopped when that timestamp is missing or invalid. Every
+ * running-to-stopped transition starts a fresh clock, so the first value
+ * reflects the transition time instead of an earlier observation.
  */
 export const useStoppageElapsedSeconds = (
   isClockStopped: boolean,
   stoppageStartedAt: string | null | undefined,
 ): number => {
-  const [tick, setTick] = useState<StoppageClockTick>(createInitialTick);
+  const [clock, setClock] = useState<StoppageClock | null>(() =>
+    isClockStopped ? createStoppageClock() : null,
+  );
   const [prevIsClockStopped, setPrevIsClockStopped] = useState(isClockStopped);
 
   if (prevIsClockStopped !== isClockStopped) {
     setPrevIsClockStopped(isClockStopped);
-    setTick((prev) => ({ nowMs: prev.nowMs, fallbackStartedAtMs: null }));
+    setClock(isClockStopped ? createStoppageClock() : null);
   }
 
-  useEffect(() => {
-    if (!isClockStopped) return undefined;
+  const snapshot = useSyncExternalStore(
+    clock?.subscribe ?? subscribeWhileRunning,
+    clock?.getSnapshot ?? getRunningSnapshot,
+  );
 
-    const fallbackStartedAtMs = Date.now();
-    const intervalId = setInterval(() => {
-      setTick({ nowMs: Date.now(), fallbackStartedAtMs });
-    }, STOPPAGE_TICK_INTERVAL_MS);
-
-    return () => clearInterval(intervalId);
-  }, [isClockStopped]);
-
-  if (!isClockStopped) return 0;
+  if (!isClockStopped || snapshot === null) return 0;
 
   const startedAtMs =
-    parseStoppageStartMs(stoppageStartedAt) ?? tick.fallbackStartedAtMs;
-  if (startedAtMs === null) return 0;
-
-  return calculateElapsedSecondsSince(startedAtMs, tick.nowMs);
+    parseStoppageStartMs(stoppageStartedAt) ?? snapshot.observedSinceMs;
+  return calculateElapsedSecondsSince(startedAtMs, snapshot.nowMs);
 };

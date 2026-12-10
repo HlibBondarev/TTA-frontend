@@ -79,6 +79,50 @@ describe("useStoppageElapsedSeconds", () => {
     expect(result.current).toBe(14);
   });
 
+  it("measures from the transition time when an earlier stoppage start is restored after mount", () => {
+    const { result, rerender } = renderElapsed({
+      isClockStopped: false,
+      stoppageStartedAt: null,
+    });
+    expect(result.current).toBe(0);
+
+    act(() => {
+      vi.setSystemTime(NOW_MS + 5_000);
+    });
+    rerender({
+      isClockStopped: true,
+      stoppageStartedAt: new Date(NOW_MS - 60_000).toISOString(),
+    });
+
+    // No interval has fired yet: the value must already reflect "now".
+    expect(result.current).toBe(65);
+
+    advanceSeconds(1);
+    expect(result.current).toBe(66);
+  });
+
+  it("does not reuse the previous stoppage's last tick for a new stoppage", () => {
+    const { result, rerender } = renderElapsed({
+      isClockStopped: true,
+      stoppageStartedAt: new Date(NOW_MS).toISOString(),
+    });
+
+    advanceSeconds(10);
+    expect(result.current).toBe(10);
+
+    rerender({ isClockStopped: false, stoppageStartedAt: null });
+
+    act(() => {
+      vi.setSystemTime(Date.now() + 120_000);
+    });
+    rerender({
+      isClockStopped: true,
+      stoppageStartedAt: new Date(Date.now() - 7_000).toISOString(),
+    });
+
+    expect(result.current).toBe(7);
+  });
+
   it("falls back to the moment the clock stopped when stoppageStartedAt is missing or invalid", () => {
     const { result, rerender } = renderElapsed({
       isClockStopped: false,
