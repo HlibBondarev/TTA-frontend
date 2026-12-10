@@ -5,6 +5,7 @@ import type { TournamentResponse } from "../../../services/tournamentService";
 import { useTournaments } from "../hooks/useTournaments";
 import type { StartTournamentMatchHandler } from "../hooks/useTournamentMatchTracking";
 import {
+  canTrackTournamentMatches,
   isTournamentOrganizer,
   resolveSportName,
 } from "../utils/tournamentHelpers";
@@ -35,6 +36,16 @@ export const TournamentsView: React.FC<TournamentsViewProps> = ({
   }, []);
 
   if (selectedTournament) {
+    const isOrganizer = isTournamentOrganizer(
+      selectedTournament,
+      tournamentsState.userSub,
+    );
+    const canTrack = canTrackTournamentMatches(
+      selectedTournament,
+      tournamentsState.userSub,
+      tournamentsState.isGlobalAdmin,
+    );
+
     return (
       <TournamentDetailView
         key={selectedTournament.id}
@@ -43,10 +54,9 @@ export const TournamentsView: React.FC<TournamentsViewProps> = ({
           tournamentsState.sports,
           selectedTournament.sportId,
         )}
-        isOrganizer={isTournamentOrganizer(
-          selectedTournament,
-          tournamentsState.userSub,
-        )}
+        isOrganizer={isOrganizer}
+        isGlobalAdmin={tournamentsState.isGlobalAdmin}
+        canTrack={canTrack}
         hasUnfinishedMatch={tournamentsState.hasUnfinishedMatch}
         currentUserId={tournamentsState.currentUserId}
         onBack={handleBackToList}
@@ -64,6 +74,7 @@ export const TournamentsView: React.FC<TournamentsViewProps> = ({
       isLoading={tournamentsState.isLoading}
       errorMessage={tournamentsState.errorMessage}
       hasUnfinishedMatch={tournamentsState.hasUnfinishedMatch}
+      isGlobalAdmin={tournamentsState.isGlobalAdmin}
       userSub={tournamentsState.userSub}
       onSelectSport={tournamentsState.selectSport}
       onRetry={tournamentsState.retry}

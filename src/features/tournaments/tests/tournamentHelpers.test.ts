@@ -1,5 +1,7 @@
 import { describe, it, expect } from "vitest";
 import {
+  canTrackAnyTournament,
+  canTrackTournamentMatches,
   formatMatchNumber,
   formatMatchSchedule,
   formatMatchScore,
@@ -51,6 +53,87 @@ describe("tournamentHelpers", () => {
         expect(isTournamentOrganizer({ ownerId }, sub)).toBe(false);
       },
     );
+  });
+
+  describe("canTrackTournamentMatches", () => {
+    const tournament = { ownerId: "auth0|owner" };
+
+    it("should allow the tournament organizer", () => {
+      expect(canTrackTournamentMatches(tournament, "auth0|owner")).toBe(true);
+      expect(canTrackTournamentMatches(tournament, "auth0|owner", false)).toBe(
+        true,
+      );
+    });
+
+    it("should allow a global admin who does not own the tournament", () => {
+      expect(canTrackTournamentMatches(tournament, "auth0|admin", true)).toBe(
+        true,
+      );
+    });
+
+    it("should allow a user who is both the organizer and a global admin", () => {
+      expect(canTrackTournamentMatches(tournament, "auth0|owner", true)).toBe(
+        true,
+      );
+    });
+
+    it("should deny a user who is neither the organizer nor a global admin", () => {
+      expect(canTrackTournamentMatches(tournament, "auth0|viewer")).toBe(
+        false,
+      );
+      expect(
+        canTrackTournamentMatches(tournament, "auth0|viewer", false),
+      ).toBe(false);
+    });
+
+    it.each([
+      { ownerId: "auth0|owner", sub: undefined },
+      { ownerId: "auth0|owner", sub: null },
+      { ownerId: "auth0|owner", sub: "   " },
+      { ownerId: undefined, sub: "auth0|owner" },
+      { ownerId: null, sub: "auth0|owner" },
+      { ownerId: "  ", sub: "  " },
+    ])(
+      "should deny non-admins with missing or blank identifiers (owner: $ownerId, sub: $sub)",
+      ({ ownerId, sub }) => {
+        expect(canTrackTournamentMatches({ ownerId }, sub)).toBe(false);
+      },
+    );
+
+    it.each([
+      { ownerId: "auth0|owner", sub: undefined },
+      { ownerId: null, sub: "auth0|admin" },
+      { ownerId: undefined, sub: null },
+    ])(
+      "should allow a global admin even with missing identifiers (owner: $ownerId, sub: $sub)",
+      ({ ownerId, sub }) => {
+        expect(canTrackTournamentMatches({ ownerId }, sub, true)).toBe(true);
+      },
+    );
+  });
+
+  describe("canTrackAnyTournament", () => {
+    const tournaments = [
+      { ownerId: "auth0|someone-else" },
+      { ownerId: "auth0|owner" },
+    ];
+
+    it("should return true when the user organizes at least one tournament", () => {
+      expect(canTrackAnyTournament(tournaments, "auth0|owner")).toBe(true);
+    });
+
+    it("should return true for a global admin regardless of ownership", () => {
+      expect(canTrackAnyTournament(tournaments, "auth0|admin", true)).toBe(
+        true,
+      );
+      expect(canTrackAnyTournament([], "auth0|admin", true)).toBe(true);
+    });
+
+    it("should return false for a regular user who organizes none of the tournaments", () => {
+      expect(canTrackAnyTournament(tournaments, "auth0|viewer")).toBe(false);
+      expect(canTrackAnyTournament([], "auth0|owner")).toBe(false);
+      expect(canTrackAnyTournament(tournaments, undefined)).toBe(false);
+    });
   });
 
   describe("sortPlayersByNumber", () => {

@@ -94,6 +94,12 @@ vi.mock("../services/tournamentService", () => ({
   },
 }));
 
+vi.mock("../services/userService", () => ({
+  userService: {
+    getCurrentUser: vi.fn().mockResolvedValue({ isGlobalAdmin: false }),
+  },
+}));
+
 vi.mock("../services/syncService", () => ({
   processSyncQueue: vi.fn().mockResolvedValue(0),
   waitForActiveSyncRun: vi.fn().mockResolvedValue(undefined),

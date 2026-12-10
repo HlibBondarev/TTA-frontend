@@ -6,6 +6,7 @@ import {
   type TournamentResponse,
 } from "../../../services/tournamentService";
 import { checkUnfinishedMatch } from "../../../services/hydrationService";
+import { userService } from "../../../services/userService";
 import type { SportLookup } from "../../../db/ttaDatabase";
 import { ALL_SPORTS_FILTER, getErrorMessage } from "../utils/tournamentHelpers";
 
@@ -21,6 +22,11 @@ export interface UseTournamentsResult {
   errorMessage: string | null;
   hasUnfinishedMatch: boolean;
   isCheckingUnfinishedMatch: boolean;
+  /**
+   * Global administrator flag of the authenticated user. Fails closed: false while loading,
+   * when `/users/me` fails, and immediately after an account switch.
+   */
+  isGlobalAdmin: boolean;
   userSub?: string;
   currentUserId?: string;
   selectSport: (sportId: string) => void;
@@ -104,6 +110,53 @@ function useUnfinishedMatchGuard(currentUserId?: string) {
   };
 }
 
+interface CurrentUserRoleState {
+  userSub: string;
+  isGlobalAdmin: boolean;
+}
+
+/**
+ * Resolves whether the authenticated user is a global administrator via `/users/me`.
+ * The role is stored together with the user subject it was resolved for, so an account
+ * switch immediately resets the flag to false and admin privileges never leak across
+ * sessions. Failures fail closed and never block read-only tournament browsing.
+ */
+function useCurrentUserRole(userSub?: string): boolean {
+  const [role, setRole] = useState<CurrentUserRoleState | null>(null);
+
+  useEffect(() => {
+    if (!userSub) return;
+    const controller = new AbortController();
+
+    const resolveRole = async () => {
+      let isGlobalAdmin = false;
+      try {
+        const currentUser = await userService.getCurrentUser(controller.signal);
+        isGlobalAdmin = currentUser.isGlobalAdmin === true;
+      } catch (err) {
+        if (controller.signal.aborted) return;
+        console.warn(
+          "Failed to resolve the current user role; tournament tracking stays restricted:",
+          err,
+        );
+      }
+      if (!controller.signal.aborted) setRole({ userSub, isGlobalAdmin });
+    };
+
+    void resolveRole();
+
+    return () => {
+      controller.abort();
+      // Forget the role once its subject ends, so an A -> B -> A switch stays fail-closed
+      // until A's new lookup settles instead of reusing A's earlier result.
+      setRole(null);
+    };
+  }, [userSub]);
+
+  if (!userSub || role?.userSub !== userSub) return false;
+  return role.isGlobalAdmin;
+}
+
 /**
  * Loads tournaments filtered by sport discipline with stale-request protection.
  */
@@ -115,6 +168,7 @@ export function useTournaments(): UseTournamentsResult {
   const { sports, sportsError, retrySports } = useSports();
   const { hasUnfinishedMatch, isCheckingUnfinishedMatch } =
     useUnfinishedMatchGuard(currentUserId);
+  const isGlobalAdmin = useCurrentUserRole(userSub);
 
   const [selectedSportId, setSelectedSportId] =
     useState<string>(ALL_SPORTS_FILTER);
@@ -166,6 +220,7 @@ export function useTournaments(): UseTournamentsResult {
     errorMessage,
     hasUnfinishedMatch,
     isCheckingUnfinishedMatch,
+    isGlobalAdmin,
     userSub,
     currentUserId,
     selectSport,

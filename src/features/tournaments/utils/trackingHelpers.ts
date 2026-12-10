@@ -18,6 +18,8 @@ export const CONFIGURATION_NOT_FOUND_ERROR =
   "Tournament sport configuration was not found.";
 export const INVALID_ACTIVE_PLAYERS_LIMIT_ERROR =
   "Tournament sport configuration is missing a valid active players limit.";
+export const TRACKING_FORBIDDEN_ERROR =
+  "Only the tournament organizer or a global administrator can track matches in this tournament.";
 
 /**
  * Home and Guest lineups of a single match.
@@ -41,6 +43,7 @@ export interface TrackingRequestInput {
   match: Pick<MatchWithDetailsResponse, "id">;
   teamId: string;
   tournament: Pick<TournamentResponse, "sportId" | "configurationId">;
+  canTrack: boolean;
   hasUnfinishedMatch: boolean;
   lineupSize: number;
 }
@@ -60,10 +63,13 @@ const fail = (error: string): TrackingValidationResult => ({
 
 /**
  * Validates all preconditions for launching tracking of a tournament match team.
+ * Permission is checked first so unauthorized requests never reach the API.
  */
 export const validateTrackingRequest = (
   input: TrackingRequestInput,
 ): TrackingValidationResult => {
+  if (!input.canTrack) return fail(TRACKING_FORBIDDEN_ERROR);
+
   const matchId = input.match.id?.trim();
   const teamId = input.teamId.trim();
   const sportId = input.tournament.sportId?.trim();

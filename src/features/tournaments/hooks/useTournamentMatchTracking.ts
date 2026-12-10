@@ -1,4 +1,5 @@
 import { useCallback, useLayoutEffect, useRef, useState } from "react";
+import { ApiError } from "../../../api/client";
 import { sportService } from "../../../services/sportService";
 import { userMatchService } from "../../../services/userMatchService";
 import {
@@ -17,6 +18,7 @@ import {
 } from "../utils/tournamentHelpers";
 import {
   resolveTrackingConfiguration,
+  TRACKING_FORBIDDEN_ERROR,
   UNFINISHED_MATCH_NOTICE,
   validateTrackingRequest,
   type TrackingTarget,
@@ -24,6 +26,7 @@ import {
 
 const TRACKING_START_ERROR =
   "Failed to start tracking this tournament match. Please try again.";
+const HTTP_FORBIDDEN = 403;
 
 export type StartTournamentMatchHandler = (
   matchId: string,
@@ -42,6 +45,8 @@ export interface TrackingSubmission {
 export interface UseTournamentMatchTrackingOptions {
   tournament: Pick<TournamentResponse, "sportId" | "configurationId">;
   currentUserId?: string;
+  /** Whether the user is the tournament organizer or a global administrator. */
+  canTrack: boolean;
   hasUnfinishedMatch: boolean;
   onStartTournamentMatch: StartTournamentMatchHandler;
 }
@@ -81,6 +86,24 @@ const cleanupFailedLaunch = async (
   }
 };
 
+const isForbiddenError = (err: unknown): boolean =>
+  err instanceof ApiError && err.status === HTTP_FORBIDDEN;
+
+/**
+ * Links the user to the (match, team) pair. A 403 response means tracking permission was
+ * revoked mid-session, so it is mapped to a clear permission message.
+ */
+const linkTrackedTeam = async (target: TrackingTarget): Promise<void> => {
+  try {
+    await userMatchService.catchMatch(target.matchId, target.teamId);
+  } catch (err) {
+    if (isForbiddenError(err)) {
+      throw new Error(TRACKING_FORBIDDEN_ERROR, { cause: err });
+    }
+    throw err;
+  }
+};
+
 const fetchTrackingConfiguration = async (target: TrackingTarget) => {
   const configurations = await sportService.getSportConfigurations(
     target.sportId,
@@ -95,6 +118,7 @@ const fetchTrackingConfiguration = async (target: TrackingTarget) => {
 export function useTournamentMatchTracking({
   tournament,
   currentUserId,
+  canTrack,
   hasUnfinishedMatch,
   onStartTournamentMatch,
 }: UseTournamentMatchTrackingOptions): UseTournamentMatchTrackingResult {
@@ -121,6 +145,7 @@ export function useTournamentMatchTracking({
         match,
         teamId,
         tournament,
+        canTrack,
         hasUnfinishedMatch,
         lineupSize,
       });
@@ -153,7 +178,7 @@ export function useTournamentMatchTracking({
 
         const hadLocalRecord = await hasLocalMatchRecord(target.matchId);
         verifyFreshness();
-        await userMatchService.catchMatch(target.matchId, target.teamId);
+        await linkTrackedTeam(target);
         shouldCleanupLocally = !hadLocalRecord;
         verifyFreshness();
 
@@ -182,7 +207,13 @@ export function useTournamentMatchTracking({
         setSubmitting(null);
       }
     },
-    [tournament, currentUserId, hasUnfinishedMatch, onStartTournamentMatch],
+    [
+      tournament,
+      currentUserId,
+      canTrack,
+      hasUnfinishedMatch,
+      onStartTournamentMatch,
+    ],
   );
 
   return {

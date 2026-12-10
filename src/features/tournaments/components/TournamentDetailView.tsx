@@ -16,6 +16,7 @@ import {
 } from "./TournamentMatchCard";
 import { TournamentTeamsList } from "./TournamentTeamsList";
 import {
+  AdminBadge,
   EmptyState,
   ErrorState,
   LoadingState,
@@ -34,6 +35,9 @@ export interface TournamentDetailViewProps {
   tournament: TournamentResponse;
   sportName: string;
   isOrganizer: boolean;
+  isGlobalAdmin: boolean;
+  /** Whether the user may launch TTA tracking: the tournament organizer or a global admin. */
+  canTrack: boolean;
   hasUnfinishedMatch: boolean;
   currentUserId?: string;
   onBack: () => void;
@@ -42,6 +46,23 @@ export interface TournamentDetailViewProps {
 
 const toggleValue = (current: string | null, next: string): string | null =>
   current === next ? null : next;
+
+interface TournamentRoleBadgeProps {
+  isOrganizer: boolean;
+  isGlobalAdmin: boolean;
+}
+
+/**
+ * Shows the Organizer badge for the tournament owner, otherwise the Admin badge for a global admin.
+ */
+const TournamentRoleBadge: React.FC<TournamentRoleBadgeProps> = ({
+  isOrganizer,
+  isGlobalAdmin,
+}) => {
+  if (isOrganizer) return <OrganizerBadge />;
+  if (isGlobalAdmin) return <AdminBadge />;
+  return null;
+};
 
 interface TabListProps {
   activeTab: TournamentDetailTab;
@@ -118,11 +139,14 @@ const TabList: React.FC<TabListProps> = ({ activeTab, idPrefix, onSelect }) => {
 
 /**
  * Read-only tournament detail view with Matches and Teams & Rosters tabs.
+ * Tracking actions are rendered only for users allowed to track (`canTrack`).
  */
 export const TournamentDetailView: React.FC<TournamentDetailViewProps> = ({
   tournament,
   sportName,
   isOrganizer,
+  isGlobalAdmin,
+  canTrack,
   hasUnfinishedMatch,
   currentUserId,
   onBack,
@@ -137,6 +161,7 @@ export const TournamentDetailView: React.FC<TournamentDetailViewProps> = ({
   const tracking = useTournamentMatchTracking({
     tournament,
     currentUserId,
+    canTrack,
     hasUnfinishedMatch,
     onStartTournamentMatch,
   });
@@ -206,6 +231,7 @@ export const TournamentDetailView: React.FC<TournamentDetailViewProps> = ({
             match={match}
             isExpanded={!!match.id && expandedMatchId === match.id}
             lineupEntry={match.id ? details.lineups[match.id] : undefined}
+            canTrack={canTrack}
             hasUnfinishedMatch={hasUnfinishedMatch}
             submitting={tracking.submitting}
             onToggle={handleToggleMatch}
@@ -236,12 +262,15 @@ export const TournamentDetailView: React.FC<TournamentDetailViewProps> = ({
         <div className="flex flex-wrap items-center gap-2 text-[11px] text-gray-400">
           <span className="text-purple-300">{sportName}</span>
           <span>{formatTournamentDateRange(tournament)}</span>
-          {isOrganizer && <OrganizerBadge />}
+          <TournamentRoleBadge
+            isOrganizer={isOrganizer}
+            isGlobalAdmin={isGlobalAdmin}
+          />
         </div>
       </header>
 
       <div className="space-y-4">
-        {hasUnfinishedMatch && (
+        {canTrack && hasUnfinishedMatch && (
           <UnfinishedMatchNotice message={UNFINISHED_MATCH_NOTICE} />
         )}
 

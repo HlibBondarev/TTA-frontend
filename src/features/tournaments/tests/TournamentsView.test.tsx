@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import {
+  act,
   render,
   screen,
   fireEvent,
@@ -19,16 +20,38 @@ import {
 } from "../../../services/tournamentService";
 import { userMatchService } from "../../../services/userMatchService";
 import {
+  userService,
+  type CurrentUserResponse,
+} from "../../../services/userService";
+import {
   checkUnfinishedMatch,
   deleteLocalMatchEntitiesForUser,
 } from "../../../services/hydrationService";
-import { apiClient } from "../../../api/client";
+import { ApiError, apiClient } from "../../../api/client";
 import { db, type TrackedMatch } from "../../../db/ttaDatabase";
+import {
+  TRACKING_FORBIDDEN_ERROR,
+  UNFINISHED_MATCH_NOTICE,
+} from "../utils/trackingHelpers";
 
-let mockUser: { email: string; sub: string } = {
+interface MockUser {
+  email: string;
+  sub: string;
+}
+
+const ORGANIZER: MockUser = {
   email: "organizer@tta.com",
   sub: "auth0|organizer",
 };
+const VIEWER: MockUser = { email: "viewer@tta.com", sub: "auth0|viewer" };
+const GLOBAL_ADMIN: MockUser = { email: "admin@tta.com", sub: "auth0|admin" };
+const GLOBAL_ADMIN_SUBS: ReadonlySet<string> = new Set([GLOBAL_ADMIN.sub]);
+
+const UNFINISHED_NOTICE_LABEL = "Unfinished match notice";
+const UNFINISHED_BLOCK_REASON =
+  "Unavailable while an unfinished match session exists.";
+
+let mockUser: MockUser = ORGANIZER;
 
 vi.mock("@auth0/auth0-react", () => ({
   useAuth0: () => ({
@@ -38,11 +61,21 @@ vi.mock("@auth0/auth0-react", () => ({
   }),
 }));
 
-vi.mock("../../../api/client", () => ({
-  apiClient: {
-    get: vi.fn(),
-    post: vi.fn(),
-    delete: vi.fn(),
+vi.mock("../../../api/client", async (importOriginal) => {
+  const actual = (await importOriginal()) as Record<string, unknown>;
+  return {
+    ...actual,
+    apiClient: {
+      get: vi.fn(),
+      post: vi.fn(),
+      delete: vi.fn(),
+    },
+  };
+});
+
+vi.mock("../../../services/userService", () => ({
+  userService: {
+    getCurrentUser: vi.fn(),
   },
 }));
 
@@ -231,6 +264,13 @@ const buildLocalMatch = (overrides: Partial<TrackedMatch>): TrackedMatch => ({
   ...overrides,
 });
 
+const buildCurrentUser = (sub: string): CurrentUserResponse => ({
+  id: sub,
+  email: `${sub.replace("auth0|", "")}@tta.com`,
+  displayName: sub,
+  isGlobalAdmin: GLOBAL_ADMIN_SUBS.has(sub),
+});
+
 const mockLineups = (
   home: MatchLineupResponse[],
   guest: MatchLineupResponse[],
@@ -258,20 +298,42 @@ const renderView = (onStart = vi.fn().mockResolvedValue(undefined)) => {
   return { store, onStart, rerender: () => view.rerender(buildUi()) };
 };
 
-const openSuperLeague = async () => {
-  fireEvent.click(await screen.findByRole("button", { name: /Super League/ }));
+const openTournament = async (name: RegExp) => {
+  fireEvent.click(await screen.findByRole("button", { name }));
   return await screen.findByRole("button", { name: /Match #1/ });
 };
 
-const expandFirstMatch = async () => {
-  fireEvent.click(await openSuperLeague());
+const expandFirstMatchOf = async (tournamentName: RegExp) => {
+  fireEvent.click(await openTournament(tournamentName));
   return await screen.findByRole("region", { name: "Home Lineup: Dynamo" });
 };
+
+const openSuperLeague = () => openTournament(/Super League/);
+
+const expandFirstMatch = () => expandFirstMatchOf(/Super League/);
+
+const queryTrackButtons = () =>
+  screen.queryAllByRole("button", { name: /^Track / });
+
+/**
+ * Lets already-resolved mocked requests (role and unfinished match checks) settle,
+ * so assertions about absent UI are not satisfied merely by pending state.
+ */
+const flushPendingUpdates = () =>
+  act(
+    () =>
+      new Promise<void>((resolve) => {
+        setTimeout(resolve, 0);
+      }),
+  );
 
 describe("TournamentsView", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    mockUser = { email: "organizer@tta.com", sub: "auth0|organizer" };
+    mockUser = ORGANIZER;
+    vi.mocked(userService.getCurrentUser).mockImplementation(() =>
+      Promise.resolve(buildCurrentUser(mockUser.sub)),
+    );
     vi.mocked(sportService.getSports).mockResolvedValue(sports);
     vi.mocked(sportService.getSportConfigurations).mockResolvedValue(
       sportConfigurations,
@@ -706,7 +768,8 @@ describe("TournamentsView", () => {
           expect(getSpy).toHaveBeenCalledWith("m-1");
         });
 
-        mockUser = { email: "other@tta.com", sub: "auth0|other-user" };
+        // Switch to a global admin so tracking actions remain available to the new account.
+        mockUser = GLOBAL_ADMIN;
         rerender();
         resolveLookup(undefined);
 
@@ -770,6 +833,401 @@ describe("TournamentsView", () => {
         ).toBeEnabled();
       });
       expect(onStart).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe("tracking access control", () => {
+    it("should let a regular user browse tournaments, matches, lineups and rosters without tracking actions or notices", async () => {
+      mockUser = VIEWER;
+      vi.mocked(checkUnfinishedMatch).mockResolvedValue(
+        buildLocalMatch({ id: "m-draft", userId: VIEWER.sub }),
+      );
+      renderView();
+
+      await screen.findByRole("button", { name: /Super League/ });
+      await waitFor(() => {
+        expect(checkUnfinishedMatch).toHaveBeenCalledWith(VIEWER.sub);
+        expect(userService.getCurrentUser).toHaveBeenCalled();
+      });
+      await flushPendingUpdates();
+
+      expect(
+        screen.getByRole("button", { name: /Winter Cup/ }),
+      ).toBeInTheDocument();
+      expect(
+        screen.queryByRole("region", { name: UNFINISHED_NOTICE_LABEL }),
+      ).toBeNull();
+
+      const home = await expandFirstMatch();
+      const guest = screen.getByRole("region", { name: "Guest Lineup: Shark" });
+
+      expect(
+        screen.getByRole("heading", { name: "Super League" }),
+      ).toBeInTheDocument();
+      expect(
+        screen.getByRole("button", { name: /Match #2/ }),
+      ).toHaveTextContent("10 : 8");
+      expect(within(home).getByText("Ivan Koval")).toBeInTheDocument();
+      expect(within(guest).getByText("Maksym Shevchuk")).toBeInTheDocument();
+      expect(queryTrackButtons()).toHaveLength(0);
+      expect(screen.queryByText(UNFINISHED_BLOCK_REASON)).toBeNull();
+      expect(
+        screen.queryByRole("region", { name: UNFINISHED_NOTICE_LABEL }),
+      ).toBeNull();
+      expect(screen.queryByText("Organizer")).toBeNull();
+      expect(screen.queryByText("Admin")).toBeNull();
+
+      fireEvent.click(screen.getByRole("tab", { name: "Teams & Rosters" }));
+      fireEvent.click(screen.getByRole("button", { name: "Dynamo" }));
+      const rosterList = await screen.findByRole("list", {
+        name: "Dynamo roster",
+      });
+      expect(within(rosterList).getAllByRole("listitem")).toHaveLength(3);
+      expect(userMatchService.catchMatch).not.toHaveBeenCalled();
+    });
+
+    it("should show the Organizer badge, the unfinished match notice and track buttons to the organizer", async () => {
+      vi.mocked(checkUnfinishedMatch).mockResolvedValue(
+        buildLocalMatch({ id: "m-draft", userId: ORGANIZER.sub }),
+      );
+      renderView();
+
+      expect(
+        await screen.findByRole("region", { name: UNFINISHED_NOTICE_LABEL }),
+      ).toHaveTextContent(UNFINISHED_MATCH_NOTICE);
+
+      await expandFirstMatch();
+
+      expect(screen.getByText("Organizer")).toBeInTheDocument();
+      expect(screen.queryByText("Admin")).toBeNull();
+      expect(
+        screen.getByRole("region", { name: UNFINISHED_NOTICE_LABEL }),
+      ).toHaveTextContent(UNFINISHED_MATCH_NOTICE);
+      expect(
+        screen.getByRole("button", { name: "Track Dynamo" }),
+      ).toBeDisabled();
+      expect(screen.getByRole("button", { name: "Track Shark" })).toBeDisabled();
+    });
+
+    it("should let the organizer start tracking but not on a tournament owned by someone else", async () => {
+      const { onStart } = renderView();
+      await expandFirstMatch();
+
+      expect(screen.getByText("Organizer")).toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: "Track Dynamo" }));
+
+      await waitFor(() => {
+        expect(onStart).toHaveBeenCalledWith(
+          "m-1",
+          "sport-wp",
+          "config-wp",
+          7,
+          "team-a",
+          3,
+        );
+      });
+      expect(userMatchService.catchMatch).toHaveBeenCalledWith(
+        "m-1",
+        "team-a",
+      );
+
+      fireEvent.click(
+        screen.getByRole("button", { name: "Back to Tournaments" }),
+      );
+      await expandFirstMatchOf(/Winter Cup/);
+
+      expect(
+        screen.getByRole("heading", { name: "Winter Cup" }),
+      ).toBeInTheDocument();
+      expect(screen.queryByText("Organizer")).toBeNull();
+      expect(queryTrackButtons()).toHaveLength(0);
+    });
+
+    it("should show the Admin badge and let a global admin track another organizer's tournament", async () => {
+      mockUser = GLOBAL_ADMIN;
+      const { onStart } = renderView();
+      await expandFirstMatch();
+
+      expect(await screen.findByText("Admin")).toBeInTheDocument();
+      expect(screen.queryByText("Organizer")).toBeNull();
+
+      fireEvent.click(
+        await screen.findByRole("button", { name: "Track Shark" }),
+      );
+
+      await waitFor(() => {
+        expect(onStart).toHaveBeenCalledWith(
+          "m-1",
+          "sport-wp",
+          "config-wp",
+          7,
+          "team-b",
+          3,
+        );
+      });
+      expect(userMatchService.catchMatch).toHaveBeenCalledWith(
+        "m-1",
+        "team-b",
+      );
+      expect(userService.getCurrentUser).toHaveBeenCalledWith(
+        expect.any(AbortSignal),
+      );
+    });
+
+    it("should show the unfinished match notice to a global admin who organizes no tournament", async () => {
+      mockUser = GLOBAL_ADMIN;
+      vi.mocked(checkUnfinishedMatch).mockResolvedValue(
+        buildLocalMatch({ id: "m-draft", userId: GLOBAL_ADMIN.sub }),
+      );
+      renderView();
+
+      expect(
+        await screen.findByRole("region", { name: UNFINISHED_NOTICE_LABEL }),
+      ).toBeInTheDocument();
+
+      await expandFirstMatch();
+
+      expect(
+        screen.getByRole("region", { name: UNFINISHED_NOTICE_LABEL }),
+      ).toBeInTheDocument();
+      expect(
+        await screen.findByRole("button", { name: "Track Dynamo" }),
+      ).toHaveAccessibleDescription(UNFINISHED_BLOCK_REASON);
+    });
+
+    it("should fail closed when /users/me fails while keeping browsing and organizer access", async () => {
+      const warnSpy = vi
+        .spyOn(console, "warn")
+        .mockImplementation(() => undefined);
+      vi.mocked(userService.getCurrentUser).mockRejectedValue(
+        new Error("Users service unavailable"),
+      );
+
+      try {
+        renderView();
+        await expandFirstMatch();
+
+        await waitFor(() => {
+          expect(warnSpy).toHaveBeenCalledWith(
+            expect.stringContaining("Failed to resolve the current user role"),
+            expect.any(Error),
+          );
+        });
+        expect(screen.getByText("Organizer")).toBeInTheDocument();
+        expect(
+          screen.getByRole("button", { name: "Track Dynamo" }),
+        ).toBeEnabled();
+        expect(screen.queryByRole("alert")).toBeNull();
+
+        fireEvent.click(
+          screen.getByRole("button", { name: "Back to Tournaments" }),
+        );
+        const home = await expandFirstMatchOf(/Winter Cup/);
+
+        expect(within(home).getByText("Ivan Koval")).toBeInTheDocument();
+        expect(queryTrackButtons()).toHaveLength(0);
+        expect(screen.queryByText("Admin")).toBeNull();
+        expect(screen.queryByRole("alert")).toBeNull();
+      } finally {
+        warnSpy.mockRestore();
+      }
+    });
+
+    it("should fail closed for a regular user when /users/me fails without blocking browsing", async () => {
+      mockUser = VIEWER;
+      const warnSpy = vi
+        .spyOn(console, "warn")
+        .mockImplementation(() => undefined);
+      vi.mocked(userService.getCurrentUser).mockRejectedValue(
+        new Error("Users service unavailable"),
+      );
+
+      try {
+        renderView();
+        const home = await expandFirstMatch();
+
+        await waitFor(() => {
+          expect(warnSpy).toHaveBeenCalled();
+        });
+        expect(within(home).getByText("Ivan Koval")).toBeInTheDocument();
+        expect(queryTrackButtons()).toHaveLength(0);
+        expect(screen.queryByRole("alert")).toBeNull();
+      } finally {
+        warnSpy.mockRestore();
+      }
+    });
+
+    it("should clear admin status immediately when the account switches to a regular user", async () => {
+      mockUser = GLOBAL_ADMIN;
+      let resolveViewerRole!: (user: CurrentUserResponse) => void;
+      vi.mocked(userService.getCurrentUser).mockImplementation(() =>
+        mockUser.sub === VIEWER.sub
+          ? new Promise<CurrentUserResponse>((resolve) => {
+              resolveViewerRole = resolve;
+            })
+          : Promise.resolve(buildCurrentUser(mockUser.sub)),
+      );
+      const { rerender } = renderView();
+      await expandFirstMatch();
+
+      expect(
+        await screen.findByRole("button", { name: "Track Dynamo" }),
+      ).toBeEnabled();
+      expect(screen.getByText("Admin")).toBeInTheDocument();
+
+      mockUser = VIEWER;
+      rerender();
+
+      expect(queryTrackButtons()).toHaveLength(0);
+      expect(screen.queryByText("Admin")).toBeNull();
+      expect(
+        screen.getByRole("region", { name: "Home Lineup: Dynamo" }),
+      ).toBeInTheDocument();
+
+      const [adminSignal] = vi.mocked(userService.getCurrentUser).mock
+        .calls[0];
+      expect(adminSignal?.aborted).toBe(true);
+
+      await act(async () => {
+        resolveViewerRole(buildCurrentUser(VIEWER.sub));
+        await Promise.resolve();
+      });
+
+      expect(queryTrackButtons()).toHaveLength(0);
+      expect(screen.queryByText("Admin")).toBeNull();
+    });
+
+    it("should ignore a late admin response that arrives after the account switched", async () => {
+      mockUser = GLOBAL_ADMIN;
+      let resolveAdminRole!: (user: CurrentUserResponse) => void;
+      vi.mocked(userService.getCurrentUser).mockImplementation(() =>
+        mockUser.sub === GLOBAL_ADMIN.sub
+          ? new Promise<CurrentUserResponse>((resolve) => {
+              resolveAdminRole = resolve;
+            })
+          : Promise.resolve(buildCurrentUser(mockUser.sub)),
+      );
+      const { rerender } = renderView();
+      await screen.findByRole("button", { name: /Super League/ });
+
+      mockUser = VIEWER;
+      rerender();
+      await act(async () => {
+        resolveAdminRole(buildCurrentUser(GLOBAL_ADMIN.sub));
+        await Promise.resolve();
+      });
+      await flushPendingUpdates();
+
+      await expandFirstMatch();
+
+      expect(queryTrackButtons()).toHaveLength(0);
+      expect(screen.queryByText("Admin")).toBeNull();
+    });
+
+    it("should stay fail-closed after an A -> B -> A switch until the returning admin's new lookup settles", async () => {
+      mockUser = GLOBAL_ADMIN;
+      let adminLookups = 0;
+      let resolveReturningAdminRole!: (user: CurrentUserResponse) => void;
+      vi.mocked(userService.getCurrentUser).mockImplementation(() => {
+        if (mockUser.sub === VIEWER.sub) {
+          // B's lookup never settles, so the switch back to A happens first.
+          return new Promise<CurrentUserResponse>(() => undefined);
+        }
+        adminLookups += 1;
+        if (adminLookups === 1) {
+          return Promise.resolve(buildCurrentUser(GLOBAL_ADMIN.sub));
+        }
+        return new Promise<CurrentUserResponse>((resolve) => {
+          resolveReturningAdminRole = resolve;
+        });
+      });
+      const { rerender } = renderView();
+      await expandFirstMatch();
+
+      expect(
+        await screen.findByRole("button", { name: "Track Dynamo" }),
+      ).toBeEnabled();
+      expect(screen.getByText("Admin")).toBeInTheDocument();
+
+      mockUser = VIEWER;
+      rerender();
+      expect(queryTrackButtons()).toHaveLength(0);
+
+      mockUser = GLOBAL_ADMIN;
+      rerender();
+
+      expect(queryTrackButtons()).toHaveLength(0);
+      expect(screen.queryByText("Admin")).toBeNull();
+      await waitFor(() => {
+        expect(userService.getCurrentUser).toHaveBeenCalledTimes(3);
+      });
+      await flushPendingUpdates();
+      expect(queryTrackButtons()).toHaveLength(0);
+      expect(screen.queryByText("Admin")).toBeNull();
+
+      await act(async () => {
+        resolveReturningAdminRole(buildCurrentUser(GLOBAL_ADMIN.sub));
+        await Promise.resolve();
+      });
+
+      expect(
+        await screen.findByRole("button", { name: "Track Dynamo" }),
+      ).toBeEnabled();
+      expect(screen.getByText("Admin")).toBeInTheDocument();
+
+      // Re-rendering without a subject change keeps the settled admin result.
+      rerender();
+      expect(screen.getByRole("button", { name: "Track Dynamo" })).toBeEnabled();
+      expect(screen.getByText("Admin")).toBeInTheDocument();
+      expect(userService.getCurrentUser).toHaveBeenCalledTimes(3);
+    });
+
+    it("should show a permission error when the backend rejects tracking with 403", async () => {
+      const errorSpy = vi
+        .spyOn(console, "error")
+        .mockImplementation(() => undefined);
+      vi.mocked(userMatchService.catchMatch).mockRejectedValueOnce(
+        new ApiError("Forbidden", 403),
+      );
+
+      try {
+        const { onStart } = renderView();
+        await expandFirstMatch();
+
+        fireEvent.click(screen.getByRole("button", { name: "Track Dynamo" }));
+
+        expect(await screen.findByRole("alert")).toHaveTextContent(
+          TRACKING_FORBIDDEN_ERROR,
+        );
+        expect(onStart).not.toHaveBeenCalled();
+        expect(deleteLocalMatchEntitiesForUser).not.toHaveBeenCalled();
+      } finally {
+        errorSpy.mockRestore();
+      }
+    });
+
+    it("should keep the backend message for non-403 link failures", async () => {
+      const errorSpy = vi
+        .spyOn(console, "error")
+        .mockImplementation(() => undefined);
+      vi.mocked(userMatchService.catchMatch).mockRejectedValueOnce(
+        new ApiError("Match is already tracked by this team.", 409),
+      );
+
+      try {
+        renderView();
+        await expandFirstMatch();
+
+        fireEvent.click(screen.getByRole("button", { name: "Track Dynamo" }));
+
+        const alert = await screen.findByRole("alert");
+        expect(alert).toHaveTextContent(
+          "Match is already tracked by this team.",
+        );
+        expect(alert).not.toHaveTextContent(TRACKING_FORBIDDEN_ERROR);
+      } finally {
+        errorSpy.mockRestore();
+      }
     });
   });
 });
