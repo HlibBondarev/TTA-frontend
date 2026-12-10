@@ -5,6 +5,19 @@ import { InteractiveShotMap } from "./InteractiveShotMap";
 
 type TabKey = "positive" | "negative" | "map" | "shots";
 
+/**
+ * Resolves the panel frame styling: dimmed when disabled, amber-accented
+ * (but fully interactive) while the game clock is stopped.
+ */
+const getPanelFrameClassName = (
+  disabled: boolean,
+  isClockStopped: boolean,
+): string => {
+  if (disabled) return "border-gray-800 opacity-50";
+  if (isClockStopped) return "border-amber-500/70 ring-1 ring-amber-500/40";
+  return "border-gray-800";
+};
+
 export interface TTAPanelProps extends UseTTAPanelOptions {
   onActionSelect: (
     action: string,
@@ -15,6 +28,8 @@ export interface TTAPanelProps extends UseTTAPanelOptions {
   onTabChange?: () => void;
   selectedActionDefinitionId: string | null;
   disabled: boolean;
+  /** Highlights the panel while the game clock is stopped without disabling it. */
+  isClockStopped?: boolean;
   pendingLocation?: { locationX: number; locationY: number } | null;
   onLocationSelect?: (x: number | null, y: number | null) => void;
   pendingShotLocation?: { shotLocationX: number; shotLocationY: number } | null;
@@ -26,6 +41,7 @@ export const TTAPanel: React.FC<TTAPanelProps> = ({
   onTabChange,
   selectedActionDefinitionId,
   disabled,
+  isClockStopped = false,
   userId,
   pendingLocation,
   onLocationSelect,
@@ -158,9 +174,10 @@ export const TTAPanel: React.FC<TTAPanelProps> = ({
 
   return (
     <div
-      className={`w-full p-2 bg-gray-900 rounded-xl border border-gray-800 my-2 ${
-        disabled ? "opacity-50" : ""
-      }`}
+      className={`w-full p-2 bg-gray-900 rounded-xl border my-2 ${getPanelFrameClassName(
+        disabled,
+        isClockStopped,
+      )}`}
     >
       <div
         role="tablist"

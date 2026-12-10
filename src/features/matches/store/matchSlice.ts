@@ -20,6 +20,8 @@ export interface MatchState {
   guestScore?: number;
   isPeriodActive: boolean;
   isInsideStoppage: boolean;
+  /** ISO timestamp of the active StoppageStart anchor, or null when the clock is running. */
+  stoppageStartedAt: string | null;
   isPeriodEnded: boolean;
   globalSequenceNumber: number;
   recentActions: ActionEntry[];
@@ -36,6 +38,7 @@ export interface SetPeriodStatePayload {
   isInsideStoppage: boolean;
   isPeriodEnded: boolean;
   periodNumber?: number;
+  stoppageStartedAt?: string | null;
 }
 
 const initialState: MatchState = {
@@ -46,6 +49,7 @@ const initialState: MatchState = {
   guestScore: 0,
   isPeriodActive: false,
   isInsideStoppage: false,
+  stoppageStartedAt: null,
   isPeriodEnded: false,
   globalSequenceNumber: 0,
   recentActions: [],
@@ -69,6 +73,7 @@ const matchSlice = createSlice({
       state.guestScore = 0;
       state.isPeriodActive = false;
       state.isInsideStoppage = false;
+      state.stoppageStartedAt = null;
       state.isPeriodEnded = false;
       state.globalSequenceNumber = 0;
       state.recentActions = [];
@@ -84,16 +89,21 @@ const matchSlice = createSlice({
     startPeriodState(state) {
       state.isPeriodActive = true;
       state.isInsideStoppage = false;
+      state.stoppageStartedAt = null;
       state.isPeriodEnded = false;
     },
     endPeriodState(state) {
       state.isPeriodActive = false;
       state.isInsideStoppage = false;
+      state.stoppageStartedAt = null;
       state.isPeriodEnded = true;
     },
     setPeriodStatePayload(state, action: PayloadAction<SetPeriodStatePayload>) {
       state.isPeriodActive = action.payload.isPeriodActive;
       state.isInsideStoppage = action.payload.isInsideStoppage;
+      state.stoppageStartedAt = action.payload.isInsideStoppage
+        ? (action.payload.stoppageStartedAt ?? state.stoppageStartedAt)
+        : null;
       state.isPeriodEnded = action.payload.isPeriodEnded;
       if (
         typeof action.payload.periodNumber === "number" &&
@@ -112,11 +122,13 @@ const matchSlice = createSlice({
         state.periodNumber -= 1;
       }
     },
-    startStoppageState(state) {
+    startStoppageState(state, action: PayloadAction<string | undefined>) {
       state.isInsideStoppage = true;
+      state.stoppageStartedAt = action.payload ?? state.stoppageStartedAt;
     },
     endStoppageState(state) {
       state.isInsideStoppage = false;
+      state.stoppageStartedAt = null;
     },
     incrementSequence(state) {
       state.globalSequenceNumber += 1;

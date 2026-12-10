@@ -4,6 +4,7 @@ import { PlayerPresencePanel } from "../../../features/playerpresences/component
 import { ActionsLog } from "./ActionsLog";
 import { TTAPanel } from "./TTAPanel";
 import { SyncStatusBadge } from "./SyncStatusBadge";
+import { ClockStoppedStatusBar } from "./ClockStoppedStatusBar";
 import {
   useTTAConsole,
   type UseTTAConsoleOptions,
@@ -13,6 +14,23 @@ export type TTAConsoleProps = UseTTAConsoleOptions & {
   userId?: string;
 };
 
+interface EnterButtonVariant {
+  label: string;
+  colorClassName: string;
+}
+
+const ENTER_BUTTON_VARIANTS: Record<"running" | "stopped", EnterButtonVariant> =
+  {
+    running: { label: "Enter", colorClassName: "bg-blue-600" },
+    stopped: {
+      label: "Enter (Clock Stopped)",
+      colorClassName: "bg-amber-600 hover:bg-amber-500",
+    },
+  };
+
+const getEnterButtonVariant = (isClockStopped: boolean): EnterButtonVariant =>
+  ENTER_BUTTON_VARIANTS[isClockStopped ? "stopped" : "running"];
+
 export const TTAConsole: React.FC<TTAConsoleProps> = ({
   onCompleteMatch,
   userId,
@@ -21,6 +39,9 @@ export const TTAConsole: React.FC<TTAConsoleProps> = ({
     activeMatchId,
     periodNumber,
     isRecordingEnabled,
+    isClockStopped,
+    stoppageStartedAt,
+    isResumingClock,
     pendingAction,
     pendingLocation,
     pendingShotLocation,
@@ -30,11 +51,14 @@ export const TTAConsole: React.FC<TTAConsoleProps> = ({
     isSubmitting,
     handleFinalizeSuccess,
     handleEnter,
+    handleResumeClock,
     handleActionSelect,
     handleLocationSelect,
     handleShotLocationSelect,
     clearPendingAction,
   } = useTTAConsole({ onCompleteMatch });
+
+  const enterButtonVariant = getEnterButtonVariant(isClockStopped);
 
   return (
     <div className="w-full max-w-sm mx-auto flex flex-col h-screen pb-safe overflow-hidden">
@@ -89,6 +113,7 @@ export const TTAConsole: React.FC<TTAConsoleProps> = ({
 
             <TTAPanel
               disabled={!isRecordingEnabled || isSubmitting}
+              isClockStopped={isClockStopped}
               selectedActionDefinitionId={
                 pendingAction?.eventDefinitionId || null
               }
@@ -101,6 +126,14 @@ export const TTAConsole: React.FC<TTAConsoleProps> = ({
               userId={userId}
             />
           </div>
+          <ClockStoppedStatusBar
+            isClockStopped={isClockStopped}
+            stoppageStartedAt={stoppageStartedAt}
+            isResumeDisabled={isResumingClock || isSubmitting}
+            onResume={() => {
+              void handleResumeClock();
+            }}
+          />
           <button
             type="button"
             onClick={handleEnter}
@@ -110,9 +143,9 @@ export const TTAConsole: React.FC<TTAConsoleProps> = ({
               !selectedPlayerId ||
               isSubmitting
             }
-            className="w-full py-4 bg-blue-600 disabled:bg-gray-800 text-white font-black uppercase rounded-lg"
+            className={`w-full py-4 ${enterButtonVariant.colorClassName} disabled:bg-gray-800 text-white font-black uppercase rounded-lg`}
           >
-            Enter
+            {enterButtonVariant.label}
           </button>
         </div>
       ) : (

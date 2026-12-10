@@ -81,6 +81,7 @@ const createStoreWithActions = (actions: ActionEntry[]) => {
         guestScore: 0,
         isPeriodActive: true,
         isInsideStoppage: false,
+        stoppageStartedAt: null,
         isPeriodEnded: false,
         globalSequenceNumber: 2,
         recentActions: actions,

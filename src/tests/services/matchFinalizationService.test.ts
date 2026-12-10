@@ -1,4 +1,4 @@
-import { vi, describe, it, expect, beforeEach } from "vitest";
+import { vi, describe, it, expect, beforeEach, afterEach } from "vitest";
 import { matchFinalizationService } from "../../services/matchFinalizationService";
 import { apiClient } from "../../api/client";
 import { db } from "../../db/ttaDatabase";
@@ -626,6 +626,165 @@ describe("matchFinalizationService", () => {
     expect(anchorQueuePayloads).toHaveLength(2);
     anchorQueuePayloads.forEach((payload) => {
       expect(payload[0].teamId).toBe("team-456");
+    });
+  });
+
+  describe("auto-close anchor timestamp ordering", () => {
+    const FIXED_NOW_ISO = "2026-09-03T10:07:30.000Z";
+    const FIXED_NOW_MS = Date.parse(FIXED_NOW_ISO);
+
+    interface QueuedAnchorPayload {
+      id: string;
+      teamId: string;
+      periodNumber: number;
+      type: number;
+      timestamp: string;
+    }
+
+    const mockTeamAnchors = (
+      matchId: string,
+      anchors: Array<{ id: string; type: number; sequenceNumber: number }>,
+    ) => {
+      vi.mocked(db.timeanchors.where).mockReturnValueOnce({
+        equals: vi.fn().mockReturnValueOnce({
+          toArray: vi.fn().mockResolvedValueOnce(
+            anchors.map((anchor, index) => ({
+              ...anchor,
+              matchId,
+              teamId: "team-456",
+              periodNumber: 1,
+              timestamp: new Date(
+                Date.parse("2026-09-03T10:00:00.000Z") + index * 60_000,
+              ).toISOString(),
+            })),
+          ),
+        }),
+      } as unknown as ReturnType<typeof db.timeanchors.where>);
+    };
+
+    const mockOpenPresence = () => {
+      vi.mocked(db.matchlineups.where).mockReturnValueOnce({
+        equals: vi.fn().mockReturnValueOnce({
+          toArray: vi.fn().mockResolvedValueOnce([{ id: "lineup-1" }]),
+        }),
+      } as unknown as ReturnType<typeof db.matchlineups.where>);
+
+      vi.mocked(db.playerpresences.where).mockReturnValueOnce({
+        equals: vi.fn().mockReturnValueOnce({
+          filter: vi.fn().mockReturnValueOnce({
+            toArray: vi
+              .fn()
+              .mockResolvedValueOnce([
+                { id: "presence-1", matchLineupId: "lineup-1", timeOut: null },
+              ]),
+          }),
+        }),
+      } as unknown as ReturnType<typeof db.playerpresences.where>);
+    };
+
+    const finalize = (matchId: string) =>
+      matchFinalizationService.finalizeMatch({
+        matchId,
+        activeTeamId: "team-456",
+        homeScore: 10,
+        guestScore: 8,
+        temperature: 25,
+      });
+
+    const getQueuedItems = (endpoint: string) =>
+      vi
+        .mocked(db.syncQueue.add)
+        .mock.calls.map(([item]) => item)
+        .filter((item) => item.endpoint === endpoint);
+
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(FIXED_NOW_MS);
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it("should write StoppageEnd strictly 1 ms before PeriodEnd and close presences at PeriodEnd", async () => {
+      const matchId = "match-stoppage-ordering";
+      mockTeamAnchors(matchId, [
+        { id: "period-start-1", type: 0, sequenceNumber: 1 },
+        { id: "stoppage-start-1", type: 2, sequenceNumber: 2 },
+      ]);
+      mockOpenPresence();
+
+      await finalize(matchId);
+
+      const addedAnchors = vi
+        .mocked(db.timeanchors.add)
+        .mock.calls.map(([anchor]) => anchor);
+      expect(addedAnchors.map((anchor) => anchor.type)).toEqual([3, 1]);
+
+      const [stoppageEnd, periodEnd] = addedAnchors;
+      expect(stoppageEnd.timestamp).toBe(FIXED_NOW_ISO);
+      expect(Date.parse(periodEnd.timestamp)).toBe(
+        Date.parse(stoppageEnd.timestamp) + 1,
+      );
+      expect(periodEnd.timestamp > stoppageEnd.timestamp).toBe(true);
+
+      expect(db.playerpresences.update).toHaveBeenCalledWith(
+        "presence-1",
+        expect.objectContaining({ timeOut: periodEnd.timestamp }),
+      );
+
+      const queuedAnchors = getQueuedItems(`/Matches/${matchId}/anchors`).map(
+        (item) => (JSON.parse(item.payload) as QueuedAnchorPayload[])[0],
+      );
+      expect(queuedAnchors).toEqual([
+        {
+          id: stoppageEnd.id,
+          teamId: "team-456",
+          periodNumber: 1,
+          type: 3,
+          timestamp: stoppageEnd.timestamp,
+        },
+        {
+          id: periodEnd.id,
+          teamId: "team-456",
+          periodNumber: 1,
+          type: 1,
+          timestamp: periodEnd.timestamp,
+        },
+      ]);
+
+      const [terminateItem] = getQueuedItems(
+        `/Matches/${matchId}/presence/terminate`,
+      );
+      expect(JSON.parse(terminateItem.payload)).toEqual({
+        periodNumber: 1,
+        timeOut: periodEnd.timestamp,
+        playerLineupIds: ["lineup-1"],
+      });
+    });
+
+    it("should use the base timestamp for PeriodEnd and presences when no stoppage is open", async () => {
+      const matchId = "match-no-stoppage-ordering";
+      mockTeamAnchors(matchId, [
+        { id: "period-start-1", type: 0, sequenceNumber: 1 },
+        { id: "stoppage-start-1", type: 2, sequenceNumber: 2 },
+        { id: "stoppage-end-1", type: 3, sequenceNumber: 3 },
+      ]);
+      mockOpenPresence();
+
+      await finalize(matchId);
+
+      const addedAnchors = vi
+        .mocked(db.timeanchors.add)
+        .mock.calls.map(([anchor]) => anchor);
+      expect(addedAnchors).toHaveLength(1);
+      expect(addedAnchors[0]).toEqual(
+        expect.objectContaining({ type: 1, timestamp: FIXED_NOW_ISO }),
+      );
+      expect(db.playerpresences.update).toHaveBeenCalledWith(
+        "presence-1",
+        expect.objectContaining({ timeOut: FIXED_NOW_ISO }),
+      );
     });
   });
 

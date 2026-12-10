@@ -10,6 +10,7 @@ import matchReducer, {
   type MatchState,
   setActiveMatch,
   setPeriodStatePayload,
+  resetMatchState,
 } from "../store/matchSlice";
 import { db, type TimeAnchor } from "../../../db/ttaDatabase";
 import { apiClient } from "../../../api/client";
@@ -258,6 +259,7 @@ const createTestStore = (preloadedMatchState: Partial<MatchState> = {}) => {
         guestScore: 0,
         isPeriodActive: false,
         isInsideStoppage: false,
+        stoppageStartedAt: null,
         isPeriodEnded: false,
         globalSequenceNumber: 0,
         recentActions: [],
@@ -396,6 +398,7 @@ describe("useMatchLifecycle Hook & State Machine", () => {
         isPeriodActive: false,
         isInsideStoppage: false,
         isPeriodEnded: false,
+        stoppageStartedAt: null,
       });
     });
 
@@ -417,6 +420,7 @@ describe("useMatchLifecycle Hook & State Machine", () => {
         isPeriodActive: true,
         isInsideStoppage: false,
         isPeriodEnded: false,
+        stoppageStartedAt: null,
       });
     });
 
@@ -448,6 +452,7 @@ describe("useMatchLifecycle Hook & State Machine", () => {
         isPeriodActive: true,
         isInsideStoppage: true,
         isPeriodEnded: false,
+        stoppageStartedAt: "2020-01-01T10:05:00Z",
       });
     });
 
@@ -479,7 +484,70 @@ describe("useMatchLifecycle Hook & State Machine", () => {
         isPeriodActive: false,
         isInsideStoppage: false,
         isPeriodEnded: true,
+        stoppageStartedAt: null,
       });
+    });
+
+    const buildAnchor = (
+      id: string,
+      type: number,
+      sequenceNumber: number,
+      timestamp: string,
+    ): TimeAnchor => ({
+      id,
+      matchId: "m1",
+      teamId: "test-team-id",
+      periodNumber: 1,
+      type,
+      timestamp,
+      sequenceNumber,
+      isSynced: 0,
+    });
+
+    test("should track the latest active StoppageStart timestamp across multiple stoppages", () => {
+      const state = calculatePeriodState([
+        buildAnchor("a1", 0, 1, "2020-01-01T10:00:00Z"),
+        buildAnchor("a2", 2, 2, "2020-01-01T10:05:00Z"),
+        buildAnchor("a3", 3, 3, "2020-01-01T10:06:00Z"),
+        buildAnchor("a4", 2, 4, "2020-01-01T10:08:00Z"),
+      ]);
+      expect(state.isInsideStoppage).toBe(true);
+      expect(state.stoppageStartedAt).toBe("2020-01-01T10:08:00Z");
+    });
+
+    test("should reset stoppageStartedAt on StoppageEnd", () => {
+      const state = calculatePeriodState([
+        buildAnchor("a1", 0, 1, "2020-01-01T10:00:00Z"),
+        buildAnchor("a2", 2, 2, "2020-01-01T10:05:00Z"),
+        buildAnchor("a3", 3, 3, "2020-01-01T10:06:00Z"),
+      ]);
+      expect(state.isInsideStoppage).toBe(false);
+      expect(state.stoppageStartedAt).toBeNull();
+    });
+
+    test("should reset stoppageStartedAt on PeriodEnd and ignore StoppageStart outside an active period", () => {
+      const endedState = calculatePeriodState([
+        buildAnchor("a1", 0, 1, "2020-01-01T10:00:00Z"),
+        buildAnchor("a2", 2, 2, "2020-01-01T10:05:00Z"),
+        buildAnchor("a3", 1, 3, "2020-01-01T10:10:00Z"),
+      ]);
+      expect(endedState.isPeriodEnded).toBe(true);
+      expect(endedState.stoppageStartedAt).toBeNull();
+
+      const orphanState = calculatePeriodState([
+        buildAnchor("a1", 2, 1, "2020-01-01T10:05:00Z"),
+      ]);
+      expect(orphanState.isInsideStoppage).toBe(false);
+      expect(orphanState.stoppageStartedAt).toBeNull();
+    });
+
+    test("should reset stoppageStartedAt on PeriodStart", () => {
+      const state = calculatePeriodState([
+        buildAnchor("a1", 0, 1, "2020-01-01T10:00:00Z"),
+        buildAnchor("a2", 2, 2, "2020-01-01T10:05:00Z"),
+        buildAnchor("a3", 0, 3, "2020-01-01T10:06:00Z"),
+      ]);
+      expect(state.stoppageStartedAt).toBeNull();
     });
   });
 
@@ -1626,6 +1694,200 @@ describe("useMatchLifecycle Hook & State Machine", () => {
     expect(db.timeanchors.add).toHaveBeenCalledWith(
       expect.objectContaining({ type: 3 }),
     );
+  });
+
+  describe("stoppageStartedAt tracking", () => {
+    const renderLifecycle = (store: ReturnType<typeof createTestStore>) =>
+      renderHook(() => useMatchLifecycle(), {
+        wrapper: ({ children }) => (
+          <Provider store={store}>{children}</Provider>
+        ),
+      });
+
+    const findAddedAnchor = (type: number): TimeAnchor | undefined =>
+      vi
+        .mocked(db.timeanchors.add)
+        .mock.calls.map(([anchor]) => anchor as TimeAnchor)
+        .find((anchor) => anchor.type === type);
+
+    test("should store the StoppageStart anchor timestamp on stopTime and clear it on startTime", async () => {
+      const store = createTestStore({
+        isPeriodActive: true,
+        isInsideStoppage: false,
+      });
+      const { result } = renderLifecycle(store);
+
+      await act(async () => {
+        await result.current.stopTime();
+      });
+
+      const stoppageStartAnchor = findAddedAnchor(2);
+      expect(stoppageStartAnchor).toBeDefined();
+      expect(store.getState().match.stoppageStartedAt).toBe(
+        stoppageStartAnchor?.timestamp,
+      );
+      expect(result.current.stoppageStartedAt).toBe(
+        stoppageStartAnchor?.timestamp,
+      );
+
+      await act(async () => {
+        await result.current.startTime();
+      });
+
+      expect(store.getState().match.isInsideStoppage).toBe(false);
+      expect(store.getState().match.stoppageStartedAt).toBeNull();
+      expect(result.current.stoppageStartedAt).toBeNull();
+    });
+
+    test("should keep stoppageStartedAt cleared through endPeriod and the next startPeriod", async () => {
+      const store = createTestStore({
+        isPeriodActive: true,
+        isInsideStoppage: false,
+      });
+      const { result } = renderLifecycle(store);
+
+      await waitFor(() => {
+        expect(result.current.isLoadingConfig).toBe(false);
+      });
+
+      await act(async () => {
+        await result.current.stopTime();
+      });
+      expect(store.getState().match.stoppageStartedAt).not.toBeNull();
+
+      await act(async () => {
+        await result.current.startTime();
+      });
+      await act(async () => {
+        await result.current.endPeriod();
+      });
+
+      expect(store.getState().match.isPeriodEnded).toBe(true);
+      expect(store.getState().match.stoppageStartedAt).toBeNull();
+
+      await act(async () => {
+        await result.current.startPeriod(2);
+      });
+
+      expect(store.getState().match.isPeriodActive).toBe(true);
+      expect(store.getState().match.stoppageStartedAt).toBeNull();
+    });
+
+    test("should restore stoppageStartedAt from IndexedDB time anchors on mount", async () => {
+      const store = createTestStore({
+        isPeriodActive: true,
+        isInsideStoppage: true,
+      });
+      // The seeded store starts without the timestamp, as after a page refresh.
+      expect(store.getState().match.stoppageStartedAt).toBeNull();
+
+      const { result } = renderLifecycle(store);
+
+      await waitFor(() => {
+        expect(result.current.stoppageStartedAt).toBe("2020-01-01T10:05:00Z");
+      });
+      expect(store.getState().match.isInsideStoppage).toBe(true);
+    });
+
+    test("should restore stoppageStartedAt when syncPeriodStateWithDB is called explicitly", async () => {
+      const store = createTestStore({
+        isPeriodActive: true,
+        isInsideStoppage: false,
+      });
+      const { result } = renderLifecycle(store);
+
+      await waitFor(() => {
+        expect(result.current.isPeriodActive).toBe(true);
+      });
+
+      mockTimeAnchors.push({
+        id: "external-stoppage-start",
+        matchId: "test-match-id",
+        teamId: "test-team-id",
+        periodNumber: 1,
+        type: 2,
+        timestamp: "2020-01-01T10:07:00Z",
+        sequenceNumber: 5,
+        isSynced: 0,
+      });
+
+      await act(async () => {
+        await result.current.syncPeriodStateWithDB();
+      });
+
+      expect(store.getState().match.isInsideStoppage).toBe(true);
+      expect(store.getState().match.stoppageStartedAt).toBe(
+        "2020-01-01T10:07:00Z",
+      );
+    });
+
+    test("should clear stoppageStartedAt when stopTime fails to persist the anchor", async () => {
+      const store = createTestStore({
+        isPeriodActive: true,
+        isInsideStoppage: false,
+      });
+      const { result } = renderLifecycle(store);
+
+      await waitFor(() => {
+        expect(result.current.isPeriodActive).toBe(true);
+      });
+
+      vi.mocked(db.transaction).mockRejectedValue(
+        new Error("IndexedDB transaction failure"),
+      );
+
+      await expect(
+        act(async () => {
+          await result.current.stopTime();
+        }),
+      ).rejects.toThrow("IndexedDB transaction failure");
+
+      expect(store.getState().match.isInsideStoppage).toBe(false);
+      expect(store.getState().match.stoppageStartedAt).toBeNull();
+    });
+
+    test("should restore the prior stoppageStartedAt when startTime fails to persist the anchor", async () => {
+      const store = createTestStore({
+        isPeriodActive: true,
+        isInsideStoppage: true,
+        stoppageStartedAt: "2020-01-01T10:05:00Z",
+      });
+      const { result } = renderLifecycle(store);
+
+      await waitFor(() => {
+        expect(result.current.isInsideStoppage).toBe(true);
+      });
+
+      vi.mocked(db.transaction).mockRejectedValue(
+        new Error("IndexedDB transaction failure"),
+      );
+
+      await expect(
+        act(async () => {
+          await result.current.startTime();
+        }),
+      ).rejects.toThrow("IndexedDB transaction failure");
+
+      expect(store.getState().match.isInsideStoppage).toBe(true);
+      expect(store.getState().match.stoppageStartedAt).toBe(
+        "2020-01-01T10:05:00Z",
+      );
+    });
+
+    test("should clear stoppageStartedAt on resetMatchState", async () => {
+      const store = createTestStore({
+        isPeriodActive: true,
+        isInsideStoppage: true,
+        stoppageStartedAt: "2020-01-01T10:05:00Z",
+      });
+
+      act(() => {
+        store.dispatch(resetMatchState());
+      });
+
+      expect(store.getState().match.isInsideStoppage).toBe(false);
+      expect(store.getState().match.stoppageStartedAt).toBeNull();
+    });
   });
 
   test("should block stoppage state triggers if current period is inactive", async () => {

@@ -51,6 +51,7 @@ const createTestStore = (preloadedState = {}, currentUserId = "user-123") => {
         guestScore: 0,
         isPeriodActive: true,
         isInsideStoppage: false,
+        stoppageStartedAt: null,
         isPeriodEnded: false,
         globalSequenceNumber: 10,
         recentActions: [],

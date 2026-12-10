@@ -1,10 +1,11 @@
-import { vi, describe, test, expect, beforeEach } from "vitest";
+import { vi, describe, test, expect, beforeEach, afterEach } from "vitest";
 import {
   render,
   screen,
   fireEvent,
   waitFor,
   act,
+  within,
 } from "@testing-library/react";
 import { Provider } from "react-redux";
 import { configureStore, combineReducers } from "@reduxjs/toolkit";
@@ -23,6 +24,9 @@ interface MockPresenceProps {
 
 let mockPeriodActive = true;
 let mockPeriodNumber = 1;
+let mockInsideStoppage = false;
+let mockStoppageStartedAt: string | null = null;
+const mockStartTime = vi.hoisted(() => vi.fn<() => Promise<void>>());
 let mockPendingLocation: { locationX: number; locationY: number } | null = null;
 let mockPendingShotLocation: {
   shotLocationX: number;
@@ -47,7 +51,9 @@ vi.mock("../hooks/useMatchLifecycle", () => ({
   useMatchLifecycle: () => ({
     periodNumber: mockPeriodNumber,
     isPeriodActive: mockPeriodActive,
-    isInsideStoppage: false,
+    isInsideStoppage: mockInsideStoppage,
+    stoppageStartedAt: mockStoppageStartedAt,
+    startTime: mockStartTime,
   }),
 }));
 
@@ -222,6 +228,9 @@ describe("TTAConsole Component", () => {
     vi.clearAllMocks();
     mockPeriodActive = true;
     mockPeriodNumber = 1;
+    mockInsideStoppage = false;
+    mockStoppageStartedAt = null;
+    mockStartTime.mockResolvedValue(undefined);
     mockPendingLocation = null;
     mockPendingShotLocation = null;
 
@@ -586,6 +595,190 @@ describe("TTAConsole Component", () => {
 
     await act(async () => {
       resolveEvent!();
+    });
+  });
+  describe("while the game clock is stopped", () => {
+    const STOPPED_AT_MS = Date.parse("2026-09-03T10:05:00.000Z");
+
+    const renderConsole = () => {
+      const store = createTestStore();
+      render(
+        <Provider store={store}>
+          <TTAConsole />
+        </Provider>,
+      );
+      return store;
+    };
+
+    beforeEach(() => {
+      mockInsideStoppage = true;
+      mockStoppageStartedAt = new Date(STOPPED_AT_MS).toISOString();
+    });
+
+    afterEach(() => {
+      vi.restoreAllMocks();
+      vi.useRealTimers();
+    });
+
+    test("keeps TTA recording available and submits via Enter (Clock Stopped)", async () => {
+      renderConsole();
+
+      const passBtn = await screen.findByText("Pass");
+      expect(passBtn).toBeEnabled();
+      fireEvent.click(passBtn);
+      fireEvent.click(screen.getByText("Mock Player"));
+
+      const enterBtn = screen.getByRole("button", {
+        name: "Enter (Clock Stopped)",
+      });
+      expect(enterBtn).toBeEnabled();
+      expect(enterBtn).toHaveClass("bg-amber-600");
+      expect(enterBtn).not.toHaveClass("bg-blue-600");
+
+      fireEvent.click(enterBtn);
+
+      await waitFor(() => {
+        expect(mockRecordGameEvent).toHaveBeenCalledWith(
+          expect.objectContaining({
+            selectedPlayerId: "player-1",
+            actionName: "Pass",
+            eventDefinitionId: "def-pass",
+          }),
+        );
+      });
+    });
+
+    test("highlights the TTA panel without disabling it", async () => {
+      renderConsole();
+
+      await screen.findByText("Pass");
+      const tablist = screen.getByRole("tablist", {
+        name: /Action and map tabs/i,
+      });
+      const panel = tablist.parentElement;
+      expect(panel).toHaveClass("border-amber-500/70");
+      expect(panel).not.toHaveClass("opacity-50");
+      expect(screen.getByRole("tab", { name: /Positive/i })).toBeEnabled();
+    });
+
+    test("renders the Clock Stopped status bar with a live elapsed duration", () => {
+      vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "Date"] });
+      vi.setSystemTime(STOPPED_AT_MS);
+
+      renderConsole();
+
+      const statusBar = screen.getByRole("status");
+      expect(statusBar).toHaveAttribute("aria-live", "polite");
+      expect(statusBar).toHaveTextContent(/Clock Stopped/i);
+      expect(statusBar).toHaveTextContent(/Recording at stoppage time/i);
+
+      const timer = within(statusBar).getByRole("timer");
+      expect(timer).toHaveTextContent("00:00");
+
+      act(() => {
+        vi.advanceTimersByTime(14_000);
+      });
+      expect(timer).toHaveTextContent("00:14");
+
+      act(() => {
+        vi.advanceTimersByTime(51_000);
+      });
+      expect(timer).toHaveTextContent("01:05");
+    });
+
+    test("resumes the clock from the status bar", async () => {
+      renderConsole();
+
+      const resumeBtn = within(screen.getByRole("status")).getByRole("button", {
+        name: "Resume Clock",
+      });
+      fireEvent.click(resumeBtn);
+
+      await waitFor(() => {
+        expect(mockStartTime).toHaveBeenCalledTimes(1);
+      });
+    });
+
+    test("disables Resume Clock while a resume is in flight", async () => {
+      let resolveStartTime: () => void = () => {};
+      mockStartTime.mockImplementationOnce(
+        () =>
+          new Promise<void>((resolve) => {
+            resolveStartTime = resolve;
+          }),
+      );
+
+      renderConsole();
+
+      const resumeBtn = screen.getByRole("button", { name: "Resume Clock" });
+      fireEvent.click(resumeBtn);
+
+      expect(resumeBtn).toBeDisabled();
+      fireEvent.click(resumeBtn);
+      expect(mockStartTime).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        resolveStartTime();
+      });
+
+      expect(resumeBtn).toBeEnabled();
+    });
+
+    test("shows resume failures in the console error alert alongside the status bar", async () => {
+      vi.spyOn(console, "error").mockImplementation(() => {});
+      mockStartTime.mockRejectedValueOnce(new Error("Clock write failed"));
+
+      renderConsole();
+
+      fireEvent.click(screen.getByRole("button", { name: "Resume Clock" }));
+
+      expect(await screen.findByRole("alert")).toHaveTextContent(
+        "Clock write failed",
+      );
+      expect(screen.getByRole("status")).toHaveTextContent(/Clock Stopped/i);
+    });
+
+    test("shows recording failures in the console error alert while stopped", async () => {
+      vi.spyOn(console, "error").mockImplementation(() => {});
+      mockRecordGameEvent.mockRejectedValueOnce(
+        new Error("Database write error"),
+      );
+
+      renderConsole();
+
+      fireEvent.click(await screen.findByText("Pass"));
+      fireEvent.click(screen.getByText("Mock Player"));
+      fireEvent.click(
+        screen.getByRole("button", { name: "Enter (Clock Stopped)" }),
+      );
+
+      expect(await screen.findByRole("alert")).toHaveTextContent(
+        "Database write error",
+      );
+      expect(screen.getByRole("status")).toBeInTheDocument();
+    });
+
+    test("does not render the status bar when the clock is running", () => {
+      mockInsideStoppage = false;
+
+      renderConsole();
+
+      expect(screen.queryByRole("status")).not.toBeInTheDocument();
+      expect(
+        screen.queryByRole("button", { name: "Resume Clock" }),
+      ).not.toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Enter" })).toHaveClass(
+        "bg-blue-600",
+      );
+    });
+
+    test("does not render the status bar when the period is inactive", () => {
+      mockPeriodActive = false;
+
+      renderConsole();
+
+      expect(screen.queryByRole("status")).not.toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Enter" })).toBeDisabled();
     });
   });
 });
