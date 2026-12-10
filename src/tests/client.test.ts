@@ -258,29 +258,115 @@ describe("API Client", () => {
       );
     });
 
-    it("warns when the request times out even though a caller signal was provided", async () => {
-      vi.useFakeTimers();
+    describe("request timeouts", () => {
+      const TIMEOUT_MESSAGE = "API Request timeout after 15000ms";
+
+      /**
+       * Starts a request whose fetch rejects with the real `signal.reason` it receives,
+       * as a browser fetch does, then fires the client timeout.
+       */
+      const runTimedOutRequest = async (signal?: AbortSignal) => {
+        vi.useFakeTimers();
+        const fetchSpy = mockAbortableFetch(
+          (requestSignal) => requestSignal.reason,
+        );
+
+        const outcome = apiClient
+          .get("users/me", { signal })
+          .catch((error: unknown) => error);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(fetchSpy).toHaveBeenCalledTimes(1);
+        await vi.advanceTimersByTimeAsync(15000);
+
+        return await outcome;
+      };
+
+      const expectTimeoutWarning = (
+        error: unknown,
+        warnSpy: ReturnType<typeof vi.spyOn>,
+      ) => {
+        expect(error).toBeInstanceOf(Error);
+        expect(error).toMatchObject({ name: "Error", message: TIMEOUT_MESSAGE });
+        expect(warnSpy).toHaveBeenCalledTimes(1);
+        expect(warnSpy).toHaveBeenCalledWith(
+          "[apiClient] Request aborted for /users/me:",
+          TIMEOUT_MESSAGE,
+        );
+      };
+
+      it("warns with the real timeout error when no caller signal is provided", async () => {
+        const warnSpy = vi
+          .spyOn(console, "warn")
+          .mockImplementation(() => undefined);
+
+        const error = await runTimedOutRequest();
+
+        expectTimeoutWarning(error, warnSpy);
+      });
+
+      it("warns with the real timeout error while the caller signal is still active", async () => {
+        const warnSpy = vi
+          .spyOn(console, "warn")
+          .mockImplementation(() => undefined);
+        const externalController = new AbortController();
+
+        const error = await runTimedOutRequest(externalController.signal);
+
+        expect(externalController.signal.aborted).toBe(false);
+        expectTimeoutWarning(error, warnSpy);
+      });
+
+      it("warns with the real timeout error when signals are combined without AbortSignal.any", async () => {
+        const warnSpy = vi
+          .spyOn(console, "warn")
+          .mockImplementation(() => undefined);
+        const anyDescriptor = Object.getOwnPropertyDescriptor(
+          AbortSignal,
+          "any",
+        );
+        Object.defineProperty(AbortSignal, "any", {
+          value: undefined,
+          configurable: true,
+          writable: true,
+        });
+
+        try {
+          const externalController = new AbortController();
+
+          const error = await runTimedOutRequest(externalController.signal);
+
+          expect(externalController.signal.aborted).toBe(false);
+          expectTimeoutWarning(error, warnSpy);
+        } finally {
+          if (anyDescriptor) {
+            Object.defineProperty(AbortSignal, "any", anyDescriptor);
+          }
+        }
+      });
+    });
+
+    it("does not warn for unrelated errors such as TypeError or ApiError", async () => {
       const warnSpy = vi
         .spyOn(console, "warn")
         .mockImplementation(() => undefined);
-      const fetchSpy = mockAbortableFetch(() =>
-        buildAbortError("The operation timed out."),
-      );
-      const externalController = new AbortController();
+      const fetchSpy = vi.spyOn(globalThis, "fetch");
 
-      const outcome = apiClient
-        .get("users/me", { signal: externalController.signal })
-        .catch((error: unknown) => error);
-      await vi.advanceTimersByTimeAsync(0);
-      expect(fetchSpy).toHaveBeenCalledTimes(1);
-      await vi.advanceTimersByTimeAsync(15000);
-
-      await expect(outcome).resolves.toMatchObject({ name: "AbortError" });
-      expect(externalController.signal.aborted).toBe(false);
-      expect(warnSpy).toHaveBeenCalledWith(
-        "[apiClient] Request aborted for /users/me:",
-        "The operation timed out.",
+      fetchSpy.mockRejectedValueOnce(new TypeError("Failed to fetch"));
+      await expect(apiClient.get("users/me")).rejects.toThrow(
+        "Failed to fetch",
       );
+
+      fetchSpy.mockResolvedValueOnce({
+        ok: false,
+        status: 500,
+        statusText: "Internal Server Error",
+        text: async () => "",
+      } as Response);
+      await expect(apiClient.get("users/me")).rejects.toBeInstanceOf(
+        ApiError,
+      );
+
+      expect(warnSpy).not.toHaveBeenCalled();
     });
   });
 
