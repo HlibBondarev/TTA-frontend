@@ -191,6 +191,7 @@ const createTestStore = (
     guestScore: 0,
     isPeriodActive: false,
     isInsideStoppage: false,
+    stoppageStartedAt: null,
     isPeriodEnded: false,
     globalSequenceNumber: 0,
     recentActions: [],

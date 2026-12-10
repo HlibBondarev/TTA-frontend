@@ -28,10 +28,20 @@ describe("matchSlice Reducers", () => {
     guestScore: 0,
     isPeriodActive: false,
     isInsideStoppage: false,
+    stoppageStartedAt: null,
     isPeriodEnded: false,
     globalSequenceNumber: 0,
     recentActions: [],
     hydrationVersion: 0,
+  };
+
+  const STOPPAGE_STARTED_AT = "2026-09-03T10:05:00.000Z";
+
+  const stoppedState: MatchState = {
+    ...initialState,
+    isPeriodActive: true,
+    isInsideStoppage: true,
+    stoppageStartedAt: STOPPAGE_STARTED_AT,
   };
 
   const sampleAction: ActionEntry = {
@@ -71,6 +81,16 @@ describe("matchSlice Reducers", () => {
     expect(nextState.periodNumber).toBe(1);
     expect(nextState.isPeriodEnded).toBe(false);
     expect(nextState.globalSequenceNumber).toBe(0);
+  });
+
+  it("should clear stoppageStartedAt when switching the active match", () => {
+    const nextState = matchReducer(
+      stoppedState,
+      setActiveMatch({ matchId: "match-2", teamId: "team-2" }),
+    );
+
+    expect(nextState.isInsideStoppage).toBe(false);
+    expect(nextState.stoppageStartedAt).toBeNull();
   });
 
   it("should reset active match and active team when passing null payload", () => {
@@ -162,9 +182,74 @@ describe("matchSlice Reducers", () => {
   it("should handle stoppage state transitions", () => {
     const stateStart = matchReducer(initialState, startStoppageState());
     expect(stateStart.isInsideStoppage).toBe(true);
+    expect(stateStart.stoppageStartedAt).toBeNull();
 
     const stateEnd = matchReducer(stateStart, endStoppageState());
     expect(stateEnd.isInsideStoppage).toBe(false);
+    expect(stateEnd.stoppageStartedAt).toBeNull();
+  });
+
+  it("should record the stoppage start timestamp passed to startStoppageState", () => {
+    const stateStart = matchReducer(
+      initialState,
+      startStoppageState(STOPPAGE_STARTED_AT),
+    );
+    expect(stateStart.isInsideStoppage).toBe(true);
+    expect(stateStart.stoppageStartedAt).toBe(STOPPAGE_STARTED_AT);
+
+    const stateEnd = matchReducer(stateStart, endStoppageState());
+    expect(stateEnd.stoppageStartedAt).toBeNull();
+  });
+
+  it("should keep the known stoppage start when startStoppageState is called without a payload", () => {
+    const nextState = matchReducer(stoppedState, startStoppageState());
+    expect(nextState.isInsideStoppage).toBe(true);
+    expect(nextState.stoppageStartedAt).toBe(STOPPAGE_STARTED_AT);
+  });
+
+  it("should clear stoppageStartedAt when a period starts or ends", () => {
+    expect(
+      matchReducer(stoppedState, startPeriodState()).stoppageStartedAt,
+    ).toBeNull();
+    expect(
+      matchReducer(stoppedState, endPeriodState()).stoppageStartedAt,
+    ).toBeNull();
+  });
+
+  it("should restore stoppageStartedAt from setPeriodStatePayload only while inside a stoppage", () => {
+    const restoredState = matchReducer(
+      initialState,
+      setPeriodStatePayload({
+        isPeriodActive: true,
+        isInsideStoppage: true,
+        isPeriodEnded: false,
+        stoppageStartedAt: STOPPAGE_STARTED_AT,
+      }),
+    );
+    expect(restoredState.isInsideStoppage).toBe(true);
+    expect(restoredState.stoppageStartedAt).toBe(STOPPAGE_STARTED_AT);
+
+    const keptState = matchReducer(
+      stoppedState,
+      setPeriodStatePayload({
+        isPeriodActive: true,
+        isInsideStoppage: true,
+        isPeriodEnded: false,
+      }),
+    );
+    expect(keptState.stoppageStartedAt).toBe(STOPPAGE_STARTED_AT);
+
+    const resumedState = matchReducer(
+      stoppedState,
+      setPeriodStatePayload({
+        isPeriodActive: true,
+        isInsideStoppage: false,
+        isPeriodEnded: false,
+        stoppageStartedAt: STOPPAGE_STARTED_AT,
+      }),
+    );
+    expect(resumedState.isInsideStoppage).toBe(false);
+    expect(resumedState.stoppageStartedAt).toBeNull();
   });
 
   it("should increment sequence number step-by-step", () => {
@@ -259,6 +344,7 @@ describe("matchSlice Reducers", () => {
       guestScore: 8,
       isPeriodActive: true,
       isInsideStoppage: true,
+      stoppageStartedAt: STOPPAGE_STARTED_AT,
       isPeriodEnded: true,
       globalSequenceNumber: 42,
     };

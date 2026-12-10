@@ -33,6 +33,8 @@ export interface CalculatedPeriodState {
   isPeriodActive: boolean;
   isInsideStoppage: boolean;
   isPeriodEnded: boolean;
+  /** Timestamp of the StoppageStart anchor of the active stoppage, or null. */
+  stoppageStartedAt: string | null;
 }
 
 export interface EndPeriodResult {
@@ -111,6 +113,7 @@ export const calculatePeriodState = (
   let isStarted = false;
   let isEnded = false;
   let isStoppageActive = false;
+  let stoppageStartedAt: string | null = null;
 
   const sortedAnchors = [...anchors].sort((a, b) => {
     if (a.sequenceNumber !== b.sequenceNumber) {
@@ -124,20 +127,24 @@ export const calculatePeriodState = (
       case 0: // PeriodStart
         isStarted = true;
         isEnded = false;
+        stoppageStartedAt = null;
         break;
       case 1: // PeriodEnd
         isStarted = false;
         isEnded = true;
         isStoppageActive = false;
+        stoppageStartedAt = null;
         break;
       case 2: // StoppageStart
         if (isStarted && !isEnded) {
           isStoppageActive = true;
+          stoppageStartedAt = anchor.timestamp;
         }
         break;
       case 3: // StoppageEnd
         if (isStarted && !isEnded) {
           isStoppageActive = false;
+          stoppageStartedAt = null;
         }
         break;
     }
@@ -147,6 +154,7 @@ export const calculatePeriodState = (
     isPeriodActive: isStarted && !isEnded,
     isInsideStoppage: isStoppageActive,
     isPeriodEnded: isEnded,
+    stoppageStartedAt,
   };
 };
 
@@ -713,6 +721,7 @@ export const useMatchLifecycle = () => {
     periodNumber,
     isPeriodActive,
     isInsideStoppage,
+    stoppageStartedAt,
     isPeriodEnded,
     globalSequenceNumber,
   } = matchState;
@@ -731,6 +740,7 @@ export const useMatchLifecycle = () => {
   const periodNumberRef = useRef(periodNumber);
   const isPeriodActiveRef = useRef(isPeriodActive);
   const isInsideStoppageRef = useRef(isInsideStoppage);
+  const stoppageStartedAtRef = useRef(stoppageStartedAt);
   const isPeriodEndedRef = useRef(isPeriodEnded);
   const globalSequenceNumberRef = useRef(globalSequenceNumber);
 
@@ -740,6 +750,7 @@ export const useMatchLifecycle = () => {
     periodNumberRef.current = periodNumber;
     isPeriodActiveRef.current = isPeriodActive;
     isInsideStoppageRef.current = isInsideStoppage;
+    stoppageStartedAtRef.current = stoppageStartedAt;
     isPeriodEndedRef.current = isPeriodEnded;
     globalSequenceNumberRef.current = globalSequenceNumber;
   }, [
@@ -748,6 +759,7 @@ export const useMatchLifecycle = () => {
     periodNumber,
     isPeriodActive,
     isInsideStoppage,
+    stoppageStartedAt,
     isPeriodEnded,
     globalSequenceNumber,
   ]);
@@ -913,6 +925,7 @@ export const useMatchLifecycle = () => {
         periodNumberRef.current = resolvedPeriodNumber;
         isPeriodActiveRef.current = computedState.isPeriodActive;
         isInsideStoppageRef.current = computedState.isInsideStoppage;
+        stoppageStartedAtRef.current = computedState.stoppageStartedAt;
         isPeriodEndedRef.current = computedState.isPeriodEnded;
 
         lastSyncedMatchIdRef.current = targetMatchId;
@@ -1261,15 +1274,17 @@ export const useMatchLifecycle = () => {
 
     const currentPeriod = periodNumberRef.current;
     const priorSequence = globalSequenceNumberRef.current;
+    const stopTimestamp = new Date().toISOString();
 
     isInsideStoppageRef.current = true;
+    stoppageStartedAtRef.current = stopTimestamp;
 
-    dispatch(startStoppageState());
+    dispatch(startStoppageState(stopTimestamp));
     dispatch(incrementSequence());
     globalSequenceNumberRef.current = priorSequence + 1;
 
     try {
-      await logTimeAnchor(2, currentPeriod);
+      await logTimeAnchor(2, currentPeriod, stopTimestamp);
       await syncIfStillCurrentContext(
         normalizedMatchId,
         currentPeriod,
@@ -1280,6 +1295,7 @@ export const useMatchLifecycle = () => {
         isCurrentContext(normalizedMatchId, currentPeriod, normalizedTeamId)
       ) {
         isInsideStoppageRef.current = false;
+        stoppageStartedAtRef.current = null;
         dispatch(endStoppageState());
         dispatch(setGlobalSequenceNumber(priorSequence));
         globalSequenceNumberRef.current = priorSequence;
@@ -1300,8 +1316,10 @@ export const useMatchLifecycle = () => {
 
     const currentPeriod = periodNumberRef.current;
     const priorSequence = globalSequenceNumberRef.current;
+    const priorStoppageStartedAt = stoppageStartedAtRef.current;
 
     isInsideStoppageRef.current = false;
+    stoppageStartedAtRef.current = null;
 
     dispatch(endStoppageState());
     dispatch(incrementSequence());
@@ -1319,7 +1337,8 @@ export const useMatchLifecycle = () => {
         isCurrentContext(normalizedMatchId, currentPeriod, normalizedTeamId)
       ) {
         isInsideStoppageRef.current = true;
-        dispatch(startStoppageState());
+        stoppageStartedAtRef.current = priorStoppageStartedAt;
+        dispatch(startStoppageState(priorStoppageStartedAt ?? undefined));
         dispatch(setGlobalSequenceNumber(priorSequence));
         globalSequenceNumberRef.current = priorSequence;
         await syncPeriodStateWithDB(normalizedMatchId, currentPeriod);
@@ -1358,6 +1377,7 @@ export const useMatchLifecycle = () => {
     periodNumber,
     isPeriodActive,
     isInsideStoppage,
+    stoppageStartedAt,
     isPeriodEnded,
     canUndoEndPeriod: canUndoEndPeriod && !isMatchLocked,
     globalSequenceNumber,
