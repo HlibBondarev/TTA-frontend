@@ -160,6 +160,7 @@ describe("useAppSession Custom Hook", () => {
     expect((store.getState() as RootState).presence.activePlayersLimit).toBe(7);
     expect(store.getState().match.activeMatchId).toBe("match-99");
     expect(store.getState().match.activeTeamId).toBe("team-home-1");
+    expect(store.getState().match.periodNumber).toBe(1);
   });
 
   it("should catch StaleUserError during Quick Start and not set active match in Redux", async () => {
@@ -246,6 +247,7 @@ describe("useAppSession Custom Hook", () => {
         eventDefinitionId: "def-1",
         isLeadToGoal: false,
         isSynced: 1,
+        periodNumber: 1,
       },
     ];
 
@@ -270,7 +272,39 @@ describe("useAppSession Custom Hook", () => {
     expect((store.getState() as RootState).presence.activePlayersLimit).toBe(6);
     expect(store.getState().match.activeMatchId).toBe("match-resumed");
     expect(store.getState().match.activeTeamId).toBe("team-guest-2");
+    expect(store.getState().match.periodNumber).toBe(2);
     expect(store.getState().match.recentActions).toEqual(mockActions);
+  });
+
+  it("should restore every recovered action of a match into Redux without truncation", async () => {
+    const mockActions = Array.from({ length: 25 }, (_, i) => ({
+      id: `act-${25 - i}`,
+      playerNumber: 10,
+      actionName: "Shot",
+      isPositive: true,
+      timestamp: "2026-06-01T12:00:00Z",
+      matchLineupId: "lin-1",
+      eventDefinitionId: "def-1",
+      isLeadToGoal: false,
+      isSynced: i < 5 ? 1 : 0,
+      periodNumber: i < 15 ? 2 : 1,
+    }));
+
+    vi.mocked(recoverRecentActions).mockResolvedValueOnce(mockActions);
+
+    const store = createTestStore();
+    const { result } = renderHook(() => useAppSession(), {
+      wrapper: createWrapper(store),
+    });
+
+    await act(async () => {
+      await result.current.handleResumeMatch("match-resumed", "team-guest-2");
+    });
+
+    const restored = store.getState().match.recentActions;
+    expect(restored).toHaveLength(25);
+    expect(restored.filter((a) => a.periodNumber === 2)).toHaveLength(15);
+    expect(restored.filter((a) => a.periodNumber === 1)).toHaveLength(10);
   });
 
   it("should recover the period per team when the same match is resumed for home and guest teams", async () => {
@@ -299,6 +333,7 @@ describe("useAppSession Custom Hook", () => {
       "team-home-1",
     );
     expect((store.getState() as RootState).presence.currentPeriod).toBe(1);
+    expect(store.getState().match.periodNumber).toBe(1);
     expect(store.getState().match.activeTeamId).toBe("team-home-1");
 
     await act(async () => {
@@ -310,6 +345,7 @@ describe("useAppSession Custom Hook", () => {
       "team-guest-2",
     );
     expect((store.getState() as RootState).presence.currentPeriod).toBe(3);
+    expect(store.getState().match.periodNumber).toBe(3);
     expect(store.getState().match.activeMatchId).toBe("match-shared");
     expect(store.getState().match.activeTeamId).toBe("team-guest-2");
   });
@@ -670,6 +706,7 @@ describe("useAppSession Custom Hook", () => {
         eventDefinitionId: "def-1",
         isLeadToGoal: false,
         isSynced: 1,
+        periodNumber: 1,
       },
     ]);
 
@@ -703,6 +740,7 @@ describe("useAppSession Custom Hook", () => {
         eventDefinitionId: "def-1",
         isLeadToGoal: false,
         isSynced: 1,
+        periodNumber: 1,
       },
     ];
 

@@ -360,6 +360,7 @@ describe("TTAConsole Component", () => {
           eventDefinitionId: "def-pass",
           isLeadToGoal: false,
           isSynced: 0,
+          periodNumber: 1,
         }),
       );
     });

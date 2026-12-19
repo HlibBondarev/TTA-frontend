@@ -154,6 +154,7 @@ export const useGameEvents = (matchId: string, userId?: string) => {
         eventDefinitionId: resolvedEventDefId,
         isLeadToGoal: createdEvent.isLeadToGoal,
         isSynced: createdEvent.isSynced,
+        periodNumber,
       }),
     );
 

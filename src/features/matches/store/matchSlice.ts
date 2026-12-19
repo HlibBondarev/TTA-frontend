@@ -10,6 +10,8 @@ export interface ActionEntry {
   eventDefinitionId: string;
   isLeadToGoal: boolean;
   isSynced: number; // 0 = Pending, 1 = Synced
+  /** Period the action was recorded in; used to scope the ActionsLog to the selected period. */
+  periodNumber: number;
 }
 
 export interface MatchState {
@@ -31,6 +33,8 @@ export interface MatchState {
 export interface SetActiveMatchPayload {
   matchId: string;
   teamId: string;
+  /** Period to select when resuming a match; defaults to 1 when omitted or invalid. */
+  periodNumber?: number;
 }
 
 export interface SetPeriodStatePayload {
@@ -56,6 +60,9 @@ const initialState: MatchState = {
   hydrationVersion: 0,
 };
 
+const resolveInitialPeriod = (periodNumber: number | undefined): number =>
+  typeof periodNumber === "number" && periodNumber > 0 ? periodNumber : 1;
+
 const matchSlice = createSlice({
   name: "match",
   initialState,
@@ -68,7 +75,7 @@ const matchSlice = createSlice({
         state.activeMatchId = action.payload.matchId;
         state.activeTeamId = action.payload.teamId;
       }
-      state.periodNumber = 1;
+      state.periodNumber = resolveInitialPeriod(action.payload?.periodNumber);
       state.homeScore = 0;
       state.guestScore = 0;
       state.isPeriodActive = false;
@@ -137,10 +144,7 @@ const matchSlice = createSlice({
       state.globalSequenceNumber = action.payload;
     },
     addRecentAction(state, action: PayloadAction<ActionEntry>) {
-      state.recentActions = [action.payload, ...state.recentActions].slice(
-        0,
-        10,
-      );
+      state.recentActions = [action.payload, ...state.recentActions];
     },
     setRecentActions(state, action: PayloadAction<ActionEntry[]>) {
       state.recentActions = action.payload;

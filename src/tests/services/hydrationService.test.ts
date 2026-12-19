@@ -425,7 +425,7 @@ describe("Hydration Service", () => {
     expect(result).toEqual([]);
   });
 
-  it("should recover and map recent actions sorted by sequenceNumber and date, capped at 10 items", async () => {
+  it("should recover and map recent actions sorted by sequenceNumber and date, without truncation and with periodNumber", async () => {
     const mockLineups = [
       { id: "l1", number: 10 },
       { id: "l2", number: 7 },
@@ -440,6 +440,7 @@ describe("Hydration Service", () => {
       eventTimestamp: `2026-09-01T10:0${i}:00Z`,
       isLeadToGoal: i === 0,
       isSynced: 1,
+      periodNumber: i < 6 ? 1 : 2,
     }));
 
     const mockDefinitions = [
@@ -467,8 +468,11 @@ describe("Hydration Service", () => {
 
     const result = await recoverRecentActions(matchId);
 
-    expect(result).toHaveLength(10);
+    expect(result).toHaveLength(12);
     expect(result[0].id).toBe("e-11");
+    expect(result[0].periodNumber).toBe(2);
+    expect(result[11].id).toBe("e-0");
+    expect(result[11].periodNumber).toBe(1);
     expect(result[0].playerNumber).toBe(7);
     expect(result[0].actionName).toBe("Foul");
     expect(result[0].isPositive).toBe(false);
