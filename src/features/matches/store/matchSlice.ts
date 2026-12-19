@@ -10,6 +10,8 @@ export interface ActionEntry {
   eventDefinitionId: string;
   isLeadToGoal: boolean;
   isSynced: number; // 0 = Pending, 1 = Synced
+  /** Period the action was recorded in; used to scope the ActionsLog to the selected period. */
+  periodNumber: number;
 }
 
 export interface MatchState {
@@ -137,10 +139,7 @@ const matchSlice = createSlice({
       state.globalSequenceNumber = action.payload;
     },
     addRecentAction(state, action: PayloadAction<ActionEntry>) {
-      state.recentActions = [action.payload, ...state.recentActions].slice(
-        0,
-        10,
-      );
+      state.recentActions = [action.payload, ...state.recentActions];
     },
     setRecentActions(state, action: PayloadAction<ActionEntry[]>) {
       state.recentActions = action.payload;

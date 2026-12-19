@@ -147,6 +147,7 @@ describe("useGameEvents Custom Hook", () => {
       eventDefinitionId: "def-goal-id",
       isLeadToGoal: false,
       isSynced: 0,
+      periodNumber: 2,
     });
   });
 

@@ -54,6 +54,7 @@ describe("matchSlice Reducers", () => {
     eventDefinitionId: "def-1",
     isLeadToGoal: false,
     isSynced: 0,
+    periodNumber: 1,
   };
 
   it("should return the initial state on first run", () => {
@@ -265,7 +266,7 @@ describe("matchSlice Reducers", () => {
     expect(nextState.globalSequenceNumber).toBe(42);
   });
 
-  it("should handle adding recent actions with a maximum limit of 10", () => {
+  it("should keep every recorded action without truncating the list", () => {
     let currentState: MatchState = initialState;
 
     for (let i = 1; i <= 11; i++) {
@@ -279,16 +280,14 @@ describe("matchSlice Reducers", () => {
         eventDefinitionId: `def-${i}`,
         isLeadToGoal: false,
         isSynced: 0,
+        periodNumber: 1,
       };
       currentState = matchReducer(currentState, addRecentAction(actionEntry));
     }
 
-    expect(currentState.recentActions).toHaveLength(10);
+    expect(currentState.recentActions).toHaveLength(11);
     expect(currentState.recentActions[0].id).toBe("action-11");
-    expect(currentState.recentActions[9].id).toBe("action-2");
-    expect(
-      currentState.recentActions.some((act) => act.id === "action-1"),
-    ).toBe(false);
+    expect(currentState.recentActions[10].id).toBe("action-1");
   });
 
   it("should handle setting recent actions array via setRecentActions reducer", () => {

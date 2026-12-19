@@ -4,6 +4,7 @@ import { db } from "../../../db/ttaDatabase";
 import { useAppSelector } from "../../../hooks/hooks";
 import { type ActionEntry } from "../store/matchSlice";
 import { useGameEvents } from "../hooks/useGameEvents";
+import { filterActionsByPeriod } from "../utils/actionLogUtils";
 import { EditGameEventModal } from "./EditGameEventModal";
 import { ModalDialog } from "./ModalDialog";
 
@@ -46,7 +47,12 @@ const loadDefinitionScores = async (
 export const ActionsLog: React.FC = () => {
   const activeMatchId = useAppSelector((state) => state.match.activeMatchId);
   const rawRecentActions = useAppSelector((state) => state.match.recentActions);
-  const recentActions = rawRecentActions ?? EMPTY_ACTIONS;
+  const selectedPeriod = useAppSelector((state) => state.match.periodNumber);
+  const allActions = rawRecentActions ?? EMPTY_ACTIONS;
+  const recentActions = useMemo(
+    () => filterActionsByPeriod(allActions, selectedPeriod),
+    [allActions, selectedPeriod],
+  );
 
   const { updateGameEvent, deleteGameEvent } = useGameEvents(
     activeMatchId || "",
@@ -193,7 +199,7 @@ export const ActionsLog: React.FC = () => {
       <div className="w-full bg-gray-950 border-b border-gray-800 p-2">
         <div className="flex items-center justify-between mb-1">
           <h4 className="text-[9px] uppercase text-gray-500 font-bold tracking-widest">
-            Last Actions
+            Period {selectedPeriod} Actions ({recentActions.length})
           </h4>
           {error && (
             <span
@@ -205,10 +211,13 @@ export const ActionsLog: React.FC = () => {
           )}
         </div>
 
-        <div className="h-32 overflow-y-auto space-y-1 pr-1 border border-gray-900 rounded bg-gray-900/50">
+        <section
+          aria-label={`Period ${selectedPeriod} actions`}
+          className="h-40 overflow-y-auto space-y-1 pr-1 border border-gray-900 rounded bg-gray-900/50"
+        >
           {recentActions.length === 0 ? (
             <div className="flex items-center justify-center h-full text-[11px] text-gray-600 italic">
-              No actions recorded yet.
+              No actions recorded in this period.
             </div>
           ) : (
             recentActions.map((act) => {
@@ -331,7 +340,7 @@ export const ActionsLog: React.FC = () => {
               );
             })
           )}
-        </div>
+        </section>
       </div>
 
       {editingAction && activeMatchId && (

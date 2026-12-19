@@ -386,6 +386,7 @@ describe("App Bootstrapping Component", () => {
         eventDefinitionId: "def-1",
         isLeadToGoal: true,
         isSynced: 1,
+        periodNumber: 1,
       },
     ]);
 

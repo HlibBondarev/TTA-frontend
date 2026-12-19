@@ -553,10 +553,8 @@ export const recoverRecentActions = async (
       );
     });
 
-    const recentEvents = events.slice(0, 10);
-
     const eventDefIds = Array.from(
-      new Set(recentEvents.map((e) => e.eventDefinitionId)),
+      new Set(events.map((e) => e.eventDefinitionId)),
     );
 
     const definitions = await db.eventdefinitions
@@ -575,7 +573,7 @@ export const recoverRecentActions = async (
       });
     }
 
-    return recentEvents.map((e) => {
+    return events.map((e) => {
       const defInfo = defMap.get(e.eventDefinitionId);
       return {
         id: e.id,
@@ -587,6 +585,7 @@ export const recoverRecentActions = async (
         eventDefinitionId: e.eventDefinitionId,
         isLeadToGoal: Boolean(e.isLeadToGoal),
         isSynced: e.isSynced,
+        periodNumber: e.periodNumber,
       };
     });
   } catch (err) {
