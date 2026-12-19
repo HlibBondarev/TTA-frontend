@@ -736,6 +736,56 @@ describe("ActionsLog Component", () => {
       expect(screen.queryByText("#5 Move p1-1")).not.toBeInTheDocument();
     });
 
+    it("keeps an action synced in Dexie locked immediately after switching to its period", async () => {
+      const whereMock = vi.mocked(db.gameevents.where);
+      const originalWhere = whereMock.getMockImplementation();
+      const rows = [
+        { id: "p2-synced", isSynced: 1 },
+        { id: "p1-1", isSynced: 0 },
+      ];
+      const toArray = vi.fn();
+      // Like Dexie, only return rows whose id was requested.
+      whereMock.mockReturnValue({
+        anyOf: (ids: string[]) => ({
+          toArray: toArray.mockResolvedValue(
+            rows.filter((row) => ids.includes(row.id)),
+          ),
+        }),
+      } as unknown as ReturnType<typeof db.gameevents.where>);
+
+      try {
+        // The Redux entry is stale (isSynced: 0); only Dexie knows it is synced.
+        const store = renderLog([
+          makeAction("p2-synced", { periodNumber: 2, isSynced: 0 }),
+          makeAction("p1-1", { periodNumber: 1 }),
+        ]);
+
+        await waitFor(() => expect(toArray).toHaveBeenCalled());
+        await act(async () => {
+          await new Promise((resolve) => setTimeout(resolve, 0));
+        });
+
+        act(() => {
+          store.dispatch(
+            setPeriodStatePayload({
+              isPeriodActive: false,
+              isInsideStoppage: false,
+              isPeriodEnded: true,
+              periodNumber: 2,
+            }),
+          );
+        });
+
+        // Assert synchronously: no unlocked render window before a new lookup resolves.
+        expect(
+          screen.getByTitle("Synchronized event (locked)"),
+        ).toBeInTheDocument();
+        expect(screen.queryByTitle("Edit Action")).not.toBeInTheDocument();
+      } finally {
+        whereMock.mockImplementation(originalWhere!);
+      }
+    });
+
     it("shows an empty message for a period without actions", () => {
       renderLog(makePeriodActions(3, 2, "p2"));
 

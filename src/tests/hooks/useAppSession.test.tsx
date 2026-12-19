@@ -160,6 +160,7 @@ describe("useAppSession Custom Hook", () => {
     expect((store.getState() as RootState).presence.activePlayersLimit).toBe(7);
     expect(store.getState().match.activeMatchId).toBe("match-99");
     expect(store.getState().match.activeTeamId).toBe("team-home-1");
+    expect(store.getState().match.periodNumber).toBe(1);
   });
 
   it("should catch StaleUserError during Quick Start and not set active match in Redux", async () => {
@@ -271,6 +272,7 @@ describe("useAppSession Custom Hook", () => {
     expect((store.getState() as RootState).presence.activePlayersLimit).toBe(6);
     expect(store.getState().match.activeMatchId).toBe("match-resumed");
     expect(store.getState().match.activeTeamId).toBe("team-guest-2");
+    expect(store.getState().match.periodNumber).toBe(2);
     expect(store.getState().match.recentActions).toEqual(mockActions);
   });
 
@@ -331,6 +333,7 @@ describe("useAppSession Custom Hook", () => {
       "team-home-1",
     );
     expect((store.getState() as RootState).presence.currentPeriod).toBe(1);
+    expect(store.getState().match.periodNumber).toBe(1);
     expect(store.getState().match.activeTeamId).toBe("team-home-1");
 
     await act(async () => {
@@ -342,6 +345,7 @@ describe("useAppSession Custom Hook", () => {
       "team-guest-2",
     );
     expect((store.getState() as RootState).presence.currentPeriod).toBe(3);
+    expect(store.getState().match.periodNumber).toBe(3);
     expect(store.getState().match.activeMatchId).toBe("match-shared");
     expect(store.getState().match.activeTeamId).toBe("team-guest-2");
   });

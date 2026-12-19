@@ -75,17 +75,18 @@ export const ActionsLog: React.FC = () => {
     return () => clearTimeout(timer);
   }, [error]);
 
+  // Lookups cover every period so sync/score data is ready before switching periods.
   const actionIdsKey = useMemo(
-    () => recentActions.map((a) => a.id).join(","),
-    [recentActions],
+    () => allActions.map((a) => a.id).join(","),
+    [allActions],
   );
 
   const definitionIdsKey = useMemo(
     () =>
-      [...new Set(recentActions.map((a) => a.eventDefinitionId))]
+      [...new Set(allActions.map((a) => a.eventDefinitionId))]
         .filter(Boolean)
         .join(","),
-    [recentActions],
+    [allActions],
   );
 
   useEffect(() => {

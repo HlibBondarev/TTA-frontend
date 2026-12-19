@@ -84,6 +84,39 @@ describe("matchSlice Reducers", () => {
     expect(nextState.globalSequenceNumber).toBe(0);
   });
 
+  it("should restore the recovered periodNumber when provided on setActiveMatch", () => {
+    const nextState = matchReducer(
+      initialState,
+      setActiveMatch({ matchId: "m-1", teamId: "t-1", periodNumber: 3 }),
+    );
+
+    expect(nextState.periodNumber).toBe(3);
+  });
+
+  it.each([0, -2, Number.NaN])(
+    "should default periodNumber to 1 when setActiveMatch receives %s",
+    (periodNumber) => {
+      const nextState = matchReducer(
+        { ...initialState, periodNumber: 4 },
+        setActiveMatch({ matchId: "m-1", teamId: "t-1", periodNumber }),
+      );
+
+      expect(nextState.periodNumber).toBe(1);
+    },
+  );
+
+  it("should default periodNumber to 1 when it is omitted or the payload is null", () => {
+    const customState: MatchState = { ...initialState, periodNumber: 4 };
+
+    expect(
+      matchReducer(customState, setActiveMatch({ matchId: "m", teamId: "t" }))
+        .periodNumber,
+    ).toBe(1);
+    expect(matchReducer(customState, setActiveMatch(null)).periodNumber).toBe(
+      1,
+    );
+  });
+
   it("should clear stoppageStartedAt when switching the active match", () => {
     const nextState = matchReducer(
       stoppedState,

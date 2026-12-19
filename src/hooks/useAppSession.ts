@@ -230,6 +230,7 @@ export function useAppSession() {
         setActiveMatch({
           matchId,
           teamId,
+          periodNumber: recoveredPeriod,
         }),
       );
 
