@@ -204,9 +204,12 @@ const createAndSaveTimeAnchor = async (
 
 /**
  * Deletes a local time anchor unless its match is locked for finalization.
+ * A legacy queued request (from a client before completed-period sync) that
+ * still carries the anchor is removed too, so an undone anchor is never
+ * replayed by the next queue drain.
  */
 const deleteTimeAnchor = async (anchorId: string): Promise<void> => {
-  await db.transaction("rw", [db.timeanchors], async () => {
+  await db.transaction("rw", [db.timeanchors, db.syncQueue], async () => {
     const anchor = await db.timeanchors.get(anchorId);
     if (anchor?.matchId && matchLockService.isMatchLocked(anchor.matchId)) {
       throw new Error(
@@ -217,6 +220,11 @@ const deleteTimeAnchor = async (anchorId: string): Promise<void> => {
     }
 
     await db.timeanchors.delete(anchorId);
+
+    const legacyQueueItemIds = await db.syncQueue
+      .filter((item) => item.payload.includes(anchorId))
+      .primaryKeys();
+    await db.syncQueue.bulkDelete(legacyQueueItemIds);
   });
 };
 
@@ -749,7 +757,7 @@ export const useMatchLifecycle = () => {
 
     const didRevertEndAnchor = await db.transaction(
       "rw",
-      [db.timeanchors, db.playerpresences, db.matchlineups],
+      [db.timeanchors, db.playerpresences, db.matchlineups, db.syncQueue],
       async (): Promise<boolean> => {
         if (!normalizedMatchId || !normalizedTeamId) return false;
 

@@ -148,7 +148,7 @@ describe("Sync Engine Service", () => {
     });
 
     const mockModify = vi.fn();
-    const mockFilter = vi.fn().mockReturnValue({ modify: mockModify });
+    const mockFilter = vi.fn().mockReturnValue(mockConfirmedCollection(mockModify));
     const mockEquals = vi.fn().mockReturnValue({ filter: mockFilter });
     vi.mocked(db.playerpresences.where).mockReturnValue({
       equals: mockEquals,
@@ -191,7 +191,7 @@ describe("Sync Engine Service", () => {
     vi.mocked(apiClient.post).mockResolvedValue({ status: 201 });
 
     const mockModify = vi.fn();
-    const mockAnyOf = vi.fn().mockReturnValue({ modify: mockModify });
+    const mockAnyOf = vi.fn().mockReturnValue(mockConfirmedCollection(mockModify));
     vi.mocked(db.timeanchors.where).mockReturnValue({
       anyOf: mockAnyOf,
     } as unknown as ReturnType<typeof db.timeanchors.where>);
@@ -246,7 +246,7 @@ describe("Sync Engine Service", () => {
     } as unknown as ReturnType<typeof db.syncQueue.orderBy>);
     vi.mocked(apiClient.post).mockResolvedValue({ status: 201 });
     vi.mocked(db.timeanchors.where).mockReturnValue({
-      anyOf: vi.fn().mockReturnValue({ modify: vi.fn() }),
+      anyOf: vi.fn().mockReturnValue(mockConfirmedCollection(vi.fn())),
     } as unknown as ReturnType<typeof db.timeanchors.where>);
 
     const processed = await processSyncQueue();
@@ -299,7 +299,7 @@ describe("Sync Engine Service", () => {
     } as unknown as ReturnType<typeof db.syncQueue.orderBy>);
     vi.mocked(apiClient.post).mockResolvedValue({ status: 201 });
     vi.mocked(db.timeanchors.where).mockReturnValue({
-      anyOf: vi.fn().mockReturnValue({ modify: vi.fn() }),
+      anyOf: vi.fn().mockReturnValue(mockConfirmedCollection(vi.fn())),
     } as unknown as ReturnType<typeof db.timeanchors.where>);
 
     await processSyncQueue();
@@ -342,7 +342,7 @@ describe("Sync Engine Service", () => {
       .mockResolvedValueOnce({ status: 201 });
 
     const mockModify = vi.fn();
-    const mockAnyOf = vi.fn().mockReturnValue({ modify: mockModify });
+    const mockAnyOf = vi.fn().mockReturnValue(mockConfirmedCollection(mockModify));
     vi.mocked(db.gameevents.where).mockReturnValue({
       anyOf: mockAnyOf,
     } as unknown as ReturnType<typeof db.gameevents.where>);
@@ -408,7 +408,7 @@ describe("Sync Engine Service", () => {
       .mockResolvedValueOnce({ status: 200 });
 
     const mockModify = vi.fn();
-    const mockAnyOf = vi.fn().mockReturnValue({ modify: mockModify });
+    const mockAnyOf = vi.fn().mockReturnValue(mockConfirmedCollection(mockModify));
     vi.mocked(db.timeanchors.where).mockReturnValue({
       anyOf: mockAnyOf,
     } as unknown as ReturnType<typeof db.timeanchors.where>);
@@ -450,7 +450,7 @@ describe("Sync Engine Service", () => {
         toArray: vi.fn().mockResolvedValue(queuedAnchorItems),
       } as unknown as ReturnType<typeof db.syncQueue.orderBy>);
       const mockModify = vi.fn();
-      const mockAnyOf = vi.fn().mockReturnValue({ modify: mockModify });
+      const mockAnyOf = vi.fn().mockReturnValue(mockConfirmedCollection(mockModify));
       vi.mocked(db.timeanchors.where).mockReturnValue({
         anyOf: mockAnyOf,
       } as unknown as ReturnType<typeof db.timeanchors.where>);
@@ -994,7 +994,7 @@ describe("Sync Engine Service", () => {
     vi.mocked(apiClient.post).mockResolvedValue({ status: 201 });
 
     const mockModify = vi.fn();
-    const mockAnyOf = vi.fn().mockReturnValue({ modify: mockModify });
+    const mockAnyOf = vi.fn().mockReturnValue(mockConfirmedCollection(mockModify));
     vi.mocked(db.timeanchors.where).mockReturnValue({
       anyOf: mockAnyOf,
     } as unknown as ReturnType<typeof db.timeanchors.where>);
@@ -1221,7 +1221,7 @@ describe("Sync Engine Service", () => {
     vi.mocked(apiClient.post).mockResolvedValue({ status: 201 });
 
     const mockModify = vi.fn();
-    const mockAnyOf = vi.fn().mockReturnValue({ modify: mockModify });
+    const mockAnyOf = vi.fn().mockReturnValue(mockConfirmedCollection(mockModify));
     vi.mocked(db.gameevents.where).mockReturnValue({
       anyOf: mockAnyOf,
     } as unknown as ReturnType<typeof db.gameevents.where>);
@@ -1250,7 +1250,7 @@ describe("Sync Engine Service", () => {
     vi.mocked(apiClient.post).mockResolvedValue({ status: 201 });
 
     const mockModify = vi.fn();
-    const mockAnyOf = vi.fn().mockReturnValue({ modify: mockModify });
+    const mockAnyOf = vi.fn().mockReturnValue(mockConfirmedCollection(mockModify));
     vi.mocked(db.timeanchors.where).mockReturnValue({
       anyOf: mockAnyOf,
     } as unknown as ReturnType<typeof db.timeanchors.where>);
@@ -1597,7 +1597,7 @@ describe("Sync Engine Service", () => {
     vi.mocked(apiClient.delete).mockResolvedValue({ status: 200 });
 
     const mockModify = vi.fn();
-    const mockAnyOf = vi.fn().mockReturnValue({ modify: mockModify });
+    const mockAnyOf = vi.fn().mockReturnValue(mockConfirmedCollection(mockModify));
     vi.mocked(db.gameevents.where).mockReturnValue({
       anyOf: mockAnyOf,
     } as unknown as ReturnType<typeof db.gameevents.where>);
@@ -1668,7 +1668,7 @@ describe("Sync Engine Service", () => {
     vi.mocked(apiClient.delete).mockResolvedValue({ status: 200 });
 
     const mockModify = vi.fn();
-    const mockAnyOf = vi.fn().mockReturnValue({ modify: mockModify });
+    const mockAnyOf = vi.fn().mockReturnValue(mockConfirmedCollection(mockModify));
     vi.mocked(db.timeanchors.where).mockReturnValue({
       anyOf: mockAnyOf,
     } as unknown as ReturnType<typeof db.timeanchors.where>);
@@ -2020,7 +2020,7 @@ describe("Direct Helper Unit Tests (markEntitiesSynced)", () => {
 
   it("handles substitution payload with playerOutLineupId and playerInLineupId strings", async () => {
     const mockModify = vi.fn();
-    const mockFilter = vi.fn().mockReturnValue({ modify: mockModify });
+    const mockFilter = vi.fn().mockReturnValue(mockConfirmedCollection(mockModify));
     vi.mocked(db.playerpresences.where).mockReturnValue({
       equals: vi.fn().mockReturnValue({ filter: mockFilter }),
     } as unknown as ReturnType<typeof db.playerpresences.where>);
@@ -2034,6 +2034,15 @@ describe("Direct Helper Unit Tests (markEntitiesSynced)", () => {
     expect(db.playerpresences.where).toHaveBeenCalledWith("periodNumber");
     expect(mockModify).toHaveBeenCalledWith({ isSynced: 1 });
   });
+});
+
+/**
+ * Mocks the `where("id").anyOf(ids)` collection. Queue marking calls
+ * `modify` directly; sync-batch marking calls `filter(...).modify(...)`.
+ */
+const mockConfirmedCollection = (modify: ReturnType<typeof vi.fn>) => ({
+  modify,
+  filter: vi.fn().mockReturnValue({ modify }),
 });
 
 /**
@@ -2129,7 +2138,7 @@ describe("Batch Sync Service (syncMatchBatch)", () => {
     );
 
     const mockModify = vi.fn();
-    const mockAnyOf = vi.fn().mockReturnValue({ modify: mockModify });
+    const mockAnyOf = vi.fn().mockReturnValue(mockConfirmedCollection(mockModify));
 
     vi.mocked(db.timeanchors.where).mockReturnValue({
       equals: vi.fn().mockReturnValue({
@@ -2211,7 +2220,26 @@ describe("Batch Sync Service (syncMatchBatch)", () => {
     expect(mockAnyOf).toHaveBeenCalledWith(["a1"]);
     expect(mockAnyOf).toHaveBeenCalledWith(["p1"]);
     expect(mockModify).toHaveBeenCalledTimes(3);
-    expect(mockModify).toHaveBeenCalledWith({ isSynced: 1 });
+
+    // Only rows that still match the uploaded snapshot are marked synced.
+    const confirmedCollection = mockAnyOf.mock.results[0].value as ReturnType<
+      typeof mockConfirmedCollection
+    >;
+    const [eventPredicate] = confirmedCollection.filter.mock.calls[0] as [
+      (row: Record<string, unknown>) => boolean,
+    ];
+    expect(eventPredicate(mockEvents[0])).toBe(true);
+    expect(eventPredicate({ ...mockEvents[0], isLeadToGoal: true })).toBe(
+      false,
+    );
+    expect(eventPredicate({ ...mockEvents[0], id: "e-unknown" })).toBe(false);
+
+    const [markSynced] = mockModify.mock.calls[0] as [
+      (row: { isSynced: number }) => void,
+    ];
+    const row = { isSynced: 0 };
+    markSynced(row);
+    expect(row.isSynced).toBe(1);
     // Tracking data is no longer reconciled against queued requests.
     expect(db.syncQueue.toArray).not.toHaveBeenCalled();
     expect(db.syncQueue.delete).not.toHaveBeenCalled();
@@ -2308,7 +2336,7 @@ describe("Batch Sync Service (syncMatchBatch)", () => {
     });
     vi.mocked(db.timeanchors.where).mockReturnValue({
       equals: anchorEquals,
-      anyOf: vi.fn().mockReturnValue({ modify: vi.fn() }),
+      anyOf: vi.fn().mockReturnValue(mockConfirmedCollection(vi.fn())),
     } as unknown as ReturnType<typeof db.timeanchors.where>);
     vi.mocked(db.syncQueue.toArray).mockResolvedValue([] as never);
     vi.mocked(apiClient.post).mockResolvedValue({
@@ -2407,7 +2435,7 @@ describe("Batch Sync Service (syncMatchBatch)", () => {
     const mockAnchors = [{ id: "a1", matchId: "m123", isSynced: 0 }];
 
     const mockModify = vi.fn();
-    const mockAnyOf = vi.fn().mockReturnValue({ modify: mockModify });
+    const mockAnyOf = vi.fn().mockReturnValue(mockConfirmedCollection(mockModify));
 
     vi.mocked(db.matchlineups.where).mockReturnValue({
       equals: vi.fn().mockReturnValue({
@@ -2531,7 +2559,7 @@ describe("Batch Sync Service (syncMatchBatch)", () => {
             },
           ]),
         }),
-        anyOf: vi.fn().mockReturnValue({ modify: mockModify }),
+        anyOf: vi.fn().mockReturnValue(mockConfirmedCollection(mockModify)),
       } as unknown as ReturnType<typeof db.timeanchors.where>);
       const rejection = { status, message: "Rejected by server" };
       vi.mocked(apiClient.post).mockRejectedValueOnce(rejection);
@@ -2624,7 +2652,7 @@ describe("Batch Sync Service (syncMatchBatch)", () => {
       ];
 
       const mockModify = vi.fn();
-      const mockAnyOf = vi.fn().mockReturnValue({ modify: mockModify });
+      const mockAnyOf = vi.fn().mockReturnValue(mockConfirmedCollection(mockModify));
       vi.mocked(db.timeanchors.where).mockReturnValue({
         anyOf: mockAnyOf,
       } as unknown as ReturnType<typeof db.timeanchors.where>);
@@ -2663,7 +2691,7 @@ describe("Batch Sync Service (syncMatchBatch)", () => {
       ];
 
       const mockModify = vi.fn();
-      const mockAnyOf = vi.fn().mockReturnValue({ modify: mockModify });
+      const mockAnyOf = vi.fn().mockReturnValue(mockConfirmedCollection(mockModify));
 
       vi.mocked(db.matchlineups.where).mockReturnValue({
         equals: vi.fn().mockReturnValue({
@@ -2718,7 +2746,7 @@ describe("Batch Sync Service (syncMatchBatch)", () => {
 
     it("handles non-string or primitive values in extractPresenceIds and extractPresenceLineupIds", async () => {
       const mockModify = vi.fn();
-      const mockFilter = vi.fn().mockReturnValue({ modify: mockModify });
+      const mockFilter = vi.fn().mockReturnValue(mockConfirmedCollection(mockModify));
       const mockEquals = vi.fn().mockReturnValue({ filter: mockFilter });
 
       vi.mocked(db.playerpresences.where).mockReturnValue({
@@ -2904,7 +2932,7 @@ describe("Batch Sync Service (syncMatchBatch)", () => {
         toArray: vi.fn().mockResolvedValue(mockItems),
       } as never);
       vi.mocked(db.timeanchors.where).mockReturnValue({
-        anyOf: vi.fn().mockReturnValue({ modify: vi.fn() }),
+        anyOf: vi.fn().mockReturnValue(mockConfirmedCollection(vi.fn())),
       } as unknown as ReturnType<typeof db.timeanchors.where>);
 
       vi.mocked(apiClient.post).mockResolvedValue({ status: 201 });
@@ -3006,7 +3034,7 @@ describe("Batch Sync Service (syncMatchBatch)", () => {
       mockSinglePendingBatchEvent();
       const mockModify = vi.fn();
       vi.mocked(db.gameevents.where).mockReturnValue({
-        anyOf: vi.fn().mockReturnValue({ modify: mockModify }),
+        anyOf: vi.fn().mockReturnValue(mockConfirmedCollection(mockModify)),
       } as never);
       vi.mocked(apiClient.post).mockResolvedValue({
         syncedEventIds: ["e-pending"],
@@ -3022,7 +3050,7 @@ describe("Batch Sync Service (syncMatchBatch)", () => {
         [db.gameevents, db.timeanchors, db.playerpresences],
         expect.any(Function),
       );
-      expect(mockModify).toHaveBeenCalledWith({ isSynced: 1 });
+      expect(mockModify).toHaveBeenCalledWith(expect.any(Function));
       expect(db.syncQueue.toArray).not.toHaveBeenCalled();
       expect(db.syncQueue.delete).not.toHaveBeenCalled();
     });

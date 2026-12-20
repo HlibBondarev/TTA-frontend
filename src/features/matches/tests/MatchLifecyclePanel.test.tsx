@@ -159,16 +159,13 @@ vi.mock("../../../db/ttaDatabase", () => ({
         last: vi.fn().mockResolvedValue(undefined),
       }),
     },
+    // Deleting an anchor also removes legacy queued requests that carry it.
     syncQueue: {
       add: vi.fn(),
       delete: vi.fn(),
+      bulkDelete: vi.fn().mockResolvedValue(undefined),
       filter: vi.fn().mockReturnValue({
-        toArray: vi.fn().mockResolvedValue([
-          {
-            id: 1,
-            payload: JSON.stringify([{ id: "seed-end-anchor" }]),
-          },
-        ]),
+        primaryKeys: vi.fn().mockResolvedValue([]),
       }),
     },
     transaction: vi.fn((_mode, _tables, cb) => cb()),

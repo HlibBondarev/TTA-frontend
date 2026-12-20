@@ -3,6 +3,7 @@ import { matchFinalizationService } from "../../services/matchFinalizationServic
 import { apiClient } from "../../api/client";
 import { db } from "../../db/ttaDatabase";
 import {
+  countUnsyncedMatchTrackingEntities,
   processSyncQueue,
   syncMatchBatch,
   waitForActiveSyncRun,
@@ -20,6 +21,7 @@ vi.mock("../../services/syncService", () => ({
   processSyncQueue: vi.fn().mockResolvedValue(1),
   syncMatchBatch: vi.fn().mockResolvedValue(undefined),
   waitForActiveSyncRun: vi.fn().mockResolvedValue(undefined),
+  countUnsyncedMatchTrackingEntities: vi.fn().mockResolvedValue(0),
 }));
 
 vi.mock("../../services/matchCleanupService", () => ({
@@ -190,6 +192,10 @@ describe("matchFinalizationService", () => {
     await matchFinalizationService.finalizeMatch(params);
 
     expect(syncMatchBatch).toHaveBeenCalledWith(matchId, "team-456");
+    expect(countUnsyncedMatchTrackingEntities).toHaveBeenCalledWith(
+      matchId,
+      "team-456",
+    );
     expect(processSyncQueue).toHaveBeenCalledTimes(1);
     expect(processSyncQueue).toHaveBeenCalledWith(matchId, {
       abortOnConflictOrForbidden: true,
@@ -257,6 +263,7 @@ describe("matchFinalizationService", () => {
         firstCallOrder(vi.mocked(processSyncQueue)),
         firstCallOrder(vi.mocked(db.syncQueue.filter)),
         firstCallOrder(vi.mocked(syncMatchBatch)),
+        firstCallOrder(vi.mocked(countUnsyncedMatchTrackingEntities)),
         firstCallOrder(vi.mocked(apiClient.put)),
         firstCallOrder(vi.mocked(deleteMatchLocally)),
       ];
@@ -487,12 +494,17 @@ describe("matchFinalizationService", () => {
         type: 1, // PeriodEnd
       }),
     );
-    expect(db.playerpresences.update).toHaveBeenCalledWith(
-      "presence-1",
-      expect.objectContaining({
-        timeOut: expect.any(String),
-      }),
-    );
+    // Auto-closed presences are marked like a regular End Period closure, so
+    // Undo End Period can reopen them if finalization fails before upload.
+    const periodEndAnchor = vi
+      .mocked(db.timeanchors.add)
+      .mock.calls.map(([anchor]) => anchor)
+      .find((anchor) => anchor.type === 1);
+    expect(db.playerpresences.update).toHaveBeenCalledWith("presence-1", {
+      timeOut: periodEndAnchor?.timestamp,
+      isSynced: 0,
+      closedByPeriodEnd: true,
+    });
     expect(syncMatchBatch).toHaveBeenCalledWith(matchId, "team-456");
     expect(processSyncQueue).toHaveBeenCalledTimes(1);
     expect(processSyncQueue).toHaveBeenCalledWith(matchId, {
@@ -1055,6 +1067,23 @@ describe("matchFinalizationService", () => {
         expect(matchLockService.isMatchLocked(sharedMatchId)).toBe(false);
       },
     );
+
+    it("should abort before PUT /result and PUT /events/normalize without purging when sync-batch confirms only part of the batch", async () => {
+      vi.mocked(countUnsyncedMatchTrackingEntities).mockResolvedValueOnce(2);
+
+      await expect(finalizeFor(homeTeamId)).rejects.toThrow(
+        "Cannot finalize match: 2 tracking change(s) were not confirmed by sync-batch. Please retry the synchronization.",
+      );
+
+      expect(syncMatchBatch).toHaveBeenCalledWith(sharedMatchId, homeTeamId);
+      expect(countUnsyncedMatchTrackingEntities).toHaveBeenCalledWith(
+        sharedMatchId,
+        homeTeamId,
+      );
+      expect(apiClient.put).not.toHaveBeenCalled();
+      expect(deleteMatchLocally).not.toHaveBeenCalled();
+      expect(matchLockService.isMatchLocked(sharedMatchId)).toBe(false);
+    });
 
     it.each([409, 403])(
       "should propagate a %i response while draining the sync queue without uploading the sync-batch or purging local data",

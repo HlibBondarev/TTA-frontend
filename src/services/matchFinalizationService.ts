@@ -2,6 +2,7 @@ import { apiClient } from "../api/client";
 import { db, type TimeAnchor } from "../db/ttaDatabase";
 import { persistDraftMatchResult } from "../db/draftMatchResultService";
 import {
+  countUnsyncedMatchTrackingEntities,
   processSyncQueue,
   syncMatchBatch,
   waitForActiveSyncRun,
@@ -144,11 +145,14 @@ const closeOpenPresencesInPeriod = async (
     .filter((p) => p.timeOut === null && lineupIds.has(p.matchLineupId))
     .toArray();
 
+  // Marked like a regular End Period closure, so Undo End Period reopens
+  // these presences if finalization fails before they are uploaded.
   await Promise.all(
     activePresences.map((p) =>
       db.playerpresences.update(p.id, {
         timeOut: timestamp,
         isSynced: 0,
+        closedByPeriodEnd: true,
       }),
     ),
   );
@@ -232,6 +236,25 @@ const assertMatchSyncQueueDrained = async (matchId: string): Promise<void> => {
   }
 };
 
+/**
+ * Throws when tracking rows of the match/team are still unsynced after
+ * `sync-batch`, e.g. because the server acknowledged only part of the batch.
+ */
+const assertMatchTrackingFullySynced = async (
+  matchId: string,
+  teamId: string,
+): Promise<void> => {
+  const remainingCount = await countUnsyncedMatchTrackingEntities(
+    matchId,
+    teamId,
+  );
+  if (remainingCount > 0) {
+    throw new Error(
+      `Cannot finalize match: ${remainingCount} tracking change(s) were not confirmed by sync-batch. Please retry the synchronization.`,
+    );
+  }
+};
+
 export const matchFinalizationService = {
   /**
    * Sequentially completes match recording: closes any open period locally,
@@ -300,8 +323,10 @@ export const matchFinalizationService = {
       await assertMatchSyncQueueDrained(normalizedMatchId);
 
       // Step 2: Upload every remaining unsynced period of the team in one
-      // atomic sync-batch. A 403/409 rejection propagates before any purge.
+      // atomic sync-batch. A 403/409 rejection propagates before any purge,
+      // and so does a partial acknowledgment that leaves rows unsynced.
       await syncMatchBatch(normalizedMatchId, normalizedTeamId);
+      await assertMatchTrackingFullySynced(normalizedMatchId, normalizedTeamId);
 
       // Step 3: Record match result scores and weather/water temperature,
       // unless the result is already recorded on the backend. The saved result

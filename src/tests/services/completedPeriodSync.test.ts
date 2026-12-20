@@ -7,6 +7,7 @@ import {
 } from "../../db/ttaDatabase";
 import { apiClient } from "../../api/client";
 import { matchLockService } from "../../services/matchLockService";
+import { matchFinalizationService } from "../../services/matchFinalizationService";
 import {
   getMatchSyncStatus,
   syncCompletedMatchPeriods,
@@ -28,8 +29,18 @@ const SYNC_BATCH_ENDPOINT = `/Matches/${MATCH_ID}/sync-batch`;
 
 interface SyncBatchRequestBody {
   events: Array<{ id: string; periodNumber: number }>;
-  anchors: Array<{ id: string; periodNumber: number; teamId: string }>;
-  presences: Array<{ id: string; periodNumber: number }>;
+  anchors: Array<{
+    id: string;
+    periodNumber: number;
+    teamId: string;
+    type: number;
+    timestamp: string;
+  }>;
+  presences: Array<{
+    id: string;
+    periodNumber: number;
+    timeOut?: string | null;
+  }>;
 }
 
 const buildAnchor = (
@@ -130,6 +141,47 @@ const acknowledgeEverySyncBatchEntity = () => {
     },
   );
 };
+
+/**
+ * Server stub that applies `duringRequest` while the sync-batch request is in
+ * flight, then acknowledges every uploaded entity.
+ */
+const acknowledgeAfterLocalChange = (duringRequest: () => Promise<unknown>) => {
+  vi.mocked(apiClient.post).mockImplementation(
+    async (endpoint: string, body?: unknown) => {
+      if (endpoint !== SYNC_BATCH_ENDPOINT) return {};
+      await duringRequest();
+      const payload = body as SyncBatchRequestBody;
+      return {
+        syncedEventIds: payload.events.map((e) => e.id),
+        syncedAnchorIds: payload.anchors.map((a) => a.id),
+        syncedPresenceIds: payload.presences.map((p) => p.id),
+      };
+    },
+  );
+};
+
+/** A request queued by a client before completed-period sync. */
+const queueLegacyPresenceInitialize = (presenceId: string) =>
+  db.syncQueue.add({
+    actionType: "POST",
+    endpoint: `/Matches/${MATCH_ID}/presence/initialize`,
+    payload: JSON.stringify({
+      periodNumber: 1,
+      timeIn: "2026-10-05T10:00:00.000Z",
+      presenceItems: [{ id: presenceId, matchLineupId: "lineup-1" }],
+    }),
+    createdAt: "2026-10-05T10:00:00.000Z",
+  });
+
+const seedLineup = () =>
+  db.matchlineups.add({
+    id: "lineup-1",
+    matchId: MATCH_ID,
+    playerRosterId: null,
+    number: 7,
+    positionId: null,
+  });
 
 const getSyncBatchBodies = (): SyncBatchRequestBody[] =>
   vi
@@ -271,6 +323,60 @@ describe("Completed-period sync-batch synchronization (real Dexie)", () => {
         "pres-p2": 0,
         "pres-p3": 0,
       });
+    });
+
+    it("keeps an event edited while the sync-batch request is in flight unsynced and uploads it next time", async () => {
+      await seedMatchWithTwoCompletedPeriodsAndOpenThird();
+      acknowledgeAfterLocalChange(() =>
+        db.gameevents.update("evt-p1", { isLeadToGoal: true }),
+      );
+
+      await syncCompletedMatchPeriods(MATCH_ID, TEAM_ID);
+
+      const editedEvent = await db.gameevents.get("evt-p1");
+      expect(editedEvent).toEqual(
+        expect.objectContaining({ isLeadToGoal: true, isSynced: 0 }),
+      );
+      expect((await syncedState()).events["evt-p2"]).toBe(1);
+
+      acknowledgeEverySyncBatchEntity();
+      vi.mocked(apiClient.post).mockClear();
+      await syncCompletedMatchPeriods(MATCH_ID, TEAM_ID);
+
+      const [retryBody] = getSyncBatchBodies();
+      expect(idsOf(retryBody.events)).toEqual(["evt-p1"]);
+      expect(retryBody.events[0]).toEqual(
+        expect.objectContaining({ isLeadToGoal: true }),
+      );
+      expect((await db.gameevents.get("evt-p1"))?.isSynced).toBe(1);
+    });
+
+    it("keeps a presence reopened while the sync-batch request is in flight unsynced", async () => {
+      await seedMatchWithTwoCompletedPeriodsAndOpenThird();
+      acknowledgeAfterLocalChange(() =>
+        db.playerpresences.update("pres-p2", { timeOut: null }),
+      );
+
+      await syncCompletedMatchPeriods(MATCH_ID, TEAM_ID);
+
+      expect(await db.playerpresences.get("pres-p2")).toEqual(
+        expect.objectContaining({ timeOut: null, isSynced: 0 }),
+      );
+      expect((await syncedState()).presences["pres-p1"]).toBe(1);
+    });
+
+    it("keeps an anchor changed while the sync-batch request is in flight unsynced", async () => {
+      await seedMatchWithTwoCompletedPeriodsAndOpenThird();
+      acknowledgeAfterLocalChange(() =>
+        db.timeanchors.update("p2-end", {
+          timestamp: "2026-10-05T10:30:00.000Z",
+        }),
+      );
+
+      await syncCompletedMatchPeriods(MATCH_ID, TEAM_ID);
+
+      expect((await db.timeanchors.get("p2-end"))?.isSynced).toBe(0);
+      expect((await db.timeanchors.get("p2-start"))?.isSynced).toBe(1);
     });
 
     it("drains queued requests first so legacy items are not uploaded twice", async () => {
@@ -430,6 +536,116 @@ describe("Completed-period sync-batch synchronization (real Dexie)", () => {
 
       const [body] = getSyncBatchBodies();
       expect(idsOf(body.events)).toEqual(["evt-p1", "evt-p2"]);
+    });
+  });
+
+  describe("upgrade window: legacy presence/initialize request still queued", () => {
+    it("uploads the End Period closure of a presence whose legacy initialize request is drained first", async () => {
+      await seedLineup();
+      await db.timeanchors.bulkAdd([
+        buildAnchor("p1-start", 1, 0, 1),
+        buildAnchor("p1-end", 1, 1, 2),
+      ]);
+      const periodEndTimestamp = "2026-10-05T10:02:00.000Z";
+      await db.playerpresences.add(
+        buildPresence("pres-legacy", 1, periodEndTimestamp, {
+          closedByPeriodEnd: true,
+        }),
+      );
+      await queueLegacyPresenceInitialize("pres-legacy");
+      acknowledgeEverySyncBatchEntity();
+
+      const result = await syncCompletedMatchPeriods(MATCH_ID, TEAM_ID);
+
+      expect(result).toEqual({
+        processedQueueItems: 1,
+        uploadedPeriodNumbers: [1],
+      });
+      const [body] = getSyncBatchBodies();
+      expect(body.presences).toEqual([
+        expect.objectContaining({
+          id: "pres-legacy",
+          timeOut: periodEndTimestamp,
+        }),
+      ]);
+      expect((await db.playerpresences.get("pres-legacy"))?.isSynced).toBe(1);
+      expect(await db.syncQueue.count()).toBe(0);
+    });
+
+    it("still marks a presence synced by its legacy initialize request while it stays open", async () => {
+      await seedLineup();
+      await db.timeanchors.add(buildAnchor("p1-start", 1, 0, 1));
+      await db.playerpresences.add(buildPresence("pres-open", 1, null));
+      await queueLegacyPresenceInitialize("pres-open");
+      vi.mocked(apiClient.post).mockResolvedValue({});
+
+      await syncCompletedMatchPeriods(MATCH_ID, TEAM_ID);
+
+      expect((await db.playerpresences.get("pres-open"))?.isSynced).toBe(1);
+      expect(getSyncBatchBodies()).toHaveLength(0);
+    });
+
+    it("uploads the finalization auto-close of a presence whose legacy initialize request is drained first", async () => {
+      await seedLineup();
+      await db.timeanchors.add(buildAnchor("p1-start", 1, 0, 1));
+      await db.playerpresences.add(buildPresence("pres-legacy", 1, null));
+      await queueLegacyPresenceInitialize("pres-legacy");
+      acknowledgeEverySyncBatchEntity();
+      vi.mocked(apiClient.put).mockResolvedValue({});
+
+      await matchFinalizationService.finalizeMatch({
+        matchId: MATCH_ID,
+        activeTeamId: TEAM_ID,
+        homeScore: 5,
+        guestScore: 4,
+        temperature: null,
+        skipResultUpdate: true,
+      });
+
+      const [body] = getSyncBatchBodies();
+      const periodEnd = body.anchors.find((a) => a.type === 1);
+      expect(periodEnd).toBeDefined();
+      expect(body.presences).toEqual([
+        expect.objectContaining({
+          id: "pres-legacy",
+          timeOut: periodEnd?.timestamp,
+        }),
+      ]);
+      expect(apiClient.put).toHaveBeenCalledWith(
+        `/Matches/${MATCH_ID}/teams/${TEAM_ID}/events/normalize`,
+      );
+      expect(await db.playerpresences.count()).toBe(0);
+    });
+
+    it("aborts finalization without purging when sync-batch confirms only part of the batch", async () => {
+      await seedMatchWithTwoCompletedPeriodsAndOpenThird();
+      vi.mocked(apiClient.post).mockImplementation(
+        async (endpoint: string, body?: unknown) => {
+          if (endpoint !== SYNC_BATCH_ENDPOINT) return {};
+          const payload = body as SyncBatchRequestBody;
+          return {
+            syncedEventIds: payload.events.map((e) => e.id),
+            syncedAnchorIds: payload.anchors.map((a) => a.id),
+            syncedPresenceIds: [],
+          };
+        },
+      );
+
+      await expect(
+        matchFinalizationService.finalizeMatch({
+          matchId: MATCH_ID,
+          activeTeamId: TEAM_ID,
+          homeScore: 5,
+          guestScore: 4,
+          temperature: null,
+        }),
+      ).rejects.toThrow(
+        "Cannot finalize match: 3 tracking change(s) were not confirmed by sync-batch.",
+      );
+
+      expect(apiClient.put).not.toHaveBeenCalled();
+      expect(await db.playerpresences.count()).toBe(3);
+      expect(matchLockService.isMatchLocked(MATCH_ID)).toBe(false);
     });
   });
 

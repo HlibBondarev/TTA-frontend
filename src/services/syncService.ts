@@ -1,3 +1,4 @@
+import type { Table } from "dexie";
 import { apiClient } from "../api/client";
 import {
   db,
@@ -404,38 +405,108 @@ const timestampsEqual = (a?: string | null, b?: string | null): boolean => {
   );
 };
 
+interface SyncableRow {
+  id: string;
+  isSynced: number;
+}
+
+/** Event fields sent by `sync-batch`; a change to any of them needs a re-upload. */
+const UPLOADED_EVENT_FIELDS: readonly (keyof GameEvent)[] = [
+  "matchLineupId",
+  "eventDefinitionId",
+  "periodNumber",
+  "eventTimestamp",
+  "isLeadToGoal",
+  "locationX",
+  "locationY",
+  "shotLocationX",
+  "shotLocationY",
+];
+
+/** Anchor fields sent by `sync-batch`. */
+const UPLOADED_ANCHOR_FIELDS: readonly (keyof TimeAnchor)[] = [
+  "teamId",
+  "periodNumber",
+  "type",
+  "timestamp",
+];
+
+/** Presence fields sent by `sync-batch` (a reopened presence has a new `timeOut`). */
+const UPLOADED_PRESENCE_FIELDS: readonly (keyof PlayerPresence)[] = [
+  "matchLineupId",
+  "periodNumber",
+  "timeIn",
+  "timeOut",
+];
+
 /**
- * Atomically marks the entities confirmed by `sync-batch` as synced.
+ * `true` when the stored row still holds the uploaded values. Missing optional
+ * values (`undefined`) and `null` are treated as equal.
+ */
+const hasSameUploadedValues = <T>(
+  stored: T,
+  uploaded: T,
+  fields: readonly (keyof T)[],
+): boolean =>
+  fields.every((field) => (stored[field] ?? null) === (uploaded[field] ?? null));
+
+/**
+ * Marks the confirmed rows synced, except rows changed locally while the
+ * request was in flight: they keep `isSynced: 0` for the next upload.
+ */
+const markConfirmedRowsSynced = async <T extends SyncableRow>(
+  table: Table<T, string>,
+  confirmedIds: string[],
+  uploadedRows: readonly T[],
+  fields: readonly (keyof T)[],
+): Promise<void> => {
+  if (confirmedIds.length === 0) return;
+
+  const uploadedById = new Map(uploadedRows.map((row) => [row.id, row]));
+  await table
+    .where("id")
+    .anyOf(confirmedIds)
+    .filter((stored) => {
+      const uploaded = uploadedById.get(stored.id);
+      return (
+        uploaded !== undefined && hasSameUploadedValues(stored, uploaded, fields)
+      );
+    })
+    .modify((row) => {
+      row.isSynced = 1;
+    });
+};
+
+/**
+ * Atomically marks the entities confirmed by `sync-batch` as synced when they
+ * still match the uploaded snapshot.
  */
 const markBatchEntitiesSynced = async (
   batchData: MatchSyncBatchResponse,
+  uploaded: MatchTrackingSnapshot,
 ): Promise<void> => {
-  const syncedEventIds = batchData?.syncedEventIds ?? [];
-  const syncedAnchorIds = batchData?.syncedAnchorIds ?? [];
-  const syncedPresenceIds = batchData?.syncedPresenceIds ?? [];
-
   await db.transaction(
     "rw",
     [db.gameevents, db.timeanchors, db.playerpresences],
     async () => {
-      if (syncedEventIds.length > 0) {
-        await db.gameevents
-          .where("id")
-          .anyOf(syncedEventIds)
-          .modify({ isSynced: 1 });
-      }
-      if (syncedAnchorIds.length > 0) {
-        await db.timeanchors
-          .where("id")
-          .anyOf(syncedAnchorIds)
-          .modify({ isSynced: 1 });
-      }
-      if (syncedPresenceIds.length > 0) {
-        await db.playerpresences
-          .where("id")
-          .anyOf(syncedPresenceIds)
-          .modify({ isSynced: 1 });
-      }
+      await markConfirmedRowsSynced(
+        db.gameevents,
+        batchData?.syncedEventIds ?? [],
+        uploaded.events,
+        UPLOADED_EVENT_FIELDS,
+      );
+      await markConfirmedRowsSynced(
+        db.timeanchors,
+        batchData?.syncedAnchorIds ?? [],
+        uploaded.anchors,
+        UPLOADED_ANCHOR_FIELDS,
+      );
+      await markConfirmedRowsSynced(
+        db.playerpresences,
+        batchData?.syncedPresenceIds ?? [],
+        uploaded.presences,
+        UPLOADED_PRESENCE_FIELDS,
+      );
     },
   );
 };
@@ -474,7 +545,7 @@ const uploadMatchBatch = async (
     normalizedMatchId,
     formatBatchPayload(uploaded),
   );
-  await markBatchEntitiesSynced(batchData);
+  await markBatchEntitiesSynced(batchData, uploaded);
   return { batchData, uploaded };
 };
 
@@ -502,6 +573,21 @@ export const syncMatchBatch = async (
 
   const { batchData } = await uploadMatchBatch(matchId.trim(), teamId, options);
   return batchData;
+};
+
+/**
+ * Counts the unsynced tracking rows of a match/team in every period.
+ * Finalization uses it to detect a partial `sync-batch` acknowledgment.
+ */
+export const countUnsyncedMatchTrackingEntities = async (
+  matchId: string,
+  teamId: string,
+): Promise<number> => {
+  const snapshot = await loadMatchTrackingSnapshot(
+    matchId.trim(),
+    teamId.trim(),
+  );
+  return countSnapshotEntities(selectUnsyncedEntities(snapshot));
 };
 
 const countQueuedItems = async (
@@ -633,6 +719,19 @@ const shouldSyncNonInitializePresence = (
   return presence.timeOut !== null;
 };
 
+/**
+ * A legacy `presence/initialize` acknowledgment covers only the opening of a
+ * presence. A presence closed locally since then (End Period or finalization
+ * auto-close) stays unsynced, so `sync-batch` still uploads its `timeOut`.
+ */
+const shouldSyncInitializedPresence = (
+  presence: PlayerPresence,
+  explicitPresenceIds: Set<string>,
+  targetStatus: number,
+): boolean =>
+  explicitPresenceIds.has(presence.id) &&
+  (targetStatus !== 1 || presence.timeOut === null);
+
 const syncPresences = async (
   payload: unknown,
   targetStatus: number = 1,
@@ -653,7 +752,9 @@ const syncPresences = async (
     await db.playerpresences
       .where("periodNumber")
       .equals(presencePayload.periodNumber)
-      .filter((p) => explicitPresenceIds.has(p.id))
+      .filter((p) =>
+        shouldSyncInitializedPresence(p, explicitPresenceIds, targetStatus),
+      )
       .modify({ isSynced: targetStatus });
     return;
   }

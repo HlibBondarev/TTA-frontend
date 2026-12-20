@@ -12,7 +12,11 @@ import matchReducer, {
   setPeriodStatePayload,
   resetMatchState,
 } from "../store/matchSlice";
-import { db, type TimeAnchor } from "../../../db/ttaDatabase";
+import {
+  db,
+  type SyncQueueItem,
+  type TimeAnchor,
+} from "../../../db/ttaDatabase";
 import { apiClient } from "../../../api/client";
 import { matchLockService } from "../../../services/matchLockService";
 import { vi, describe, beforeEach, test, expect } from "vitest";
@@ -24,6 +28,8 @@ vi.mock("../../../api/client", () => ({
 }));
 
 let mockTimeAnchors: TimeAnchor[] = [];
+/** Requests queued by a client before completed-period sync (legacy). */
+let mockLegacySyncQueue: SyncQueueItem[] = [];
 let mockPlayerPresences: Array<{
   id: string;
   periodNumber: number;
@@ -193,11 +199,26 @@ vi.mock("../../../db/ttaDatabase", () => ({
         last: vi.fn().mockResolvedValue(undefined),
       }),
     },
-    // Tracking writes never touch the sync queue; these spies prove it.
+    // Tracking writes never enqueue; deleting an anchor only removes legacy
+    // queued requests that still carry it.
     syncQueue: {
       add: vi.fn(),
       delete: vi.fn(),
-      filter: vi.fn(),
+      filter: vi.fn((predicate: (item: SyncQueueItem) => boolean) => ({
+        primaryKeys: vi.fn(() =>
+          Promise.resolve(
+            mockLegacySyncQueue
+              .filter(predicate)
+              .map((item) => item.id as number),
+          ),
+        ),
+      })),
+      bulkDelete: vi.fn((ids: number[]) => {
+        mockLegacySyncQueue = mockLegacySyncQueue.filter(
+          (item) => !ids.includes(item.id as number),
+        );
+        return Promise.resolve();
+      }),
     },
     transaction: vi.fn((...args: unknown[]) => {
       const cb = args[args.length - 1];
@@ -238,6 +259,7 @@ describe("useMatchLifecycle Hook & State Machine", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mockTimeAnchors = [];
+    mockLegacySyncQueue = [];
     mockPlayerPresences = [];
     matchLockService.clearAllMatchLocks();
 
@@ -317,9 +339,12 @@ describe("useMatchLifecycle Hook & State Machine", () => {
           ...p,
         }));
 
+        const legacySyncQueueSnapshot = [...mockLegacySyncQueue];
+
         const restoreSnapshots = () => {
           mockTimeAnchors = timeAnchorsSnapshot;
           mockPlayerPresences = playerPresencesSnapshot;
+          mockLegacySyncQueue = legacySyncQueueSnapshot;
         };
 
         try {
@@ -1147,7 +1172,23 @@ describe("useMatchLifecycle Hook & State Machine", () => {
     expect(store.getState().match.isPeriodActive).toBe(true);
   });
 
-  test("should remove a local time anchor in removeTimeAnchor without touching syncQueue", async () => {
+  test("should remove a local time anchor and only the legacy queued requests carrying it in removeTimeAnchor", async () => {
+    mockLegacySyncQueue = [
+      {
+        id: 101,
+        actionType: "POST",
+        endpoint: "/Matches/test-match-id/anchors",
+        payload: JSON.stringify([{ id: "target-anchor-id", type: 0 }]),
+        createdAt: "2020-01-01T10:00:00Z",
+      },
+      {
+        id: 102,
+        actionType: "DELETE",
+        endpoint: "/Matches/other-match/teams/team-x/catch",
+        payload: "{}",
+        createdAt: "2020-01-01T10:00:00Z",
+      },
+    ];
     const store = createTestStore();
     const { result } = renderHook(() => useMatchLifecycle(), {
       wrapper: ({ children }) => <Provider store={store}>{children}</Provider>,
@@ -1160,11 +1201,12 @@ describe("useMatchLifecycle Hook & State Machine", () => {
     expect(db.timeanchors.delete).toHaveBeenCalledWith("target-anchor-id");
     expect(db.transaction).toHaveBeenCalledWith(
       "rw",
-      [db.timeanchors],
+      [db.timeanchors, db.syncQueue],
       expect.any(Function),
     );
-    expect(db.syncQueue.filter).not.toHaveBeenCalled();
-    expect(db.syncQueue.delete).not.toHaveBeenCalled();
+    expect(db.syncQueue.bulkDelete).toHaveBeenCalledWith([101]);
+    expect(mockLegacySyncQueue.map((item) => item.id)).toEqual([102]);
+    expect(db.syncQueue.add).not.toHaveBeenCalled();
   });
 
   test("should remove the time anchor when revertStartPeriod and revertEndPeriod are called with anchorId", async () => {
@@ -2354,11 +2396,33 @@ describe("useMatchLifecycle Hook & State Machine", () => {
     expect(earlierSubPresence?.timeOut).toBe("2020-01-01T10:05:00Z");
   });
 
-  test("should not read or modify the sync queue during revertEndPeriod", async () => {
+  test("should remove the legacy queued PeriodEnd anchor request when the period end is undone", async () => {
     const store = createTestStore({
       periodNumber: 1,
       isPeriodEnded: true,
     });
+    // A client before completed-period sync queued the PeriodEnd anchor; it
+    // must not be replayed by the next queue drain once the end is undone.
+    mockLegacySyncQueue = [
+      {
+        id: 201,
+        actionType: "POST",
+        endpoint: "/Matches/test-match-id/anchors",
+        payload: JSON.stringify([
+          { id: "seed-start-anchor", teamId: "test-team-id", type: 0 },
+        ]),
+        createdAt: "2020-01-01T10:00:00Z",
+      },
+      {
+        id: 202,
+        actionType: "POST",
+        endpoint: "/Matches/test-match-id/anchors",
+        payload: JSON.stringify([
+          { id: "seed-end-anchor", teamId: "test-team-id", type: 1 },
+        ]),
+        createdAt: "2020-01-01T10:10:00Z",
+      },
+    ];
 
     const { result } = renderHook(() => useMatchLifecycle(), {
       wrapper: ({ children }) => <Provider store={store}>{children}</Provider>,
@@ -2371,11 +2435,81 @@ describe("useMatchLifecycle Hook & State Machine", () => {
     expect(db.timeanchors.delete).toHaveBeenCalledWith("seed-end-anchor");
     expect(db.transaction).toHaveBeenCalledWith(
       "rw",
-      [db.timeanchors, db.playerpresences, db.matchlineups],
+      [db.timeanchors, db.playerpresences, db.matchlineups, db.syncQueue],
       expect.any(Function),
     );
-    expect(db.syncQueue.filter).not.toHaveBeenCalled();
-    expect(db.syncQueue.delete).not.toHaveBeenCalled();
+    expect(db.syncQueue.bulkDelete).toHaveBeenCalledWith([202]);
+    expect(mockLegacySyncQueue.map((item) => item.id)).toEqual([201]);
+    expect(store.getState().match.isPeriodActive).toBe(true);
+  });
+
+  test("should keep the legacy queued PeriodEnd anchor request when the period end undo rolls back", async () => {
+    vi.mocked(db.matchlineups.where).mockImplementation(
+      () =>
+        ({
+          equals: vi.fn().mockReturnValue({
+            toArray: vi.fn().mockResolvedValue([{ id: "lineup-1" }]),
+          }),
+        }) as unknown as ReturnType<typeof db.matchlineups.where>,
+    );
+    mockPlayerPresences = [
+      {
+        id: "presence-1",
+        periodNumber: 1,
+        timeOut: "2020-01-01T10:10:00Z",
+        matchLineupId: "lineup-1",
+        closedByPeriodEnd: true,
+      },
+    ];
+    vi.mocked(db.playerpresences.where).mockReturnValue({
+      equals: vi.fn().mockReturnValue({
+        filter: vi.fn().mockImplementation(
+          (
+            predicate: (p: {
+              matchLineupId: string;
+              timeOut: string | null;
+            }) => boolean,
+          ) => ({
+            toArray: vi
+              .fn()
+              .mockResolvedValue(mockPlayerPresences.filter(predicate)),
+          }),
+        ),
+      }),
+    } as unknown as ReturnType<typeof db.playerpresences.where>);
+    vi.mocked(db.playerpresences.update).mockRejectedValueOnce(
+      new Error("Player presences update failed"),
+    );
+    const store = createTestStore({
+      periodNumber: 1,
+      isPeriodActive: false,
+      isPeriodEnded: true,
+    });
+    mockLegacySyncQueue = [
+      {
+        id: 301,
+        actionType: "POST",
+        endpoint: "/Matches/test-match-id/anchors",
+        payload: JSON.stringify([{ id: "seed-end-anchor", type: 1 }]),
+        createdAt: "2020-01-01T10:10:00Z",
+      },
+    ];
+
+    const { result } = renderHook(() => useMatchLifecycle(), {
+      wrapper: ({ children }) => <Provider store={store}>{children}</Provider>,
+    });
+    await waitFor(() => {
+      expect(result.current.isPeriodEnded).toBe(true);
+    });
+
+    await expect(
+      act(async () => {
+        await result.current.revertEndPeriod("seed-end-anchor");
+      }),
+    ).rejects.toThrow("Player presences update failed");
+
+    expect(mockLegacySyncQueue.map((item) => item.id)).toEqual([301]);
+    expect(mockTimeAnchors.some((a) => a.id === "seed-end-anchor")).toBe(true);
   });
 
   test("should reject invalid targetPeriodNumber without advancing state", async () => {
