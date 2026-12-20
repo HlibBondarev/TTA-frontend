@@ -62,6 +62,7 @@ export const MatchLifecyclePanel: React.FC<MatchLifecyclePanelProps> = ({
     isInsideStoppage,
     isPeriodEnded,
     canUndoEndPeriod,
+    isSyncing,
     periodsCount,
     isLoadingConfig,
     configError,
@@ -275,7 +276,12 @@ export const MatchLifecyclePanel: React.FC<MatchLifecyclePanelProps> = ({
               <button
                 type="button"
                 onClick={handleUndoEndPeriod}
-                disabled={isConfigDisabled}
+                disabled={isConfigDisabled || isSyncing}
+                title={
+                  isSyncing
+                    ? "Unavailable while synchronization is in progress"
+                    : undefined
+                }
                 className="py-1 min-h-11 bg-amber-700 hover:bg-amber-600 rounded text-[10px] font-bold uppercase disabled:opacity-30"
               >
                 UNDO END PERIOD {periodNumber}

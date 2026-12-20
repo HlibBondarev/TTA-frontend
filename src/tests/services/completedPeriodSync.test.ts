@@ -10,6 +10,9 @@ import { matchLockService } from "../../services/matchLockService";
 import { matchFinalizationService } from "../../services/matchFinalizationService";
 import {
   getMatchSyncStatus,
+  isSyncInProgress,
+  processSyncQueue,
+  subscribeSyncInProgress,
   syncCompletedMatchPeriods,
   syncMatchBatch,
 } from "../../services/syncService";
@@ -646,6 +649,99 @@ describe("Completed-period sync-batch synchronization (real Dexie)", () => {
       expect(apiClient.put).not.toHaveBeenCalled();
       expect(await db.playerpresences.count()).toBe(3);
       expect(matchLockService.isMatchLocked(MATCH_ID)).toBe(false);
+    });
+  });
+
+  describe("sync-in-progress store", () => {
+    /** Holds the sync-batch request in flight until `release` is called. */
+    const holdSyncBatchRequest = () => {
+      let release: (response: unknown) => void = () => undefined;
+      let fail: (error: Error) => void = () => undefined;
+      vi.mocked(apiClient.post).mockImplementation((endpoint: string) => {
+        if (endpoint !== SYNC_BATCH_ENDPOINT) return Promise.resolve({});
+        return new Promise((resolve, reject) => {
+          release = resolve;
+          fail = reject;
+        });
+      });
+      return {
+        release: (response: unknown) => release(response),
+        fail: (error: Error) => fail(error),
+      };
+    };
+
+    it("reports a manual sync as in progress and notifies only on idle/active transitions", async () => {
+      await seedMatchWithTwoCompletedPeriodsAndOpenThird();
+      const request = holdSyncBatchRequest();
+      const listener = vi.fn();
+      const unsubscribe = subscribeSyncInProgress(listener);
+
+      expect(isSyncInProgress()).toBe(false);
+      const run = syncCompletedMatchPeriods(MATCH_ID, TEAM_ID);
+      expect(isSyncInProgress()).toBe(true);
+
+      await vi.waitFor(() => {
+        expect(getSyncBatchBodies()).toHaveLength(1);
+      });
+      // The queue drain started and finished inside the manual sync.
+      expect(isSyncInProgress()).toBe(true);
+      expect(listener).toHaveBeenCalledTimes(1);
+
+      // A default flush requested meanwhile is skipped and stays silent.
+      await expect(processSyncQueue(MATCH_ID)).resolves.toBe(0);
+      expect(listener).toHaveBeenCalledTimes(1);
+
+      request.release({});
+      await run;
+
+      expect(isSyncInProgress()).toBe(false);
+      expect(listener).toHaveBeenCalledTimes(2);
+
+      unsubscribe();
+      acknowledgeEverySyncBatchEntity();
+      await syncCompletedMatchPeriods(MATCH_ID, TEAM_ID);
+      expect(listener).toHaveBeenCalledTimes(2);
+    });
+
+    it("returns to idle and notifies listeners when the sync fails", async () => {
+      await seedMatchWithTwoCompletedPeriodsAndOpenThird();
+      const request = holdSyncBatchRequest();
+      const listener = vi.fn();
+      const unsubscribe = subscribeSyncInProgress(listener);
+
+      const run = syncCompletedMatchPeriods(MATCH_ID, TEAM_ID);
+      await vi.waitFor(() => {
+        expect(getSyncBatchBodies()).toHaveLength(1);
+      });
+      request.fail(new Error("Network down"));
+      await run.catch(() => undefined);
+
+      expect(isSyncInProgress()).toBe(false);
+      expect(listener).toHaveBeenCalledTimes(2);
+      unsubscribe();
+    });
+
+    it("reports a queue flush as in progress", async () => {
+      await seedLineup();
+      await queueLegacyPresenceInitialize("pres-legacy");
+      let release: (value: unknown) => void = () => undefined;
+      vi.mocked(apiClient.post).mockImplementation(
+        () =>
+          new Promise((resolve) => {
+            release = resolve;
+          }),
+      );
+
+      const run = processSyncQueue(MATCH_ID);
+      expect(isSyncInProgress()).toBe(true);
+
+      await vi.waitFor(() => {
+        expect(apiClient.post).toHaveBeenCalled();
+      });
+      release({});
+      await run;
+
+      expect(isSyncInProgress()).toBe(false);
     });
   });
 

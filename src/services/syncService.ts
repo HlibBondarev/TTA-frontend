@@ -19,6 +19,47 @@ let activeSyncRun: Promise<number> | null = null;
 /** The manual completed-period sync in flight, if any. */
 let activeCompletedPeriodSync: Promise<CompletedPeriodSyncResult> | null = null;
 
+const syncInProgressListeners = new Set<() => void>();
+let lastNotifiedSyncInProgress = false;
+
+/**
+ * `true` while a queue flush or a manual completed-period sync is in flight.
+ * Usable as a `useSyncExternalStore` snapshot.
+ */
+export const isSyncInProgress = (): boolean =>
+  Boolean(activeSyncRun || activeCompletedPeriodSync);
+
+/**
+ * Subscribes to idle/active transitions of {@link isSyncInProgress}; returns
+ * the unsubscribe function, as `useSyncExternalStore` expects.
+ */
+export const subscribeSyncInProgress = (listener: () => void): (() => void) => {
+  syncInProgressListeners.add(listener);
+  return () => {
+    syncInProgressListeners.delete(listener);
+  };
+};
+
+/** Notifies listeners only when the combined state switches idle <-> active. */
+const notifySyncInProgressChange = (): void => {
+  const inProgress = isSyncInProgress();
+  if (inProgress === lastNotifiedSyncInProgress) return;
+  lastNotifiedSyncInProgress = inProgress;
+  syncInProgressListeners.forEach((listener) => listener());
+};
+
+const setActiveSyncRun = (run: Promise<number> | null): void => {
+  activeSyncRun = run;
+  notifySyncInProgressChange();
+};
+
+const setActiveCompletedPeriodSync = (
+  run: Promise<CompletedPeriodSyncResult> | null,
+): void => {
+  activeCompletedPeriodSync = run;
+  notifySyncInProgressChange();
+};
+
 /**
  * Status codes that are kept queued instead of purged when the flush opts in
  * to aborting or the item's match is being finalized.
@@ -1416,9 +1457,9 @@ const startSyncRun = (
   const run = Promise.resolve()
     .then(() => runSyncQueue(targetMatchId, options))
     .finally(() => {
-      activeSyncRun = null;
+      setActiveSyncRun(null);
     });
-  activeSyncRun = run;
+  setActiveSyncRun(run);
   return run;
 };
 
@@ -1585,8 +1626,8 @@ export const syncCompletedMatchPeriods = (
     normalizedMatchId,
     teamId?.trim() || undefined,
   ).finally(() => {
-    activeCompletedPeriodSync = null;
+    setActiveCompletedPeriodSync(null);
   });
-  activeCompletedPeriodSync = run;
+  setActiveCompletedPeriodSync(run);
   return run;
 };

@@ -113,6 +113,8 @@ vi.mock("../services/syncService", () => ({
     processedQueueItems: 0,
     uploadedPeriodNumbers: [],
   }),
+  isSyncInProgress: () => false,
+  subscribeSyncInProgress: () => () => undefined,
 }));
 
 vi.mock("../services/eventDefinitionService", () => ({

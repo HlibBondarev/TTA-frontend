@@ -27,6 +27,33 @@ vi.mock("../../../api/client", () => ({
   },
 }));
 
+/** Controllable stand-in for the sync-in-progress external store. */
+const syncProgressStore = vi.hoisted(() => {
+  const listeners = new Set<() => void>();
+  let inProgress = false;
+  return {
+    isSyncInProgress: () => inProgress,
+    subscribeSyncInProgress: (listener: () => void) => {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    setInProgress: (value: boolean) => {
+      inProgress = value;
+      listeners.forEach((listener) => listener());
+    },
+  };
+});
+
+vi.mock("../../../services/syncService", () => ({
+  isSyncInProgress: syncProgressStore.isSyncInProgress,
+  subscribeSyncInProgress: syncProgressStore.subscribeSyncInProgress,
+}));
+
+const SYNC_IN_PROGRESS_ERROR =
+  "Cannot revert period end while synchronization is in progress.";
+
 let mockTimeAnchors: TimeAnchor[] = [];
 /** Requests queued by a client before completed-period sync (legacy). */
 let mockLegacySyncQueue: SyncQueueItem[] = [];
@@ -260,6 +287,7 @@ describe("useMatchLifecycle Hook & State Machine", () => {
     vi.clearAllMocks();
     mockTimeAnchors = [];
     mockLegacySyncQueue = [];
+    syncProgressStore.setInProgress(false);
     mockPlayerPresences = [];
     matchLockService.clearAllMatchLocks();
 
@@ -3063,6 +3091,121 @@ describe("useMatchLifecycle Hook & State Machine", () => {
     expect(mockPlayerPresences[0].isSynced).toBe(1);
     expect(store.getState().match.isPeriodActive).toBe(true);
     expect(store.getState().match.isPeriodEnded).toBe(false);
+  });
+
+  test("should expose isSyncing and reject revertEndPeriod before touching the DB while a sync is in progress", async () => {
+    const store = createTestStore({
+      periodNumber: 1,
+      isPeriodEnded: true,
+    });
+
+    const { result } = renderHook(() => useMatchLifecycle(), {
+      wrapper: ({ children }) => <Provider store={store}>{children}</Provider>,
+    });
+
+    await waitFor(() => {
+      expect(result.current.canUndoEndPeriod).toBe(true);
+    });
+    expect(result.current.isSyncing).toBe(false);
+
+    act(() => {
+      syncProgressStore.setInProgress(true);
+    });
+
+    expect(result.current.isSyncing).toBe(true);
+    // The undo stays available (no flicker); only the action is blocked.
+    expect(result.current.canUndoEndPeriod).toBe(true);
+
+    await expect(
+      act(async () => {
+        await result.current.revertEndPeriod("seed-end-anchor");
+      }),
+    ).rejects.toThrow(SYNC_IN_PROGRESS_ERROR);
+
+    expect(db.transaction).not.toHaveBeenCalled();
+    expect(db.timeanchors.delete).not.toHaveBeenCalled();
+    expect(mockTimeAnchors.some((a) => a.id === "seed-end-anchor")).toBe(true);
+    expect(store.getState().match.isPeriodEnded).toBe(true);
+    expect(store.getState().match.isPeriodActive).toBe(false);
+
+    act(() => {
+      syncProgressStore.setInProgress(false);
+    });
+
+    expect(result.current.isSyncing).toBe(false);
+  });
+
+  test("should roll back revertEndPeriod when a sync starts while the period end is being undone", async () => {
+    vi.mocked(db.matchlineups.where).mockImplementation(
+      () =>
+        ({
+          equals: vi.fn().mockReturnValue({
+            toArray: vi.fn().mockResolvedValue([{ id: "lineup-1" }]),
+          }),
+        }) as unknown as ReturnType<typeof db.matchlineups.where>,
+    );
+    mockPlayerPresences = [
+      {
+        id: "presence-1",
+        periodNumber: 1,
+        timeOut: "2020-01-01T10:10:00Z",
+        matchLineupId: "lineup-1",
+        isSynced: 0,
+        closedByPeriodEnd: true,
+      },
+    ];
+    vi.mocked(db.playerpresences.where).mockReturnValue({
+      equals: vi.fn().mockReturnValue({
+        filter: vi.fn().mockImplementation(
+          (
+            predicate: (p: {
+              matchLineupId: string;
+              timeOut: string | null;
+            }) => boolean,
+          ) => ({
+            toArray: vi
+              .fn()
+              .mockResolvedValue(mockPlayerPresences.filter(predicate)),
+          }),
+        ),
+      }),
+    } as unknown as ReturnType<typeof db.playerpresences.where>);
+    const deleteAnchor = vi
+      .mocked(db.timeanchors.delete)
+      .getMockImplementation();
+    vi.mocked(db.timeanchors.delete).mockImplementationOnce(((
+      id: string,
+    ) => {
+      // A background sync claims the runner after the pre-check passed.
+      syncProgressStore.setInProgress(true);
+      return deleteAnchor?.(id);
+    }) as typeof db.timeanchors.delete);
+    const store = createTestStore({
+      periodNumber: 1,
+      isPeriodActive: false,
+      isPeriodEnded: true,
+    });
+
+    const { result } = renderHook(() => useMatchLifecycle(), {
+      wrapper: ({ children }) => <Provider store={store}>{children}</Provider>,
+    });
+    await waitFor(() => {
+      expect(result.current.isPeriodEnded).toBe(true);
+    });
+
+    await expect(
+      act(async () => {
+        await result.current.revertEndPeriod("seed-end-anchor");
+      }),
+    ).rejects.toThrow(SYNC_IN_PROGRESS_ERROR);
+
+    expect(db.timeanchors.delete).toHaveBeenCalledWith("seed-end-anchor");
+    expect(db.playerpresences.update).not.toHaveBeenCalled();
+    // The transaction rolled back: the anchor and the closure are kept.
+    expect(mockTimeAnchors.some((a) => a.id === "seed-end-anchor")).toBe(true);
+    expect(mockPlayerPresences[0].timeOut).toBe("2020-01-01T10:10:00Z");
+    expect(store.getState().match.isPeriodEnded).toBe(true);
+    expect(store.getState().match.isPeriodActive).toBe(false);
   });
 
   test("should throw and abort revertEndPeriod without mutating DB or Redux state when target PeriodEnd anchor is already synced", async () => {

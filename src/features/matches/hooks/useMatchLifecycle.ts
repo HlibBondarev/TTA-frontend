@@ -17,6 +17,10 @@ import { getNextSequenceNumber } from "../../../db/eventService";
 import { apiClient } from "../../../api/client";
 import { matchLockService } from "../../../services/matchLockService";
 import {
+  isSyncInProgress,
+  subscribeSyncInProgress,
+} from "../../../services/syncService";
+import {
   calculatePeriodState,
   PERIOD_END_ANCHOR_TYPE,
   PERIOD_START_ANCHOR_TYPE,
@@ -226,6 +230,18 @@ const deleteTimeAnchor = async (anchorId: string): Promise<void> => {
       .primaryKeys();
     await db.syncQueue.bulkDelete(legacyQueueItemIds);
   });
+};
+
+/**
+ * Rejects Undo End Period while a sync run is in flight: the PeriodEnd anchor
+ * and its closed presences may already be on their way to the backend.
+ */
+const assertNoSyncInProgress = (): void => {
+  if (isSyncInProgress()) {
+    throw new Error(
+      "Cannot revert period end while synchronization is in progress.",
+    );
+  }
 };
 
 /**
@@ -462,6 +478,12 @@ export const useMatchLifecycle = () => {
   const isMatchLocked = useSyncExternalStore(
     subscribeToMatchLock,
     getMatchLockSnapshot,
+    () => false,
+  );
+
+  const isSyncing = useSyncExternalStore(
+    subscribeSyncInProgress,
+    isSyncInProgress,
     () => false,
   );
 
@@ -752,6 +774,7 @@ export const useMatchLifecycle = () => {
         } is locked for finalization.`,
       );
     }
+    assertNoSyncInProgress();
 
     const currentPeriod = periodNumberRef.current;
 
@@ -794,6 +817,8 @@ export const useMatchLifecycle = () => {
             } is locked for finalization.`,
           );
         }
+        // A sync that started meanwhile rolls the deletion back as well.
+        assertNoSyncInProgress();
 
         await Promise.all(
           presencesToReopen.map((p) =>
@@ -1055,6 +1080,8 @@ export const useMatchLifecycle = () => {
     stoppageStartedAt,
     isPeriodEnded,
     canUndoEndPeriod: canUndoEndPeriod && !isMatchLocked,
+    /** `true` while a sync run is in flight; Undo End Period is blocked then. */
+    isSyncing,
     globalSequenceNumber,
     periodsCount,
     isLoadingConfig,
