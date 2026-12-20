@@ -177,7 +177,7 @@ describe("matchFinalizationService", () => {
     expect(processSyncQueue).not.toHaveBeenCalled();
   });
 
-  it("should execute syncBatch, syncQueue with matchId, record result, normalize events, and purge scoped IndexedDB entities on success", async () => {
+  it("should drain the match sync queue, upload the sync-batch, record result, normalize events, and purge scoped IndexedDB entities on success", async () => {
     const matchId = "00000000-0000-4000-8000-000000000123";
     const params = {
       matchId,
@@ -249,12 +249,14 @@ describe("matchFinalizationService", () => {
       );
       expect(deleteMatchLocally).toHaveBeenCalledWith(recordedMatchId);
 
+      // Queued requests (offline uncatch, legacy tracking items) are drained
+      // before sync-batch so that nothing is uploaded twice.
       const steps = [
         firstCallOrder(vi.mocked(waitForActiveSyncRun)),
         firstCallOrder(vi.mocked(db.timeanchors.where)),
-        firstCallOrder(vi.mocked(syncMatchBatch)),
         firstCallOrder(vi.mocked(processSyncQueue)),
         firstCallOrder(vi.mocked(db.syncQueue.filter)),
+        firstCallOrder(vi.mocked(syncMatchBatch)),
         firstCallOrder(vi.mocked(apiClient.put)),
         firstCallOrder(vi.mocked(deleteMatchLocally)),
       ];
@@ -618,28 +620,18 @@ describe("matchFinalizationService", () => {
       }),
     );
 
-    const anchorQueuePayloads = vi
-      .mocked(db.syncQueue.add)
-      .mock.calls.map(([item]) => item)
-      .filter((item) => item.endpoint === `/Matches/${matchId}/anchors`)
-      .map((item) => JSON.parse(item.payload) as Array<{ teamId?: string }>);
-    expect(anchorQueuePayloads).toHaveLength(2);
-    anchorQueuePayloads.forEach((payload) => {
-      expect(payload[0].teamId).toBe("team-456");
-    });
+    expect(db.timeanchors.add).toHaveBeenCalledWith(
+      expect.objectContaining({ type: 3, isSynced: 0 }),
+    );
+    expect(db.timeanchors.add).toHaveBeenCalledWith(
+      expect.objectContaining({ type: 1, isSynced: 0 }),
+    );
+    expect(db.syncQueue.add).not.toHaveBeenCalled();
   });
 
   describe("auto-close anchor timestamp ordering", () => {
     const FIXED_NOW_ISO = "2026-09-03T10:07:30.000Z";
     const FIXED_NOW_MS = Date.parse(FIXED_NOW_ISO);
-
-    interface QueuedAnchorPayload {
-      id: string;
-      teamId: string;
-      periodNumber: number;
-      type: number;
-      timestamp: string;
-    }
 
     const mockTeamAnchors = (
       matchId: string,
@@ -691,12 +683,6 @@ describe("matchFinalizationService", () => {
         temperature: 25,
       });
 
-    const getQueuedItems = (endpoint: string) =>
-      vi
-        .mocked(db.syncQueue.add)
-        .mock.calls.map(([item]) => item)
-        .filter((item) => item.endpoint === endpoint);
-
     beforeEach(() => {
       vi.useFakeTimers({ toFake: ["Date"] });
       vi.setSystemTime(FIXED_NOW_MS);
@@ -733,34 +719,17 @@ describe("matchFinalizationService", () => {
         expect.objectContaining({ timeOut: periodEnd.timestamp }),
       );
 
-      const queuedAnchors = getQueuedItems(`/Matches/${matchId}/anchors`).map(
-        (item) => (JSON.parse(item.payload) as QueuedAnchorPayload[])[0],
+      expect(stoppageEnd).toEqual(
+        expect.objectContaining({ teamId: "team-456", isSynced: 0 }),
       );
-      expect(queuedAnchors).toEqual([
-        {
-          id: stoppageEnd.id,
-          teamId: "team-456",
-          periodNumber: 1,
-          type: 3,
-          timestamp: stoppageEnd.timestamp,
-        },
-        {
-          id: periodEnd.id,
-          teamId: "team-456",
-          periodNumber: 1,
-          type: 1,
-          timestamp: periodEnd.timestamp,
-        },
-      ]);
-
-      const [terminateItem] = getQueuedItems(
-        `/Matches/${matchId}/presence/terminate`,
+      expect(periodEnd).toEqual(
+        expect.objectContaining({ teamId: "team-456", isSynced: 0 }),
       );
-      expect(JSON.parse(terminateItem.payload)).toEqual({
-        periodNumber: 1,
-        timeOut: periodEnd.timestamp,
-        playerLineupIds: ["lineup-1"],
-      });
+      expect(db.playerpresences.update).toHaveBeenCalledWith(
+        "presence-1",
+        expect.objectContaining({ isSynced: 0 }),
+      );
+      expect(db.syncQueue.add).not.toHaveBeenCalled();
     });
 
     it("should use the base timestamp for PeriodEnd and presences when no stoppage is open", async () => {
@@ -943,11 +912,11 @@ describe("matchFinalizationService", () => {
         "Cannot finalize match: offline sync queue is not empty. Please ensure all pending actions are synchronized.",
       );
 
-      expect(syncMatchBatch).toHaveBeenCalledWith("match-123", "team-456");
       expect(processSyncQueue).toHaveBeenCalledTimes(1);
       expect(processSyncQueue).toHaveBeenCalledWith("match-123", {
         abortOnConflictOrForbidden: true,
       });
+      expect(syncMatchBatch).not.toHaveBeenCalled();
       expect(apiClient.put).not.toHaveBeenCalled();
       expect(db.matches.update).not.toHaveBeenCalled();
       expect(deleteMatchLocally).not.toHaveBeenCalled();
@@ -1030,7 +999,7 @@ describe("matchFinalizationService", () => {
       );
     });
 
-    it("should persist and enqueue teamId on the auto-generated PeriodEnd anchor of the active team", async () => {
+    it("should persist teamId on the auto-generated local PeriodEnd anchor of the active team", async () => {
       vi.mocked(db.timeanchors.where).mockReturnValueOnce({
         equals: vi.fn().mockReturnValueOnce({
           toArray: vi.fn().mockResolvedValueOnce([
@@ -1057,14 +1026,11 @@ describe("matchFinalizationService", () => {
           teamId: homeTeamId,
           periodNumber: 3,
           type: 1,
+          isSynced: 0,
         }),
       );
-      expect(db.syncQueue.add).toHaveBeenCalledWith(
-        expect.objectContaining({
-          endpoint: `/Matches/${sharedMatchId}/anchors`,
-          payload: expect.stringContaining(`"teamId":"${homeTeamId}"`),
-        }),
-      );
+      expect(db.syncQueue.add).not.toHaveBeenCalled();
+      expect(syncMatchBatch).toHaveBeenCalledWith(sharedMatchId, homeTeamId);
     });
 
     it.each([409, 403])(
@@ -1080,7 +1046,28 @@ describe("matchFinalizationService", () => {
 
         await expect(finalizeFor(homeTeamId)).rejects.toBe(conflict);
 
-        expect(processSyncQueue).not.toHaveBeenCalled();
+        expect(processSyncQueue).toHaveBeenCalledWith(sharedMatchId, {
+          abortOnConflictOrForbidden: true,
+        });
+        expect(syncMatchBatch).toHaveBeenCalledWith(sharedMatchId, homeTeamId);
+        expect(apiClient.put).not.toHaveBeenCalled();
+        expect(deleteMatchLocally).not.toHaveBeenCalled();
+        expect(matchLockService.isMatchLocked(sharedMatchId)).toBe(false);
+      },
+    );
+
+    it.each([409, 403])(
+      "should propagate a %i response while draining the sync queue without uploading the sync-batch or purging local data",
+      async (status) => {
+        const rejection = Object.assign(
+          new Error(`Queued request rejected (${status})`),
+          { status },
+        );
+        vi.mocked(processSyncQueue).mockRejectedValueOnce(rejection);
+
+        await expect(finalizeFor(homeTeamId)).rejects.toBe(rejection);
+
+        expect(syncMatchBatch).not.toHaveBeenCalled();
         expect(apiClient.put).not.toHaveBeenCalled();
         expect(deleteMatchLocally).not.toHaveBeenCalled();
         expect(matchLockService.isMatchLocked(sharedMatchId)).toBe(false);

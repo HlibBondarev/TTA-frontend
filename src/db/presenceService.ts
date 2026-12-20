@@ -1,12 +1,23 @@
-import { db, type PlayerPresence, type SyncQueueItem } from "./ttaDatabase";
+import { db, type PlayerPresence } from "./ttaDatabase";
 import { getNextSequenceNumber } from "./eventService";
-import type { components } from "../api/types";
+import { matchLockService } from "../services/matchLockService";
 
-type InitializePresenceRequest =
-  components["schemas"]["InitializePresenceRequest"];
-type TerminatePresenceRequest =
-  components["schemas"]["TerminatePresenceRequest"];
-type SubstitutePlayerRequest = components["schemas"]["SubstitutePlayerRequest"];
+/**
+ * Presence rows stay local (`isSynced: 0`) until their completed period is
+ * uploaded via `sync-batch`, so a finalization in progress must not see new
+ * local writes for its match.
+ */
+const assertMatchNotLockedForFinalization = (
+  matchId: string,
+  action: string,
+): void => {
+  const normalizedMatchId = matchId?.trim();
+  if (normalizedMatchId && matchLockService.isMatchLocked(normalizedMatchId)) {
+    throw new Error(
+      `Cannot ${action}: match ${normalizedMatchId} is locked for finalization.`,
+    );
+  }
+};
 
 export const resolveEffectiveTimeOut = (
   timeIn: string | undefined,
@@ -197,40 +208,13 @@ export async function findLatestClosedPresenceForPlayerInTx(
     : undefined;
 }
 
-const matchesSinglePlayerTerminateItem = (
-  item: SyncQueueItem,
-  matchLineupId: string,
-  periodNumber: number,
-  closedTimeOut: string,
-): boolean => {
-  if (item.id === undefined || item.actionType !== "PUT") {
-    return false;
-  }
-
-  try {
-    const parsed = JSON.parse(item.payload) as TerminatePresenceRequest;
-    const lineupIds = parsed.playerLineupIds;
-    if (
-      parsed.periodNumber !== periodNumber ||
-      !Array.isArray(lineupIds) ||
-      lineupIds.length !== 1 ||
-      lineupIds[0] !== matchLineupId
-    ) {
-      return false;
-    }
-    return areTimestampsEqual(parsed.timeOut, closedTimeOut);
-  } catch {
-    return false;
-  }
-};
-
 /**
  * Reverts a previous unsynced single-player disciplinary auto-exit inside an
- * active Dexie transaction by deleting the matching single-player
- * PUT /presence/terminate queue item and reopening the closed presence.
- * When eventTimestamp is provided, enforces exact timestamp matching against
- * the closed presence's timeOut; when omitted, matches the player's latest
- * unsynced single-player auto-exit in that period.
+ * active Dexie transaction by reopening the player's latest closed presence in
+ * the period. When eventTimestamp is provided, enforces exact timestamp
+ * matching against the closed presence's timeOut; when omitted, reopens the
+ * player's latest unsynced closed presence in that period. Presences of an
+ * already synchronized period are never reopened.
  */
 export async function revertSinglePlayerAutoExitInTx(
   matchId: string,
@@ -238,6 +222,8 @@ export async function revertSinglePlayerAutoExitInTx(
   periodNumber: number,
   eventTimestamp?: string,
 ): Promise<boolean> {
+  assertMatchNotLockedForFinalization(matchId, "revert player exit");
+
   const playerPresences = await listPlayerPresencesInPeriod(
     matchLineupId,
     periodNumber,
@@ -248,7 +234,12 @@ export async function revertSinglePlayerAutoExitInTx(
 
   const latestPresence = findLatestPresenceInPeriod(playerPresences);
   const closedTimeOut = latestPresence?.timeOut;
-  if (!latestPresence || !closedTimeOut || latestPresence.isSynced !== 0) {
+  if (
+    !latestPresence ||
+    !closedTimeOut ||
+    latestPresence.isSynced !== 0 ||
+    latestPresence.closedByPeriodEnd
+  ) {
     return false;
   }
 
@@ -256,24 +247,6 @@ export async function revertSinglePlayerAutoExitInTx(
     return false;
   }
 
-  const terminateEndpoint = `/Matches/${matchId}/presence/terminate`;
-  const queueItems = await db.syncQueue
-    .filter((item) => item.endpoint === terminateEndpoint)
-    .toArray();
-
-  const matchingItem = queueItems.find((item) =>
-    matchesSinglePlayerTerminateItem(
-      item,
-      matchLineupId,
-      periodNumber,
-      closedTimeOut,
-    ),
-  );
-  if (matchingItem?.id === undefined) {
-    return false;
-  }
-
-  await db.syncQueue.delete(matchingItem.id);
   await db.playerpresences.update(latestPresence.id, {
     timeOut: null,
     isSynced: 0,
@@ -283,9 +256,8 @@ export async function revertSinglePlayerAutoExitInTx(
 }
 
 /**
- * Atomically closes an open presence for a single player inside an active Dexie transaction
- * and enqueues a single-player PUT /presence/terminate syncQueue item.
- * Guarantees timeOut >= openPresence.timeIn.
+ * Atomically closes an open presence for a single player inside an active
+ * Dexie transaction. Guarantees timeOut >= openPresence.timeIn.
  */
 export async function terminateSinglePlayerPresenceInTx(
   matchId: string,
@@ -293,6 +265,8 @@ export async function terminateSinglePlayerPresenceInTx(
   exitTimestamp: string,
   periodNumber?: number,
 ): Promise<boolean> {
+  assertMatchNotLockedForFinalization(matchId, "close player presence");
+
   const openPresence = await findOpenPresenceForPlayer(
     matchLineupId,
     periodNumber,
@@ -301,38 +275,16 @@ export async function terminateSinglePlayerPresenceInTx(
     return false;
   }
 
-  const effectiveTimeOut = resolveEffectiveTimeOut(
-    openPresence.timeIn,
-    exitTimestamp,
-  );
-  const effectivePeriod = openPresence.periodNumber;
-
   await db.playerpresences.update(openPresence.id, {
-    timeOut: effectiveTimeOut,
+    timeOut: resolveEffectiveTimeOut(openPresence.timeIn, exitTimestamp),
     isSynced: 0,
   });
-
-  const terminatePayload: TerminatePresenceRequest = {
-    periodNumber: effectivePeriod,
-    playerLineupIds: [matchLineupId],
-    timeOut: effectiveTimeOut,
-  };
-
-  const syncItem: SyncQueueItem = {
-    actionType: "PUT",
-    endpoint: `/Matches/${matchId}/presence/terminate`,
-    payload: JSON.stringify(terminatePayload),
-    createdAt: effectiveTimeOut,
-  };
-
-  await db.syncQueue.add(syncItem);
   return true;
 }
 
 /**
  * Bulk initializes active player presence at the exact moment the period starts.
  * Uses the timestamp provided by the match lifecycle timer.
- * Align sync queue payload with backend InitializePresenceRequest DTO contract.
  */
 export async function initializePeriodPresenceTx(
   matchId: string,
@@ -340,9 +292,11 @@ export async function initializePeriodPresenceTx(
   playerLineupIds: string[],
   startTimestamp: string,
 ): Promise<void> {
+  assertMatchNotLockedForFinalization(matchId, "initialize period presence");
+
   await db.transaction(
     "rw",
-    [db.playerpresences, db.gameevents, db.timeanchors, db.syncQueue],
+    [db.playerpresences, db.gameevents, db.timeanchors],
     async () => {
       let currentSeq = await getNextSequenceNumber();
 
@@ -359,24 +313,6 @@ export async function initializePeriodPresenceTx(
       );
 
       await db.playerpresences.bulkAdd(newPresences);
-
-      const requestDto: InitializePresenceRequest = {
-        periodNumber,
-        timeIn: startTimestamp,
-        presenceItems: newPresences.map((p) => ({
-          id: p.id,
-          matchLineupId: p.matchLineupId,
-        })),
-      };
-
-      const syncItem: SyncQueueItem = {
-        actionType: "POST",
-        endpoint: `/Matches/${matchId}/presence/initialize`,
-        payload: JSON.stringify(requestDto),
-        createdAt: startTimestamp,
-      };
-
-      await db.syncQueue.add(syncItem);
     },
   );
 }
@@ -459,9 +395,9 @@ const assertShorthandedCapacityInTx = async (
 
 /**
  * Atomically closes all active player presence sessions when the period ends.
- * Uses the timestamp provided by the match lifecycle timer.
- * Enqueues the period-end synchronization payload in db.syncQueue using only
- * the presences that were actually open in Dexie at period end.
+ * Uses the timestamp provided by the match lifecycle timer, so the closed
+ * presences share the PeriodEnd anchor timestamp, and marks them with
+ * `closedByPeriodEnd` so that undoing the period end reopens exactly them.
  */
 export async function terminatePeriodPresenceTx(
   matchId: string,
@@ -469,9 +405,10 @@ export async function terminatePeriodPresenceTx(
   playerLineupIds: string[],
   endTimestamp: string,
 ): Promise<void> {
+  assertMatchNotLockedForFinalization(matchId, "terminate period presence");
+
   const tables = [
     db.playerpresences,
-    db.syncQueue,
     ...(db.matchlineups ? [db.matchlineups] : []),
   ];
 
@@ -494,39 +431,16 @@ export async function terminatePeriodPresenceTx(
         db.playerpresences.update(presence.id, {
           timeOut: endTimestamp,
           isSynced: 0,
+          closedByPeriodEnd: true,
         }),
       ),
     );
-
-    const closedLineupIds = Array.from(
-      new Set(activePresences.map((p) => p.matchLineupId)),
-    );
-
-    if (closedLineupIds.length === 0) {
-      return;
-    }
-
-    const requestDto: TerminatePresenceRequest = {
-      periodNumber,
-      playerLineupIds: closedLineupIds,
-      timeOut: endTimestamp,
-    };
-
-    const syncItem: SyncQueueItem = {
-      actionType: "PUT",
-      endpoint: `/Matches/${matchId}/presence/terminate`,
-      payload: JSON.stringify(requestDto),
-      createdAt: endTimestamp,
-    };
-
-    await db.syncQueue.add(syncItem);
   });
 }
 
 /**
  * Executes an atomic player substitution.
  * Throws an error if no active presence is found for the outgoing player.
- * Aligned with the backend SubstitutePlayerRequest DTO contract.
  */
 export async function substitutePlayerTx(
   matchId: string,
@@ -534,11 +448,13 @@ export async function substitutePlayerTx(
   playerOutLineupId: string,
   playerInLineupId: string,
 ): Promise<string> {
+  assertMatchNotLockedForFinalization(matchId, "substitute player");
+
   let newPresenceId = "";
 
   await db.transaction(
     "rw",
-    [db.playerpresences, db.gameevents, db.timeanchors, db.syncQueue],
+    [db.playerpresences, db.gameevents, db.timeanchors],
     async () => {
       const timestamp = new Date().toISOString();
 
@@ -547,14 +463,14 @@ export async function substitutePlayerTx(
         .filter((p) => p.timeOut === null)
         .first();
 
-      if (activePresence) {
-        await db.playerpresences.update(activePresence.id, {
-          timeOut: timestamp,
-          isSynced: 0,
-        });
-      } else {
+      if (!activePresence) {
         throw new Error("No active presence found for the outgoing player.");
       }
+
+      await db.playerpresences.update(activePresence.id, {
+        timeOut: timestamp,
+        isSynced: 0,
+      });
 
       const nextSeq = await getNextSequenceNumber();
       newPresenceId = crypto.randomUUID();
@@ -570,23 +486,6 @@ export async function substitutePlayerTx(
       };
 
       await db.playerpresences.add(incomingPresence);
-
-      const requestDto: SubstitutePlayerRequest = {
-        periodNumber,
-        playerOutLineupId,
-        playerInLineupId,
-        incomingPresenceId: newPresenceId,
-        substitutionTime: timestamp,
-      };
-
-      const syncItem: SyncQueueItem = {
-        actionType: "POST",
-        endpoint: `/Matches/${matchId}/substitutions`,
-        payload: JSON.stringify(requestDto),
-        createdAt: timestamp,
-      };
-
-      await db.syncQueue.add(syncItem);
     },
   );
 
@@ -596,7 +495,7 @@ export async function substitutePlayerTx(
 /**
  * Atomically enters an eligible bench player directly into an active period
  * while the team is shorthanded (activeCount < maxAllowedActive), without an
- * outgoing player. Reuses the backend InitializePresenceRequest DTO contract.
+ * outgoing player.
  */
 export async function enterShorthandedPlayerTx(
   matchId: string,
@@ -605,12 +504,13 @@ export async function enterShorthandedPlayerTx(
   entryTimestamp = new Date().toISOString(),
   maxAllowedActive?: number,
 ): Promise<string> {
+  assertMatchNotLockedForFinalization(matchId, "enter player");
+
   let newPresenceId = "";
   const tables = [
     db.playerpresences,
     db.gameevents,
     db.timeanchors,
-    db.syncQueue,
     ...(db.matchlineups ? [db.matchlineups] : []),
   ];
 
@@ -643,26 +543,6 @@ export async function enterShorthandedPlayerTx(
     };
 
     await db.playerpresences.add(incomingPresence);
-
-    const requestDto: InitializePresenceRequest = {
-      periodNumber,
-      timeIn: entryTimestamp,
-      presenceItems: [
-        {
-          id: newPresenceId,
-          matchLineupId: playerInLineupId,
-        },
-      ],
-    };
-
-    const syncItem: SyncQueueItem = {
-      actionType: "POST",
-      endpoint: `/Matches/${matchId}/presence/initialize`,
-      payload: JSON.stringify(requestDto),
-      createdAt: entryTimestamp,
-    };
-
-    await db.syncQueue.add(syncItem);
   });
 
   return newPresenceId;

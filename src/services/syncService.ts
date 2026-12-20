@@ -1,13 +1,22 @@
 import { apiClient } from "../api/client";
-import { db, type PlayerPresence, type TimeAnchor } from "../db/ttaDatabase";
+import {
+  db,
+  type GameEvent,
+  type PlayerPresence,
+  type TimeAnchor,
+} from "../db/ttaDatabase";
 import {
   UNRECOVERABLE_STATUS_CODES,
   extractErrorStatus,
 } from "../utils/syncErrorUtils";
+import { resolveCompletedPeriods } from "../utils/periodStateUtils";
 import { matchLockService } from "./matchLockService";
 
 /** The queue flush in flight, if any. Only one flush runs at a time. */
 let activeSyncRun: Promise<number> | null = null;
+
+/** The manual completed-period sync in flight, if any. */
+let activeCompletedPeriodSync: Promise<CompletedPeriodSyncResult> | null = null;
 
 /**
  * Status codes that are kept queued instead of purged when the flush opts in
@@ -111,6 +120,36 @@ export interface MatchSyncBatchResponse {
   syncedPresenceIds?: string[];
 }
 
+export interface SyncMatchBatchOptions {
+  /**
+   * When enabled, only unsynced entities of completed periods are uploaded: a
+   * period is completed when its team-scoped anchors evaluate to
+   * `isPeriodEnded === true` and every presence of that period is closed.
+   * Requires `teamId`. Defaults to `false`, which uploads every unsynced
+   * entity of the match (used by finalization after auto-closing).
+   */
+  completedPeriodsOnly?: boolean;
+}
+
+/** Local sync state of one match/team, used by the manual sync trigger. */
+export interface MatchSyncStatus {
+  /** Completed periods that still hold unsynced tracking data, ascending. */
+  readyPeriodNumbers: number[];
+  /** Unsynced tracking entities that belong to completed periods. */
+  readyItemCount: number;
+  /** Unsynced tracking entities of periods that are not completed yet. */
+  inProgressItemCount: number;
+  /** Queued requests (offline uncatch or legacy items) targeting the match. */
+  queuedItemCount: number;
+}
+
+export interface CompletedPeriodSyncResult {
+  /** Number of `syncQueue` items drained by this run. */
+  processedQueueItems: number;
+  /** Completed periods uploaded via `sync-batch`; empty when none was sent. */
+  uploadedPeriodNumbers: number[];
+}
+
 interface SyncQueueItem {
   id?: number;
   actionType: string;
@@ -135,20 +174,31 @@ interface SyncCacheContext {
   matchRecordCache?: Map<string, MatchTeamData | null>;
 }
 
-interface SyncedEntitySets {
-  events: Set<string>;
-  anchors: Set<string>;
-  presences: Set<string>;
+/** Every local tracking row of one match (anchors optionally team-scoped). */
+interface MatchTrackingSnapshot {
+  events: GameEvent[];
+  anchors: TimeAnchor[];
+  presences: PlayerPresence[];
 }
 
 const MATCH_TEAM_ENDPOINT_REGEX = /\/Matches\/([^/]+)\/teams\/([^/]+)/;
-const ALLOWED_BATCH_CLEANUP_ACTIONS = new Set(["POST", "PUT"]);
 const ANCHORS_ENDPOINT_SUFFIX = "/anchors";
 const UNRESOLVED_TEAM_RESULT = "UNRESOLVED";
 const NO_LINEUP_TEAM_RESULT = "NO_LINEUP";
 const NO_ANCHOR_TEAM_RESULT = "NO_ANCHOR_TEAM";
 
-const loadUnsyncedMatchAnchors = async (
+const isUnsynced = (entity: { isSynced: number }): boolean =>
+  entity.isSynced === 0;
+
+const isMatchQueueEndpoint = (
+  endpoint: string | undefined,
+  matchId: string,
+): boolean =>
+  typeof endpoint === "string" &&
+  (endpoint === `/Matches/${matchId}` ||
+    endpoint.startsWith(`/Matches/${matchId}/`));
+
+const loadMatchAnchors = async (
   normalizedMatchId: string,
   teamId?: string,
 ): Promise<TimeAnchor[]> => {
@@ -158,34 +208,81 @@ const loadUnsyncedMatchAnchors = async (
         .where("[matchId+teamId]")
         .equals([normalizedMatchId, normalizedTeamId])
     : db.timeanchors.where("matchId").equals(normalizedMatchId);
-  return collection.filter((a) => a.isSynced === 0).toArray();
+  return collection.toArray();
 };
 
-const fetchAndFormatBatchPayloads = async (
+const loadMatchTrackingSnapshot = async (
   normalizedMatchId: string,
   teamId?: string,
-) => {
+): Promise<MatchTrackingSnapshot> => {
   const lineups = await db.matchlineups
     .where("matchId")
     .equals(normalizedMatchId)
     .toArray();
   const lineupIds = new Set<string>(lineups.map((l) => l.id));
 
-  const unsyncedEvents = await db.gameevents
-    .filter((e) => lineupIds.has(e.matchLineupId) && e.isSynced === 0)
-    .toArray();
+  const [events, anchors, presences] = await Promise.all([
+    db.gameevents.filter((e) => lineupIds.has(e.matchLineupId)).toArray(),
+    loadMatchAnchors(normalizedMatchId, teamId),
+    db.playerpresences.filter((p) => lineupIds.has(p.matchLineupId)).toArray(),
+  ]);
 
-  const unsyncedAnchors = await loadUnsyncedMatchAnchors(
-    normalizedMatchId,
-    teamId,
-  );
+  return { events, anchors, presences };
+};
 
-  const unsyncedPresences = await db.playerpresences
-    .filter((p) => lineupIds.has(p.matchLineupId) && p.isSynced === 0)
-    .toArray();
+/**
+ * Keeps the unsynced rows of a snapshot, optionally restricted to the given
+ * periods.
+ */
+const selectUnsyncedEntities = (
+  snapshot: MatchTrackingSnapshot,
+  periods?: ReadonlySet<number>,
+): MatchTrackingSnapshot => {
+  const isSelected = (entity: { isSynced: number; periodNumber: number }) =>
+    isUnsynced(entity) && (!periods || periods.has(entity.periodNumber));
 
   return {
-    events: unsyncedEvents.map((e) => ({
+    events: snapshot.events.filter(isSelected),
+    anchors: snapshot.anchors.filter(isSelected),
+    presences: snapshot.presences.filter(isSelected),
+  };
+};
+
+const countSnapshotEntities = (snapshot: MatchTrackingSnapshot): number =>
+  snapshot.events.length + snapshot.anchors.length + snapshot.presences.length;
+
+const collectSnapshotPeriods = (snapshot: MatchTrackingSnapshot): number[] => {
+  const periods = new Set<number>([
+    ...snapshot.events.map((e) => e.periodNumber),
+    ...snapshot.anchors.map((a) => a.periodNumber),
+    ...snapshot.presences.map((p) => p.periodNumber),
+  ]);
+  return Array.from(periods).sort((a, b) => a - b);
+};
+
+const resolveBatchEntities = async (
+  normalizedMatchId: string,
+  teamId: string | undefined,
+  options?: SyncMatchBatchOptions,
+): Promise<MatchTrackingSnapshot> => {
+  const snapshot = await loadMatchTrackingSnapshot(normalizedMatchId, teamId);
+  if (!options?.completedPeriodsOnly) {
+    return selectUnsyncedEntities(snapshot);
+  }
+  const completedPeriods = resolveCompletedPeriods(
+    snapshot.anchors,
+    snapshot.presences,
+  );
+  return selectUnsyncedEntities(snapshot, completedPeriods);
+};
+
+const formatBatchPayload = ({
+  events,
+  anchors,
+  presences,
+}: MatchTrackingSnapshot) => {
+  return {
+    events: events.map((e) => ({
       id: e.id,
       matchLineupId: e.matchLineupId,
       eventDefinitionId: e.eventDefinitionId,
@@ -199,7 +296,7 @@ const fetchAndFormatBatchPayloads = async (
       shotLocationX: e.shotLocationX ?? null,
       shotLocationY: e.shotLocationY ?? null,
     })),
-    anchors: unsyncedAnchors.map((a) => ({
+    anchors: anchors.map((a) => ({
       id: a.id,
       teamId: a.teamId,
       periodNumber: a.periodNumber,
@@ -208,7 +305,7 @@ const fetchAndFormatBatchPayloads = async (
         ? new Date(a.timestamp).toISOString()
         : a.timestamp,
     })),
-    presences: unsyncedPresences.map((p) => ({
+    presences: presences.map((p) => ({
       id: p.id,
       matchLineupId: p.matchLineupId,
       periodNumber: p.periodNumber,
@@ -297,26 +394,6 @@ const extractPresenceIds = (payload: unknown): string[] => {
   return ids;
 };
 
-const isSyncedEventItem = (
-  item: SyncQueueItem,
-  payload: unknown,
-  syncedEvents: Set<string>,
-): boolean => {
-  if (item.actionType !== "POST") return false;
-  const ids = extractEventIds(item.endpoint, payload);
-  return ids.length > 0 && ids.every((id) => syncedEvents.has(id));
-};
-
-const isSyncedAnchorItem = (
-  item: SyncQueueItem,
-  payload: unknown,
-  syncedAnchors: Set<string>,
-): boolean => {
-  if (item.actionType !== "POST") return false;
-  const ids = extractAnchorIds(item.endpoint, payload);
-  return ids.length > 0 && ids.every((id) => syncedAnchors.has(id));
-};
-
 const timestampsEqual = (a?: string | null, b?: string | null): boolean => {
   if (!a || !b) return false;
   if (a === b) return true;
@@ -327,215 +404,19 @@ const timestampsEqual = (a?: string | null, b?: string | null): boolean => {
   );
 };
 
-const isPresenceSyncedForTerminate = (
-  presence: PlayerPresence,
-  lineupId: string,
-  periodNumber: number | undefined,
-  targetTimeOut: string | undefined,
-  syncedPresences: Set<string>,
-): boolean => {
-  if (presence.matchLineupId !== lineupId || presence.timeOut === null) {
-    return false;
-  }
-  if (periodNumber !== undefined && presence.periodNumber !== periodNumber) {
-    return false;
-  }
-  if (
-    targetTimeOut !== undefined &&
-    !timestampsEqual(presence.timeOut, targetTimeOut)
-  ) {
-    return false;
-  }
-  return syncedPresences.has(presence.id);
-};
-
-const isTerminateQueueItemSynced = (
-  payload: unknown,
-  syncedPresences: Set<string>,
-  matchPresences: readonly PlayerPresence[] | null,
-): boolean => {
-  if (typeof payload !== "object" || payload === null) return false;
-
-  const obj = payload as {
-    periodNumber?: unknown;
-    playerLineupIds?: unknown;
-    timeOut?: unknown;
-  };
-  const periodNumber =
-    typeof obj.periodNumber === "number" ? obj.periodNumber : undefined;
-  const playerLineupIds = Array.isArray(obj.playerLineupIds)
-    ? obj.playerLineupIds.filter((id): id is string => typeof id === "string")
-    : [];
-  const targetTimeOut =
-    typeof obj.timeOut === "string" && obj.timeOut.trim().length > 0
-      ? obj.timeOut
-      : undefined;
-
-  if (playerLineupIds.length === 0) {
-    return periodNumber !== undefined && syncedPresences.size > 0;
-  }
-
-  if (matchPresences === null || matchPresences.length === 0) {
-    return false;
-  }
-
-  return playerLineupIds.every((lineupId) =>
-    matchPresences.some((p) =>
-      isPresenceSyncedForTerminate(
-        p,
-        lineupId,
-        periodNumber,
-        targetTimeOut,
-        syncedPresences,
-      ),
-    ),
-  );
-};
-
-const isSyncedPresenceItem = (
-  item: SyncQueueItem,
-  payload: unknown,
-  syncedPresences: Set<string>,
-  matchPresences: readonly PlayerPresence[] | null = [],
-): boolean => {
-  if (item.endpoint.includes("/presence/terminate")) {
-    return (
-      item.actionType === "PUT" &&
-      isTerminateQueueItemSynced(payload, syncedPresences, matchPresences)
-    );
-  }
-
-  if (item.actionType !== "POST") return false;
-  const ids = extractPresenceIds(payload);
-  return (
-    ids.length > 0 &&
-    ids.every(
-      (id) =>
-        syncedPresences.has(id) ||
-        Boolean(matchPresences?.some((p) => p.id === id && p.isSynced === 1)),
-    )
-  );
-};
-
-const shouldDeleteQueueItem = (
-  item: SyncQueueItem,
-  syncedSets: SyncedEntitySets,
-  matchPresences: readonly PlayerPresence[] | null = [],
-): boolean => {
-  const payload = parsePayload(item.payload);
-  if (payload === null) return false;
-
-  if (item.endpoint.includes("/events")) {
-    return isSyncedEventItem(item, payload, syncedSets.events);
-  }
-
-  if (item.endpoint.includes(ANCHORS_ENDPOINT_SUFFIX)) {
-    return isSyncedAnchorItem(item, payload, syncedSets.anchors);
-  }
-
-  if (
-    item.endpoint.includes("/presence") ||
-    item.endpoint.includes("/substitutions")
-  ) {
-    return isSyncedPresenceItem(
-      item,
-      payload,
-      syncedSets.presences,
-      matchPresences,
-    );
-  }
-
-  return false;
-};
-
-const loadMatchPresencesForCleanup = async (
-  normalizedMatchId: string,
-): Promise<PlayerPresence[] | null> => {
-  if (!db.matchlineups || !db.playerpresences) return null;
-  try {
-    const lineups = await db.matchlineups
-      .where("matchId")
-      .equals(normalizedMatchId)
-      .toArray();
-    if (!Array.isArray(lineups) || lineups.length === 0) return [];
-    const lineupIds = new Set(lineups.map((l) => l.id));
-    const presences = await db.playerpresences
-      .filter((p) => lineupIds.has(p.matchLineupId))
-      .toArray();
-    return Array.isArray(presences) ? presences : [];
-  } catch {
-    return null;
-  }
-};
-
-const cleanupBatchQueue = async (
-  normalizedMatchId: string,
+/**
+ * Atomically marks the entities confirmed by `sync-batch` as synced.
+ */
+const markBatchEntitiesSynced = async (
   batchData: MatchSyncBatchResponse,
 ): Promise<void> => {
-  if (!db.syncQueue) return;
-
-  const queueItems = await db.syncQueue.toArray();
-  const matchPresences = await loadMatchPresencesForCleanup(normalizedMatchId);
-  const prefix = `/Matches/${normalizedMatchId}/`;
-  const syncedSets: SyncedEntitySets = {
-    events: new Set(batchData?.syncedEventIds ?? []),
-    anchors: new Set(batchData?.syncedAnchorIds ?? []),
-    presences: new Set(batchData?.syncedPresenceIds ?? []),
-  };
-
-  const idsToDelete: number[] = [];
-
-  for (const item of queueItems) {
-    if (
-      item.id === undefined ||
-      !ALLOWED_BATCH_CLEANUP_ACTIONS.has(item.actionType) ||
-      !item.endpoint.startsWith(prefix)
-    ) {
-      continue;
-    }
-
-    if (shouldDeleteQueueItem(item, syncedSets, matchPresences)) {
-      idsToDelete.push(item.id);
-    }
-  }
-
-  if (idsToDelete.length > 0) {
-    await Promise.all(idsToDelete.map((id) => db.syncQueue.delete(id)));
-  }
-};
-
-/**
- * Synchronizes un-synced events, anchors, and presence intervals for a match in a single batch.
- * When `teamId` is provided, only time anchors belonging to that team are included.
- */
-export const syncMatchBatch = async (
-  matchId: string,
-  teamId?: string,
-): Promise<MatchSyncBatchResponse> => {
-  if (!matchId?.trim()) {
-    throw new Error("Match ID is required for batch synchronization.");
-  }
-  const normalizedMatchId = matchId.trim();
-
-  const requestPayload = await fetchAndFormatBatchPayloads(
-    normalizedMatchId,
-    teamId,
-  );
-  const batchData = await postSyncBatch(normalizedMatchId, requestPayload);
-
   const syncedEventIds = batchData?.syncedEventIds ?? [];
   const syncedAnchorIds = batchData?.syncedAnchorIds ?? [];
   const syncedPresenceIds = batchData?.syncedPresenceIds ?? [];
 
   await db.transaction(
     "rw",
-    [
-      db.gameevents,
-      db.timeanchors,
-      db.playerpresences,
-      db.syncQueue,
-      ...(db.matchlineups ? [db.matchlineups] : []),
-    ],
+    [db.gameevents, db.timeanchors, db.playerpresences],
     async () => {
       if (syncedEventIds.length > 0) {
         await db.gameevents
@@ -555,12 +436,127 @@ export const syncMatchBatch = async (
           .anyOf(syncedPresenceIds)
           .modify({ isSynced: 1 });
       }
-
-      await cleanupBatchQueue(normalizedMatchId, batchData);
     },
   );
+};
 
+interface BatchUploadOutcome {
+  batchData: MatchSyncBatchResponse;
+  uploaded: MatchTrackingSnapshot;
+}
+
+/**
+ * Resolves the entities in scope, posts them via `sync-batch` and atomically
+ * marks the confirmed IDs as synced. Sends nothing when no entity is pending.
+ */
+const uploadMatchBatch = async (
+  normalizedMatchId: string,
+  teamId: string | undefined,
+  options?: SyncMatchBatchOptions,
+): Promise<BatchUploadOutcome> => {
+  const uploaded = await resolveBatchEntities(
+    normalizedMatchId,
+    teamId,
+    options,
+  );
+  if (countSnapshotEntities(uploaded) === 0) {
+    return {
+      batchData: {
+        syncedEventIds: [],
+        syncedAnchorIds: [],
+        syncedPresenceIds: [],
+      },
+      uploaded,
+    };
+  }
+
+  const batchData = await postSyncBatch(
+    normalizedMatchId,
+    formatBatchPayload(uploaded),
+  );
+  await markBatchEntitiesSynced(batchData);
+  return { batchData, uploaded };
+};
+
+/**
+ * Uploads unsynced events, anchors, and presence intervals of a match in a
+ * single `POST /Matches/{matchId}/sync-batch` request, then atomically marks
+ * the returned IDs as synced. When `teamId` is provided, only time anchors of
+ * that team are included. With `completedPeriodsOnly`, only completed periods
+ * are uploaded (see {@link SyncMatchBatchOptions}). No request is sent when
+ * nothing is pending.
+ */
+export const syncMatchBatch = async (
+  matchId: string,
+  teamId?: string,
+  options?: SyncMatchBatchOptions,
+): Promise<MatchSyncBatchResponse> => {
+  if (!matchId?.trim()) {
+    throw new Error("Match ID is required for batch synchronization.");
+  }
+  if (options?.completedPeriodsOnly && !teamId?.trim()) {
+    throw new Error(
+      "Team ID is required for completed-period batch synchronization.",
+    );
+  }
+
+  const { batchData } = await uploadMatchBatch(matchId.trim(), teamId, options);
   return batchData;
+};
+
+const countQueuedItems = async (
+  normalizedMatchId?: string,
+): Promise<number> => {
+  if (!db?.syncQueue) return 0;
+  if (!normalizedMatchId) {
+    return db.syncQueue.count();
+  }
+  return db.syncQueue
+    .filter((item) => isMatchQueueEndpoint(item.endpoint, normalizedMatchId))
+    .count();
+};
+
+/**
+ * Reads the local sync state of a match/team: unsynced tracking data of
+ * completed periods (ready for manual sync), unsynced data of periods still in
+ * progress, and queued requests. Without a match, only the whole queue is
+ * counted. Safe to run inside a Dexie `liveQuery`.
+ */
+export const getMatchSyncStatus = async (
+  matchId?: string | null,
+  teamId?: string | null,
+): Promise<MatchSyncStatus> => {
+  const normalizedMatchId = matchId?.trim() || undefined;
+  const normalizedTeamId = teamId?.trim();
+  const queuedItemCount = await countQueuedItems(normalizedMatchId);
+
+  if (!normalizedMatchId || !normalizedTeamId) {
+    return {
+      readyPeriodNumbers: [],
+      readyItemCount: 0,
+      inProgressItemCount: 0,
+      queuedItemCount,
+    };
+  }
+
+  const snapshot = await loadMatchTrackingSnapshot(
+    normalizedMatchId,
+    normalizedTeamId,
+  );
+  const completedPeriods = resolveCompletedPeriods(
+    snapshot.anchors,
+    snapshot.presences,
+  );
+  const unsynced = selectUnsyncedEntities(snapshot);
+  const ready = selectUnsyncedEntities(snapshot, completedPeriods);
+  const readyItemCount = countSnapshotEntities(ready);
+
+  return {
+    readyPeriodNumbers: collectSnapshotPeriods(ready),
+    readyItemCount,
+    inProgressItemCount: countSnapshotEntities(unsynced) - readyItemCount,
+    queuedItemCount,
+  };
 };
 
 const extractPresenceLineupIds = (
@@ -1291,11 +1287,12 @@ const processSyncBatch = async (
 };
 
 /**
- * Waits until no queue flush is in flight. Re-checks after each settled run,
- * because another flush may start before this caller resumes.
+ * Waits until neither a queue flush nor a manual completed-period sync is in
+ * flight. Re-checks after each settled run, because another run may start
+ * before this caller resumes.
  */
 export const waitForActiveSyncRun = (): Promise<void> => {
-  const current = activeSyncRun;
+  const current = activeSyncRun ?? activeCompletedPeriodSync;
   if (!current) {
     return Promise.resolve();
   }
@@ -1423,4 +1420,72 @@ const runSyncQueue = async (
   }
 
   return processedCount;
+};
+
+const createSkippedCompletedPeriodSync = (): CompletedPeriodSyncResult => ({
+  processedQueueItems: 0,
+  uploadedPeriodNumbers: [],
+});
+
+const runCompletedPeriodSync = async (
+  normalizedMatchId: string | undefined,
+  normalizedTeamId: string | undefined,
+): Promise<CompletedPeriodSyncResult> => {
+  // Queued requests (offline uncatch, legacy items) go first, so a legacy
+  // tracking item marks its entities synced before sync-batch reads them.
+  const processedQueueItems = await processSyncQueue(normalizedMatchId);
+
+  if (
+    !normalizedMatchId ||
+    !normalizedTeamId ||
+    matchLockService.isMatchLocked(normalizedMatchId) ||
+    (await countQueuedItems(normalizedMatchId)) > 0
+  ) {
+    // Without an active match/team there is nothing to batch. A finalization
+    // lock or older queued requests for the match must not be overtaken.
+    return { processedQueueItems, uploadedPeriodNumbers: [] };
+  }
+
+  const { uploaded } = await uploadMatchBatch(
+    normalizedMatchId,
+    normalizedTeamId,
+    { completedPeriodsOnly: true },
+  );
+
+  return {
+    processedQueueItems,
+    uploadedPeriodNumbers: collectSnapshotPeriods(uploaded),
+  };
+};
+
+/**
+ * Manual sync trigger: drains queued requests for the match, then uploads every
+ * completed, unsynced period of the match/team via `sync-batch`. Periods that
+ * are still open are never uploaded. Skipped while offline or while the match
+ * is locked for finalization; concurrent calls share the run in flight.
+ */
+export const syncCompletedMatchPeriods = (
+  matchId?: string | null,
+  teamId?: string | null,
+): Promise<CompletedPeriodSyncResult> => {
+  if (!navigator.onLine) {
+    return Promise.resolve(createSkippedCompletedPeriodSync());
+  }
+  if (activeCompletedPeriodSync) {
+    return activeCompletedPeriodSync;
+  }
+
+  const normalizedMatchId = matchId?.trim() || undefined;
+  if (normalizedMatchId && matchLockService.isMatchLocked(normalizedMatchId)) {
+    return Promise.resolve(createSkippedCompletedPeriodSync());
+  }
+
+  const run = runCompletedPeriodSync(
+    normalizedMatchId,
+    teamId?.trim() || undefined,
+  ).finally(() => {
+    activeCompletedPeriodSync = null;
+  });
+  activeCompletedPeriodSync = run;
+  return run;
 };

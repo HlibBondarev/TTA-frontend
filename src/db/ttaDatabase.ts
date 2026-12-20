@@ -167,6 +167,13 @@ export interface PlayerPresence {
   timeOut: string | null;
   sequenceNumber: number;
   isSynced: number;
+  /**
+   * Local-only marker set when End Period closed this presence. Undoing the
+   * period end reopens exactly these presences; exits recorded earlier
+   * (substitutions, disciplinary exits) never carry it. It is not indexed
+   * and never sent to the backend.
+   */
+  closedByPeriodEnd?: boolean;
 }
 
 export interface SyncQueueItem {

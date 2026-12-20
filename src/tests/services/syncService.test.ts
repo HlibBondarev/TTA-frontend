@@ -2036,6 +2036,34 @@ describe("Direct Helper Unit Tests (markEntitiesSynced)", () => {
   });
 });
 
+/**
+ * Mocks a single unsynced event (and no anchors/presences) so `syncMatchBatch`
+ * has something to upload and actually sends `POST /sync-batch`.
+ */
+const mockSinglePendingBatchEvent = () => {
+  vi.mocked(db.gameevents.filter).mockReturnValue({
+    toArray: vi.fn().mockResolvedValue([
+      {
+        id: "e-pending",
+        matchLineupId: "l1",
+        eventDefinitionId: "def-1",
+        periodNumber: 1,
+        isLeadToGoal: false,
+        isSynced: 0,
+        eventTimestamp: "2026-10-05T12:00:00Z",
+      },
+    ]),
+  } as unknown as ReturnType<typeof db.gameevents.filter>);
+  vi.mocked(db.timeanchors.where).mockReturnValue({
+    equals: vi.fn().mockReturnValue({
+      toArray: vi.fn().mockResolvedValue([]),
+    }),
+  } as unknown as ReturnType<typeof db.timeanchors.where>);
+  vi.mocked(db.playerpresences.filter).mockReturnValue({
+    toArray: vi.fn().mockResolvedValue([]),
+  } as unknown as ReturnType<typeof db.playerpresences.filter>);
+};
+
 describe("Batch Sync Service (syncMatchBatch)", () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -2100,16 +2128,12 @@ describe("Batch Sync Service (syncMatchBatch)", () => {
       mockFilterEvents as never,
     );
 
-    const mockFilterAnchors = vi.fn().mockReturnValue({
-      toArray: vi.fn().mockResolvedValue(mockAnchors),
-    });
-
     const mockModify = vi.fn();
     const mockAnyOf = vi.fn().mockReturnValue({ modify: mockModify });
 
     vi.mocked(db.timeanchors.where).mockReturnValue({
       equals: vi.fn().mockReturnValue({
-        filter: mockFilterAnchors,
+        toArray: vi.fn().mockResolvedValue(mockAnchors),
       }),
       anyOf: mockAnyOf,
     } as unknown as ReturnType<typeof db.timeanchors.where>);
@@ -2183,7 +2207,14 @@ describe("Batch Sync Service (syncMatchBatch)", () => {
       syncedAnchorIds: ["a1"],
       syncedPresenceIds: ["p1"],
     });
-    expect(db.syncQueue.delete).toHaveBeenCalledWith(10);
+    expect(mockAnyOf).toHaveBeenCalledWith(["e1"]);
+    expect(mockAnyOf).toHaveBeenCalledWith(["a1"]);
+    expect(mockAnyOf).toHaveBeenCalledWith(["p1"]);
+    expect(mockModify).toHaveBeenCalledTimes(3);
+    expect(mockModify).toHaveBeenCalledWith({ isSynced: 1 });
+    // Tracking data is no longer reconciled against queued requests.
+    expect(db.syncQueue.toArray).not.toHaveBeenCalled();
+    expect(db.syncQueue.delete).not.toHaveBeenCalled();
   });
 
   it("includes spatial locationX, locationY, shotLocationX, and shotLocationY coordinates in batch request payload when present on events", async () => {
@@ -2216,9 +2247,7 @@ describe("Batch Sync Service (syncMatchBatch)", () => {
 
     vi.mocked(db.timeanchors.where).mockReturnValue({
       equals: vi.fn().mockReturnValue({
-        filter: vi.fn().mockReturnValue({
-          toArray: vi.fn().mockResolvedValue([]),
-        }),
+        toArray: vi.fn().mockResolvedValue([]),
       }),
     } as unknown as ReturnType<typeof db.timeanchors.where>);
 
@@ -2275,9 +2304,7 @@ describe("Batch Sync Service (syncMatchBatch)", () => {
       timestamp: "2026-10-05T13:00:00Z",
     };
     const anchorEquals = vi.fn().mockReturnValue({
-      filter: vi.fn().mockReturnValue({
-        toArray: vi.fn().mockResolvedValue([guestAnchor]),
-      }),
+      toArray: vi.fn().mockResolvedValue([guestAnchor]),
     });
     vi.mocked(db.timeanchors.where).mockReturnValue({
       equals: anchorEquals,
@@ -2320,9 +2347,7 @@ describe("Batch Sync Service (syncMatchBatch)", () => {
       toArray: vi.fn().mockResolvedValue([]),
     } as unknown as ReturnType<typeof db.playerpresences.filter>);
     const anchorEquals = vi.fn().mockReturnValue({
-      filter: vi.fn().mockReturnValue({
-        toArray: vi.fn().mockResolvedValue([]),
-      }),
+      toArray: vi.fn().mockResolvedValue([]),
     });
     vi.mocked(db.timeanchors.where).mockReturnValue({
       equals: anchorEquals,
@@ -2334,6 +2359,46 @@ describe("Batch Sync Service (syncMatchBatch)", () => {
 
     expect(db.timeanchors.where).toHaveBeenCalledWith("matchId");
     expect(anchorEquals).toHaveBeenCalledWith("m-dual");
+  });
+
+  it("does not send POST /sync-batch when nothing is pending", async () => {
+    vi.mocked(db.matchlineups.where).mockReturnValue({
+      equals: vi.fn().mockReturnValue({
+        toArray: vi.fn().mockResolvedValue([{ id: "l1", matchId: "m123" }]),
+      }),
+    } as unknown as ReturnType<typeof db.matchlineups.where>);
+    vi.mocked(db.gameevents.filter).mockReturnValue({
+      toArray: vi
+        .fn()
+        .mockResolvedValue([
+          { id: "e-synced", matchLineupId: "l1", periodNumber: 1, isSynced: 1 },
+        ]),
+    } as unknown as ReturnType<typeof db.gameevents.filter>);
+    vi.mocked(db.timeanchors.where).mockReturnValue({
+      equals: vi.fn().mockReturnValue({
+        toArray: vi.fn().mockResolvedValue([]),
+      }),
+    } as unknown as ReturnType<typeof db.timeanchors.where>);
+    vi.mocked(db.playerpresences.filter).mockReturnValue({
+      toArray: vi.fn().mockResolvedValue([]),
+    } as unknown as ReturnType<typeof db.playerpresences.filter>);
+
+    await expect(syncMatchBatch("m123", "team-home")).resolves.toEqual({
+      syncedEventIds: [],
+      syncedAnchorIds: [],
+      syncedPresenceIds: [],
+    });
+    expect(apiClient.post).not.toHaveBeenCalled();
+    expect(db.transaction).not.toHaveBeenCalled();
+  });
+
+  it("requires a teamId for completed-period batch synchronization", async () => {
+    await expect(
+      syncMatchBatch("m123", "  ", { completedPeriodsOnly: true }),
+    ).rejects.toThrow(
+      "Team ID is required for completed-period batch synchronization.",
+    );
+    expect(apiClient.post).not.toHaveBeenCalled();
   });
 
   it("handles wrapped API response { data: MatchSyncBatchResponse }", async () => {
@@ -2360,9 +2425,7 @@ describe("Batch Sync Service (syncMatchBatch)", () => {
 
     vi.mocked(db.timeanchors.where).mockReturnValue({
       equals: vi.fn().mockReturnValue({
-        filter: vi.fn().mockReturnValue({
-          toArray: vi.fn().mockResolvedValue(mockAnchors),
-        }),
+        toArray: vi.fn().mockResolvedValue(mockAnchors),
       }),
       anyOf: mockAnyOf,
     } as unknown as ReturnType<typeof db.timeanchors.where>);
@@ -2397,6 +2460,8 @@ describe("Batch Sync Service (syncMatchBatch)", () => {
       }),
     } as unknown as ReturnType<typeof db.matchlineups.where>);
 
+    mockSinglePendingBatchEvent();
+
     const error400 = {
       status: 400,
       problemDetails: {
@@ -2422,6 +2487,8 @@ describe("Batch Sync Service (syncMatchBatch)", () => {
         toArray: vi.fn().mockResolvedValue(mockLineups),
       }),
     } as unknown as ReturnType<typeof db.matchlineups.where>);
+
+    mockSinglePendingBatchEvent();
 
     vi.mocked(apiClient.post).mockRejectedValueOnce({
       status: 500,
@@ -2452,19 +2519,17 @@ describe("Batch Sync Service (syncMatchBatch)", () => {
       const mockModify = vi.fn();
       vi.mocked(db.timeanchors.where).mockReturnValue({
         equals: vi.fn().mockReturnValue({
-          filter: vi.fn().mockReturnValue({
-            toArray: vi.fn().mockResolvedValue([
-              {
-                id: "a-guest",
-                matchId: "m123",
-                teamId: "team-guest",
-                periodNumber: 1,
-                type: 0,
-                isSynced: 0,
-                timestamp: "2026-10-05T12:00:00Z",
-              },
-            ]),
-          }),
+          toArray: vi.fn().mockResolvedValue([
+            {
+              id: "a-guest",
+              matchId: "m123",
+              teamId: "team-guest",
+              periodNumber: 1,
+              type: 0,
+              isSynced: 0,
+              timestamp: "2026-10-05T12:00:00Z",
+            },
+          ]),
         }),
         anyOf: vi.fn().mockReturnValue({ modify: mockModify }),
       } as unknown as ReturnType<typeof db.timeanchors.where>);
@@ -2479,59 +2544,6 @@ describe("Batch Sync Service (syncMatchBatch)", () => {
       expect(db.syncQueue.delete).not.toHaveBeenCalled();
     },
   );
-
-  it("preserves non-POST and unsynced POST queue items during syncMatchBatch cleanup", async () => {
-    const mockLineups = [{ id: "l1", matchId: "m123" }];
-
-    vi.mocked(db.matchlineups.where).mockReturnValue({
-      equals: vi.fn().mockReturnValue({
-        toArray: vi.fn().mockResolvedValue(mockLineups),
-      }),
-    } as unknown as ReturnType<typeof db.matchlineups.where>);
-
-    vi.mocked(apiClient.post).mockResolvedValue({
-      syncedEventIds: ["e1"],
-      syncedAnchorIds: [],
-      syncedPresenceIds: [],
-    });
-
-    const mockQueueItems = [
-      {
-        id: 1,
-        actionType: "POST",
-        endpoint: "/Matches/m123/teams/t1/events",
-        payload: JSON.stringify([{ id: "e1" }]),
-      },
-      {
-        id: 2,
-        actionType: "POST",
-        endpoint: "/Matches/m123/teams/t1/events",
-        payload: JSON.stringify([{ id: "e2-unsynced" }]),
-      },
-      {
-        id: 3,
-        actionType: "PUT",
-        endpoint: "/Matches/m123/presence/terminate",
-        payload: JSON.stringify({ periodNumber: 1 }),
-      },
-      {
-        id: 4,
-        actionType: "PUT",
-        endpoint: "/Matches/m123/events/e1",
-        payload: JSON.stringify({ id: "e1" }),
-      },
-    ];
-
-    vi.mocked(db.syncQueue.toArray).mockResolvedValue(mockQueueItems as never);
-
-    await syncMatchBatch("m123");
-
-    expect(db.syncQueue.delete).toHaveBeenCalledTimes(1);
-    expect(db.syncQueue.delete).toHaveBeenCalledWith(1);
-    expect(db.syncQueue.delete).not.toHaveBeenCalledWith(2);
-    expect(db.syncQueue.delete).not.toHaveBeenCalledWith(3);
-    expect(db.syncQueue.delete).not.toHaveBeenCalledWith(4);
-  });
 
   it("omits timeIn and timeOut from presence payload when stored presence missing time values", async () => {
     const mockLineups = [{ id: "l1", matchId: "m123" }];
@@ -2558,9 +2570,7 @@ describe("Batch Sync Service (syncMatchBatch)", () => {
 
     vi.mocked(db.timeanchors.where).mockReturnValue({
       equals: vi.fn().mockReturnValue({
-        filter: vi.fn().mockReturnValue({
-          toArray: vi.fn().mockResolvedValue([]),
-        }),
+        toArray: vi.fn().mockResolvedValue([]),
       }),
     } as unknown as ReturnType<typeof db.timeanchors.where>);
 
@@ -2671,9 +2681,7 @@ describe("Batch Sync Service (syncMatchBatch)", () => {
 
       vi.mocked(db.timeanchors.where).mockReturnValue({
         equals: vi.fn().mockReturnValue({
-          filter: vi.fn().mockReturnValue({
-            toArray: vi.fn().mockResolvedValue(mockAnchors),
-          }),
+          toArray: vi.fn().mockResolvedValue(mockAnchors),
         }),
         anyOf: mockAnyOf,
       } as unknown as ReturnType<typeof db.timeanchors.where>);
@@ -2706,61 +2714,6 @@ describe("Batch Sync Service (syncMatchBatch)", () => {
           ],
         }),
       );
-    });
-
-    it("cleanupBatchQueue ignores items without id, wrong actionType, or mismatched endpoint prefix", async () => {
-      const mockLineups = [{ id: "l1", matchId: "m1" }];
-
-      vi.mocked(db.matchlineups.where).mockReturnValue({
-        equals: vi.fn().mockReturnValue({
-          toArray: vi.fn().mockResolvedValue(mockLineups),
-        }),
-      } as never);
-
-      vi.mocked(apiClient.post).mockResolvedValue({
-        syncedEventIds: ["e1"],
-      });
-
-      const mockQueueItems = [
-        {
-          id: undefined,
-          actionType: "POST",
-          endpoint: "/Matches/m1/events",
-          payload: JSON.stringify([{ id: "e1" }]),
-        },
-        {
-          id: 2,
-          actionType: "DELETE",
-          endpoint: "/Matches/m1/events",
-          payload: JSON.stringify([{ id: "e1" }]),
-        },
-        {
-          id: 3,
-          actionType: "POST",
-          endpoint: "/Matches/other-match/events",
-          payload: JSON.stringify([{ id: "e1" }]),
-        },
-        {
-          id: 4,
-          actionType: "POST",
-          endpoint: "/Matches/m1/events",
-          payload: "invalid-json",
-        },
-        {
-          id: 5,
-          actionType: "POST",
-          endpoint: "/Matches/m1/other",
-          payload: JSON.stringify({ id: "e1" }),
-        },
-      ];
-
-      vi.mocked(db.syncQueue.toArray).mockResolvedValue(
-        mockQueueItems as never,
-      );
-
-      await syncMatchBatch("m1");
-
-      expect(db.syncQueue.delete).not.toHaveBeenCalled();
     });
 
     it("handles non-string or primitive values in extractPresenceIds and extractPresenceLineupIds", async () => {
@@ -2913,6 +2866,8 @@ describe("Batch Sync Service (syncMatchBatch)", () => {
         }),
       } as never);
 
+      mockSinglePendingBatchEvent();
+
       const error400SingleMsg = {
         status: 400,
         data: {
@@ -2927,95 +2882,6 @@ describe("Batch Sync Service (syncMatchBatch)", () => {
       await expect(syncMatchBatch("m123")).rejects.toThrow(
         "String error message rather than array",
       );
-    });
-
-    it("cleans up PUT /presence/terminate queue items during syncMatchBatch when presences are synced", async () => {
-      const mockLineups = [{ id: "l1", matchId: "m123" }];
-
-      vi.mocked(db.matchlineups.where).mockReturnValue({
-        equals: vi.fn().mockReturnValue({
-          toArray: vi.fn().mockResolvedValue(mockLineups),
-        }),
-      } as never);
-
-      const mockModify = vi.fn();
-      const mockAnyOf = vi.fn().mockReturnValue({ modify: mockModify });
-      vi.mocked(db.playerpresences.where).mockReturnValue({
-        anyOf: mockAnyOf,
-        equals: vi.fn().mockReturnValue({
-          filter: vi.fn().mockReturnValue({ modify: mockModify }),
-        }),
-      } as never);
-
-      vi.mocked(apiClient.post).mockResolvedValue({
-        syncedEventIds: [],
-        syncedAnchorIds: [],
-        syncedPresenceIds: ["p1"],
-      });
-
-      const mockQueueItems = [
-        {
-          id: 1,
-          actionType: "PUT",
-          endpoint: "/Matches/m123/presence/terminate",
-          payload: JSON.stringify({ periodNumber: 1 }),
-        },
-      ];
-
-      vi.mocked(db.syncQueue.toArray).mockResolvedValue(
-        mockQueueItems as never,
-      );
-
-      await syncMatchBatch("m123");
-
-      expect(db.syncQueue.delete).toHaveBeenCalledWith(1);
-    });
-
-    it("cleans up POST /substitutions queue items with incomingPresenceId during syncMatchBatch when matching presence is synced", async () => {
-      const mockLineups = [{ id: "l1", matchId: "m123" }];
-
-      vi.mocked(db.matchlineups.where).mockReturnValue({
-        equals: vi.fn().mockReturnValue({
-          toArray: vi.fn().mockResolvedValue(mockLineups),
-        }),
-      } as never);
-
-      const mockModify = vi.fn();
-      const mockAnyOf = vi.fn().mockReturnValue({ modify: mockModify });
-      vi.mocked(db.playerpresences.where).mockReturnValue({
-        anyOf: mockAnyOf,
-        equals: vi.fn().mockReturnValue({
-          filter: vi.fn().mockReturnValue({ modify: mockModify }),
-        }),
-      } as never);
-
-      vi.mocked(apiClient.post).mockResolvedValue({
-        syncedEventIds: [],
-        syncedAnchorIds: [],
-        syncedPresenceIds: ["pres-new-123"],
-      });
-
-      const mockQueueItems = [
-        {
-          id: 1,
-          actionType: "POST",
-          endpoint: "/Matches/m123/substitutions",
-          payload: JSON.stringify({
-            periodNumber: 1,
-            playerOutLineupId: "l-out",
-            playerInLineupId: "l-in",
-            incomingPresenceId: "pres-new-123",
-          }),
-        },
-      ];
-
-      vi.mocked(db.syncQueue.toArray).mockResolvedValue(
-        mockQueueItems as never,
-      );
-
-      await syncMatchBatch("m123");
-
-      expect(db.syncQueue.delete).toHaveBeenCalledWith(1);
     });
 
     it("filters sync queue processing by targetMatchId when provided, leaving other matches queued", async () => {
@@ -3037,6 +2903,9 @@ describe("Batch Sync Service (syncMatchBatch)", () => {
       vi.mocked(db.syncQueue.orderBy).mockReturnValue({
         toArray: vi.fn().mockResolvedValue(mockItems),
       } as never);
+      vi.mocked(db.timeanchors.where).mockReturnValue({
+        anyOf: vi.fn().mockReturnValue({ modify: vi.fn() }),
+      } as unknown as ReturnType<typeof db.timeanchors.where>);
 
       vi.mocked(apiClient.post).mockResolvedValue({ status: 201 });
 
@@ -3051,166 +2920,6 @@ describe("Batch Sync Service (syncMatchBatch)", () => {
       );
       expect(db.syncQueue.delete).toHaveBeenCalledWith(1);
       expect(db.syncQueue.delete).not.toHaveBeenCalledWith(2);
-    });
-
-    it("cleans up PUT /presence/terminate queue items in syncMatchBatch ONLY when all of their own presences matching timeOut are synced", async () => {
-      const mockLineups = [
-        { id: "l1", matchId: "m123" },
-        { id: "l2", matchId: "m123" },
-      ];
-
-      vi.mocked(db.matchlineups.where).mockReturnValue({
-        equals: vi.fn().mockReturnValue({
-          toArray: vi.fn().mockResolvedValue(mockLineups),
-        }),
-      } as never);
-
-      const mockPresences = [
-        // Mid-period exclusion exit for l1 (synced)
-        {
-          id: "p1-mid",
-          matchLineupId: "l1",
-          periodNumber: 1,
-          timeIn: "2026-10-05T12:00:00.000Z",
-          timeOut: "2026-10-05T12:03:00.000Z",
-          isSynced: 0,
-        },
-        // Period-end exit for l1 after re-entry (NOT synced yet)
-        {
-          id: "p1-end",
-          matchLineupId: "l1",
-          periodNumber: 1,
-          timeIn: "2026-10-05T12:05:00.000Z",
-          timeOut: "2026-10-05T12:08:00.000Z",
-          isSynced: 0,
-        },
-        // Period-end exit for l2 (synced)
-        {
-          id: "p2-end",
-          matchLineupId: "l2",
-          periodNumber: 1,
-          timeIn: "2026-10-05T12:00:00.000Z",
-          timeOut: "2026-10-05T12:08:00.000Z",
-          isSynced: 0,
-        },
-      ];
-
-      vi.mocked(db.playerpresences.filter).mockReturnValue({
-        toArray: vi.fn().mockResolvedValue(mockPresences),
-      } as never);
-
-      const mockModify = vi.fn();
-      const mockAnyOf = vi.fn().mockReturnValue({ modify: mockModify });
-      vi.mocked(db.playerpresences.where).mockReturnValue({
-        anyOf: mockAnyOf,
-      } as never);
-
-      // Server synced p1-mid and p2-end, but NOT p1-end
-      vi.mocked(apiClient.post).mockResolvedValue({
-        syncedEventIds: [],
-        syncedAnchorIds: [],
-        syncedPresenceIds: ["p1-mid", "p2-end"],
-      });
-
-      const mockQueueItems = [
-        {
-          id: 11,
-          actionType: "PUT",
-          endpoint: "/Matches/m123/presence/terminate",
-          payload: JSON.stringify({
-            periodNumber: 1,
-            playerLineupIds: ["l1"],
-            timeOut: "2026-10-05T12:03:00.000Z",
-          }),
-        },
-        {
-          id: 12,
-          actionType: "PUT",
-          endpoint: "/Matches/m123/presence/terminate",
-          payload: JSON.stringify({
-            periodNumber: 1,
-            playerLineupIds: ["l1", "l2"],
-            timeOut: "2026-10-05T12:08:00.000Z",
-          }),
-        },
-      ];
-
-      vi.mocked(db.syncQueue.toArray).mockResolvedValue(
-        mockQueueItems as never,
-      );
-
-      await syncMatchBatch("m123");
-
-      // Item 11 (mid-period exit for l1 at 12:03) is fully synced -> deleted
-      expect(db.syncQueue.delete).toHaveBeenCalledWith(11);
-      // Item 12 (period-end exit for l1 and l2 at 12:08) is NOT fully synced because p1-end is not synced -> kept!
-      expect(db.syncQueue.delete).not.toHaveBeenCalledWith(12);
-    });
-
-    it("retains PUT /presence/terminate queue item when local presence has isSynced === 1 from prior initialize but is NOT in syncedPresenceIds, and deletes it when ID is in syncedPresenceIds", async () => {
-      const mockLineups = [{ id: "l1", matchId: "m123" }];
-
-      vi.mocked(db.matchlineups.where).mockReturnValue({
-        equals: vi.fn().mockReturnValue({
-          toArray: vi.fn().mockResolvedValue(mockLineups),
-        }),
-      } as never);
-
-      const mockPresences = [
-        {
-          id: "p1-closed",
-          matchLineupId: "l1",
-          periodNumber: 1,
-          timeIn: "2026-10-05T12:00:00.000Z",
-          timeOut: "2026-10-05T12:03:00.000Z",
-          isSynced: 1, // Marked synced by prior POST /presence/initialize
-        },
-      ];
-
-      vi.mocked(db.playerpresences.filter).mockReturnValue({
-        toArray: vi.fn().mockResolvedValue(mockPresences),
-      } as never);
-
-      vi.mocked(db.playerpresences.where).mockReturnValue({
-        anyOf: vi.fn().mockReturnValue({ modify: vi.fn() }),
-      } as never);
-
-      const mockQueueItems = [
-        {
-          id: 99,
-          actionType: "PUT",
-          endpoint: "/Matches/m123/presence/terminate",
-          payload: JSON.stringify({
-            periodNumber: 1,
-            playerLineupIds: ["l1"],
-            timeOut: "2026-10-05T12:03:00.000Z",
-          }),
-        },
-      ];
-
-      vi.mocked(db.syncQueue.toArray).mockResolvedValue(
-        mockQueueItems as never,
-      );
-
-      // Case 1: p1-closed is NOT in syncedPresenceIds -> queue item 99 must be retained
-      vi.mocked(apiClient.post).mockResolvedValueOnce({
-        syncedEventIds: [],
-        syncedAnchorIds: [],
-        syncedPresenceIds: ["p-other"],
-      });
-
-      await syncMatchBatch("m123");
-      expect(db.syncQueue.delete).not.toHaveBeenCalledWith(99);
-
-      // Case 2: p1-closed IS in syncedPresenceIds -> queue item 99 is deleted
-      vi.mocked(apiClient.post).mockResolvedValueOnce({
-        syncedEventIds: [],
-        syncedAnchorIds: [],
-        syncedPresenceIds: ["p1-closed"],
-      });
-
-      await syncMatchBatch("m123");
-      expect(db.syncQueue.delete).toHaveBeenCalledWith(99);
     });
 
     it("scopes syncPresences in markEntitiesSynced to exact timeOut for PUT /presence/terminate and marks explicit presence IDs for POST /presence/initialize", async () => {
@@ -3288,115 +2997,34 @@ describe("Batch Sync Service (syncMatchBatch)", () => {
       }
     });
 
-    it("includes db.matchlineups in syncMatchBatch Dexie transaction table list", async () => {
+    it("marks synced IDs in one Dexie transaction over the tracking tables without touching syncQueue", async () => {
       vi.mocked(db.matchlineups.where).mockReturnValue({
         equals: vi.fn().mockReturnValue({
           toArray: vi.fn().mockResolvedValue([{ id: "l1", matchId: "m123" }]),
         }),
       } as never);
-      vi.mocked(db.gameevents.filter).mockReturnValue({
-        toArray: vi.fn().mockResolvedValue([]),
+      mockSinglePendingBatchEvent();
+      const mockModify = vi.fn();
+      vi.mocked(db.gameevents.where).mockReturnValue({
+        anyOf: vi.fn().mockReturnValue({ modify: mockModify }),
       } as never);
-      vi.mocked(db.timeanchors.where).mockReturnValue({
-        equals: vi.fn().mockReturnValue({
-          filter: vi.fn().mockReturnValue({
-            toArray: vi.fn().mockResolvedValue([]),
-          }),
-        }),
-      } as never);
-      vi.mocked(db.playerpresences.filter).mockReturnValue({
-        toArray: vi.fn().mockResolvedValue([]),
-      } as never);
-      vi.mocked(db.syncQueue.toArray).mockResolvedValue([]);
       vi.mocked(apiClient.post).mockResolvedValue({
-        syncedEventIds: [],
+        syncedEventIds: ["e-pending"],
         syncedAnchorIds: [],
         syncedPresenceIds: [],
       });
 
       await syncMatchBatch("m123");
 
+      expect(db.transaction).toHaveBeenCalledTimes(1);
       expect(db.transaction).toHaveBeenCalledWith(
         "rw",
-        expect.arrayContaining([
-          db.gameevents,
-          db.timeanchors,
-          db.playerpresences,
-          db.syncQueue,
-          db.matchlineups,
-        ]),
+        [db.gameevents, db.timeanchors, db.playerpresences],
         expect.any(Function),
       );
-    });
-
-    it("preserves PUT /presence/terminate queue items when loadMatchPresencesForCleanup throws or returns no matching presences", async () => {
-      const mockQueueItems = [
-        {
-          id: 21,
-          actionType: "PUT",
-          endpoint: "/Matches/m123/presence/terminate",
-          payload: JSON.stringify({
-            periodNumber: 1,
-            playerLineupIds: ["l1"],
-            timeOut: "2026-10-05T12:03:00.000Z",
-          }),
-        },
-      ];
-
-      vi.mocked(db.gameevents.filter).mockReturnValue({
-        toArray: vi.fn().mockResolvedValue([]),
-      } as never);
-      vi.mocked(db.timeanchors.where).mockReturnValue({
-        equals: vi.fn().mockReturnValue({
-          filter: vi.fn().mockReturnValue({
-            toArray: vi.fn().mockResolvedValue([]),
-          }),
-        }),
-      } as never);
-      vi.mocked(db.playerpresences.where).mockReturnValue({
-        anyOf: vi.fn().mockReturnValue({ modify: vi.fn() }),
-      } as never);
-      vi.mocked(db.syncQueue.toArray).mockResolvedValue(
-        mockQueueItems as never,
-      );
-
-      // Server returns a synced presence ID (syncedPresences.size >= playerLineupIds.length)
-      vi.mocked(apiClient.post).mockResolvedValue({
-        syncedEventIds: [],
-        syncedAnchorIds: [],
-        syncedPresenceIds: ["p-other"],
-      });
-
-      // Case 1: loadMatchPresencesForCleanup returns empty presences
-      vi.mocked(db.matchlineups.where).mockReturnValue({
-        equals: vi.fn().mockReturnValue({
-          toArray: vi.fn().mockResolvedValue([{ id: "l1", matchId: "m123" }]),
-        }),
-      } as never);
-      vi.mocked(db.playerpresences.filter).mockReturnValue({
-        toArray: vi.fn().mockResolvedValue([]),
-      } as never);
-
-      await syncMatchBatch("m123");
-      expect(db.syncQueue.delete).not.toHaveBeenCalledWith(21);
-
-      // Case 2: loadMatchPresencesForCleanup throws during cleanup
-      vi.mocked(db.matchlineups.where)
-        .mockReturnValueOnce({
-          equals: vi.fn().mockReturnValue({
-            toArray: vi.fn().mockResolvedValue([{ id: "l1", matchId: "m123" }]),
-          }),
-        } as never)
-        .mockReturnValueOnce({
-          equals: vi.fn().mockReturnValue({
-            toArray: vi
-              .fn()
-              .mockRejectedValue(new Error("Transaction scope error")),
-          }),
-        } as never);
-
-      await syncMatchBatch("m123");
-      expect(db.syncQueue.delete).not.toHaveBeenCalledWith(21);
+      expect(mockModify).toHaveBeenCalledWith({ isSynced: 1 });
+      expect(db.syncQueue.toArray).not.toHaveBeenCalled();
+      expect(db.syncQueue.delete).not.toHaveBeenCalled();
     });
 
     it.each([403, 409])(
@@ -3459,14 +3087,12 @@ describe("Batch Sync Service (syncMatchBatch)", () => {
           });
           realDb.timeanchors.hook("updating", startFinalizationOnTerminalMark);
 
+          // 1st POST: the background flush is rejected and starts purging.
+          // 2nd POST: finalization drains the queue before sync-batch and is
+          // rejected again, so it aborts before any sync-batch or purge.
           const finalizationRejection = { status, message: "Rejected again" };
           vi.mocked(realApiClient.post)
             .mockRejectedValueOnce({ status })
-            .mockResolvedValueOnce({
-              syncedEventIds: [],
-              syncedAnchorIds: [],
-              syncedPresenceIds: [],
-            })
             .mockRejectedValueOnce(finalizationRejection);
 
           await expect(realSync.processSyncQueue("real-m1")).resolves.toBe(0);
@@ -3477,7 +3103,11 @@ describe("Batch Sync Service (syncMatchBatch)", () => {
           expect(await realDb.syncQueue.get(queueId)).toEqual(
             expect.objectContaining({ endpoint: "/Matches/real-m1/anchors" }),
           );
-          expect(realApiClient.post).toHaveBeenCalledTimes(3);
+          expect(realApiClient.post).toHaveBeenCalledTimes(2);
+          expect(realApiClient.post).not.toHaveBeenCalledWith(
+            "/Matches/real-m1/sync-batch",
+            expect.anything(),
+          );
           expect(realApiClient.put).not.toHaveBeenCalled();
           expect(realLock.isMatchLocked("real-m1")).toBe(false);
           expect(consoleWarnSpy).toHaveBeenCalledWith(
@@ -3494,7 +3124,7 @@ describe("Batch Sync Service (syncMatchBatch)", () => {
       },
     );
 
-    it("executes syncMatchBatch cleanup inside a real Dexie transaction with matchlineups included", async () => {
+    it("marks returned presences synced in a real Dexie transaction and leaves legacy queue items to processSyncQueue", async () => {
       vi.resetModules();
       vi.doUnmock("../../db/ttaDatabase");
 
@@ -3546,7 +3176,11 @@ describe("Batch Sync Service (syncMatchBatch)", () => {
         expect(updatedPresence?.isSynced).toBe(1);
 
         const remainingQueueItem = await realDb.syncQueue.get(queueId);
-        expect(remainingQueueItem).toBeUndefined();
+        expect(remainingQueueItem).toEqual(
+          expect.objectContaining({
+            endpoint: "/Matches/real-m1/presence/terminate",
+          }),
+        );
       } finally {
         await realDb.delete();
       }

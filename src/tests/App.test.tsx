@@ -103,6 +103,16 @@ vi.mock("../services/userService", () => ({
 vi.mock("../services/syncService", () => ({
   processSyncQueue: vi.fn().mockResolvedValue(0),
   waitForActiveSyncRun: vi.fn().mockResolvedValue(undefined),
+  getMatchSyncStatus: vi.fn().mockResolvedValue({
+    readyPeriodNumbers: [],
+    readyItemCount: 0,
+    inProgressItemCount: 0,
+    queuedItemCount: 0,
+  }),
+  syncCompletedMatchPeriods: vi.fn().mockResolvedValue({
+    processedQueueItems: 0,
+    uploadedPeriodNumbers: [],
+  }),
 }));
 
 vi.mock("../services/eventDefinitionService", () => ({
