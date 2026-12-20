@@ -1405,6 +1405,102 @@ describe("Hydration Service", () => {
     });
   });
 
+  it("should recover trackedTeamId from the latest local time anchor before consulting the sync queue", async () => {
+    const unfinishedMatch = {
+      id: "m-anchor-recovery",
+      homeScore: null,
+      guestScore: null,
+      userId: "user-1",
+    };
+    vi.mocked(db.matches.toArray).mockResolvedValueOnce([
+      unfinishedMatch as never,
+    ]);
+    const anchorEquals = vi.fn().mockReturnValue({
+      toArray: vi.fn().mockResolvedValue([
+        {
+          id: "a-start",
+          matchId: "m-anchor-recovery",
+          teamId: "team-home",
+          periodNumber: 1,
+          type: 0,
+          timestamp: "2026-09-01T10:00:00Z",
+          sequenceNumber: 1,
+          isSynced: 1,
+        },
+        {
+          id: "a-end",
+          matchId: "m-anchor-recovery",
+          teamId: " team-guest ",
+          periodNumber: 1,
+          type: 1,
+          timestamp: "2026-09-01T10:08:00Z",
+          sequenceNumber: 4,
+          isSynced: 0,
+        },
+        {
+          id: "a-no-team",
+          matchId: "m-anchor-recovery",
+          teamId: "",
+          periodNumber: 1,
+          type: 2,
+          timestamp: "2026-09-01T10:09:00Z",
+          sequenceNumber: 5,
+          isSynced: 0,
+        },
+      ]),
+    });
+    vi.mocked(db.timeanchors.where).mockReturnValueOnce({
+      equals: anchorEquals,
+    } as unknown as ReturnType<typeof db.timeanchors.where>);
+
+    const result = await checkUnfinishedMatch("user-1");
+
+    expect(db.timeanchors.where).toHaveBeenCalledWith("matchId");
+    expect(anchorEquals).toHaveBeenCalledWith("m-anchor-recovery");
+    expect(result).toEqual({
+      ...unfinishedMatch,
+      trackedTeamId: "team-guest",
+    });
+    expect(db.syncQueue.toArray).not.toHaveBeenCalled();
+  });
+
+  it("should log a failed anchor lookup and fall back to the legacy catch item during checkUnfinishedMatch", async () => {
+    const consoleErrorSpy = vi
+      .spyOn(console, "error")
+      .mockImplementation(() => {});
+    const unfinishedMatch = {
+      id: "m-anchor-failure",
+      homeScore: null,
+      guestScore: null,
+      userId: "user-1",
+    };
+    vi.mocked(db.matches.toArray).mockResolvedValueOnce([
+      unfinishedMatch as never,
+    ]);
+    vi.mocked(db.timeanchors.where).mockReturnValueOnce({
+      equals: vi.fn().mockReturnValue({
+        toArray: vi.fn().mockRejectedValue(new Error("anchor read error")),
+      }),
+    } as unknown as ReturnType<typeof db.timeanchors.where>);
+    vi.mocked(db.syncQueue.toArray).mockResolvedValueOnce([
+      {
+        id: 1,
+        actionType: "POST",
+        endpoint: "/Matches/m-anchor-failure/teams/team-legacy/catch",
+        payload: "{}",
+      } as never,
+    ]);
+
+    const result = await checkUnfinishedMatch("user-1");
+
+    expect(result?.trackedTeamId).toBe("team-legacy");
+    expect(consoleErrorSpy).toHaveBeenCalledWith(
+      "Failed to recover trackedTeamId for local match:",
+      expect.any(Error),
+    );
+    consoleErrorSpy.mockRestore();
+  });
+
   it("should prioritize explicit trackedTeamId or selectedTeamId over syncQueue fallback", async () => {
     const unfinishedMatch = {
       id: "m-active-explicit",
@@ -1476,6 +1572,41 @@ describe("Hydration Service", () => {
     expect(db.matches.delete).toHaveBeenCalledWith(matchId);
   });
 
+  it("should uncatch the team recovered from local time anchors when discarding without explicit team selection", async () => {
+    vi.mocked(apiClient.delete).mockResolvedValueOnce({});
+    vi.mocked(db.matches.get).mockResolvedValue({
+      id: matchId,
+      homeScore: null,
+      guestScore: null,
+      homeTeamId: "team-home-111",
+      guestTeamId: "team-guest-999",
+    } as never);
+    vi.mocked(db.timeanchors.where).mockReturnValue({
+      equals: vi.fn().mockReturnValue({
+        toArray: vi.fn().mockResolvedValue([
+          {
+            id: "anchor-guest-start",
+            matchId,
+            teamId: "team-guest-999",
+            periodNumber: 1,
+            type: 0,
+            timestamp: "2026-09-01T10:00:00Z",
+            sequenceNumber: 1,
+            isSynced: 0,
+          },
+        ]),
+        delete: vi.fn().mockResolvedValue(1),
+      }),
+    } as unknown as ReturnType<typeof db.timeanchors.where>);
+
+    await discardUnfinishedMatch(matchId);
+
+    expect(apiClient.delete).toHaveBeenCalledWith(
+      `/Matches/${matchId}/teams/team-guest-999/catch`,
+    );
+    expect(db.matches.delete).toHaveBeenCalledWith(matchId);
+  });
+
   it("should preserve explicit team selection during discardUnfinishedMatch and skip syncQueue lookup", async () => {
     vi.mocked(apiClient.delete).mockResolvedValueOnce({});
     vi.mocked(db.matches.get).mockResolvedValue({
@@ -1519,7 +1650,7 @@ describe("Hydration Service", () => {
     expect(store.dispatch).toHaveBeenCalledWith(incrementHydrationVersion());
   });
 
-  it("should catch and log error when db.syncQueue.toArray fails during checkUnfinishedMatch team recovery", async () => {
+  it("should catch and log error when the legacy catch-item lookup fails during checkUnfinishedMatch team recovery", async () => {
     const consoleErrorSpy = vi
       .spyOn(console, "error")
       .mockImplementation(() => {});
@@ -1545,7 +1676,7 @@ describe("Hydration Service", () => {
       trackedTeamId: undefined,
     });
     expect(consoleErrorSpy).toHaveBeenCalledWith(
-      "Failed to recover trackedTeamId from syncQueue:",
+      "Failed to recover trackedTeamId for local match:",
       expect.any(Error),
     );
 
@@ -2038,7 +2169,7 @@ describe("Hydration Service", () => {
     expect(db.sportconfigurations.put).not.toHaveBeenCalled();
   });
 
-  it("should catch and log error in resolveEffectiveTeamId if syncQueue read fails during discardUnfinishedMatch", async () => {
+  it("should catch and log error when tracked team recovery fails during discardUnfinishedMatch", async () => {
     const consoleErrorSpy = vi
       .spyOn(console, "error")
       .mockImplementation(() => {});
@@ -2056,9 +2187,10 @@ describe("Hydration Service", () => {
     await discardUnfinishedMatch(matchId);
 
     expect(consoleErrorSpy).toHaveBeenCalledWith(
-      "Failed to recover correct teamId from syncQueue during discard:",
+      "Failed to recover trackedTeamId for local match:",
       expect.any(Error),
     );
+    expect(apiClient.delete).not.toHaveBeenCalled();
     consoleErrorSpy.mockRestore();
   });
 

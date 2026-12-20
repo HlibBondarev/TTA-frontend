@@ -16,6 +16,25 @@ import { db, type TimeAnchor } from "../../../db/ttaDatabase";
 import * as usePlayerPresenceModule from "../../playerpresences/hooks/usePlayerPresence";
 import { useMatchLifecycle } from "../hooks/useMatchLifecycle";
 
+/** Controllable stand-in for the sync-in-progress external store. */
+const syncProgressStore = vi.hoisted(() => {
+  const listeners = new Set<() => void>();
+  let inProgress = false;
+  return {
+    isSyncInProgress: () => inProgress,
+    subscribeSyncInProgress: (listener: () => void) => {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    setInProgress: (value: boolean) => {
+      inProgress = value;
+      listeners.forEach((listener) => listener());
+    },
+  };
+});
+
 let mockTimeAnchors: TimeAnchor[] = [];
 let mockMatches: Record<string, unknown> = {};
 let mockTournaments: Record<string, unknown> = {};
@@ -85,6 +104,8 @@ const seedAnchorsFromState = (matchState: Partial<MatchState> = {}) => {
 vi.mock("../../../services/syncService", () => ({
   processSyncQueue: vi.fn().mockResolvedValue(0),
   waitForActiveSyncRun: vi.fn().mockResolvedValue(undefined),
+  isSyncInProgress: syncProgressStore.isSyncInProgress,
+  subscribeSyncInProgress: syncProgressStore.subscribeSyncInProgress,
 }));
 
 vi.mock("../../../services/matchFinalizationService", () => ({
@@ -159,16 +180,13 @@ vi.mock("../../../db/ttaDatabase", () => ({
         last: vi.fn().mockResolvedValue(undefined),
       }),
     },
+    // Deleting an anchor also removes legacy queued requests that carry it.
     syncQueue: {
       add: vi.fn(),
       delete: vi.fn(),
+      bulkDelete: vi.fn().mockResolvedValue(undefined),
       filter: vi.fn().mockReturnValue({
-        toArray: vi.fn().mockResolvedValue([
-          {
-            id: 1,
-            payload: JSON.stringify([{ id: "seed-end-anchor" }]),
-          },
-        ]),
+        primaryKeys: vi.fn().mockResolvedValue([]),
       }),
     },
     transaction: vi.fn((_mode, _tables, cb) => cb()),
@@ -232,6 +250,7 @@ describe("MatchLifecyclePanel Component Integration & State Machine", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mockTimeAnchors = [];
+    syncProgressStore.setInProgress(false);
 
     mockMatches = {
       "test-match": {
@@ -596,6 +615,54 @@ describe("MatchLifecyclePanel Component Integration & State Machine", () => {
       expect(store.getState().match.isPeriodActive).toBe(true);
       expect(defaultPresenceMock.refreshPresenceFromDB).toHaveBeenCalledWith(1);
     });
+  });
+
+  test("should keep UNDO END PERIOD visible but disabled while a sync is in progress and re-enable it afterwards", async () => {
+    const store = createTestStore({
+      match: {
+        activeMatchId: "test-match",
+        activeTeamId: "test-team",
+        periodNumber: 1,
+        isPeriodActive: false,
+        isInsideStoppage: false,
+        isPeriodEnded: true,
+        globalSequenceNumber: 2,
+        recentActions: [],
+      },
+    });
+
+    render(
+      <Provider store={store}>
+        <MatchLifecyclePanel />
+      </Provider>,
+    );
+
+    const undoBtn = await screen.findByRole("button", {
+      name: "UNDO END PERIOD 1",
+    });
+    await waitFor(() => expect(undoBtn).toBeEnabled());
+
+    act(() => {
+      syncProgressStore.setInProgress(true);
+    });
+
+    expect(undoBtn).toBeInTheDocument();
+    expect(undoBtn).toBeDisabled();
+    expect(undoBtn).toHaveAttribute(
+      "title",
+      "Unavailable while synchronization is in progress",
+    );
+    fireEvent.click(undoBtn);
+    expect(db.timeanchors.delete).not.toHaveBeenCalled();
+    expect(store.getState().match.isPeriodEnded).toBe(true);
+
+    // A failed or finished sync without confirming the PeriodEnd re-enables it.
+    act(() => {
+      syncProgressStore.setInProgress(false);
+    });
+
+    expect(undoBtn).toBeEnabled();
+    expect(undoBtn).not.toHaveAttribute("title");
   });
 
   test("should restore isPeriodActive to false if startPeriodWithRoster fails after anchor write", async () => {

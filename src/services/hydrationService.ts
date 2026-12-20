@@ -308,6 +308,96 @@ export const isActiveLocalDraft = (
   return match.homeScore == null || match.guestScore == null;
 };
 
+const isLaterAnchor = (candidate: TimeAnchor, current: TimeAnchor): boolean => {
+  if (candidate.sequenceNumber !== current.sequenceNumber) {
+    return candidate.sequenceNumber > current.sequenceNumber;
+  }
+  return candidate.timestamp.localeCompare(current.timestamp) > 0;
+};
+
+/**
+ * Resolves the team of the latest local time anchor of a match. Anchors are
+ * always team-scoped and stay in `db.timeanchors` until the match is purged,
+ * so they identify the tracked team when the match record lacks it.
+ */
+const resolveTeamIdFromAnchors = async (
+  matchId: string,
+): Promise<string | undefined> => {
+  if (!db.timeanchors) return undefined;
+  const anchors = await db.timeanchors
+    .where("matchId")
+    .equals(matchId)
+    .toArray();
+
+  let latest: TimeAnchor | undefined;
+  for (const anchor of anchors) {
+    if (anchor.teamId?.trim() && (!latest || isLaterAnchor(anchor, latest))) {
+      latest = anchor;
+    }
+  }
+  return latest?.teamId.trim();
+};
+
+/**
+ * Legacy fallback: older clients queued `POST /Matches/{matchId}/teams/{teamId}/catch`
+ * requests, whose endpoint names the tracked team.
+ */
+const resolveTeamIdFromLegacyCatchItem = async (
+  matchId: string,
+): Promise<string | undefined> => {
+  if (!db.syncQueue) return undefined;
+  const matchPrefix = `/Matches/${matchId}/teams/`;
+  const catchItem = (await db.syncQueue.toArray()).find(
+    (item) =>
+      item.actionType === "POST" &&
+      item.endpoint?.startsWith(matchPrefix) &&
+      item.endpoint?.endsWith("/catch"),
+  );
+  const parts = catchItem?.endpoint.split("/") ?? [];
+  const teamsIndex = parts.indexOf("teams");
+  return teamsIndex === -1 ? undefined : parts[teamsIndex + 1] || undefined;
+};
+
+type TrackedTeamResolver = (matchId: string) => Promise<string | undefined>;
+
+/** Fallback sources for the tracked team, in priority order. */
+const TRACKED_TEAM_RESOLVERS: readonly TrackedTeamResolver[] = [
+  resolveTeamIdFromAnchors,
+  resolveTeamIdFromLegacyCatchItem,
+];
+
+const resolveTeamIdSafely = async (
+  resolveTeamId: TrackedTeamResolver,
+  matchId: string,
+): Promise<string | undefined> => {
+  try {
+    return await resolveTeamId(matchId);
+  } catch (err) {
+    console.error("Failed to recover trackedTeamId for local match:", err);
+    return undefined;
+  }
+};
+
+/**
+ * Recovers the tracked team of a local draft from match metadata first, then
+ * from its team-scoped time anchors, and finally from a legacy queued catch
+ * request. Tracking data is never read from `db.syncQueue`.
+ */
+const recoverTrackedTeamId = async (
+  match: TrackedMatch,
+  explicitTeamId?: string,
+): Promise<string | undefined> => {
+  const knownTeamId =
+    explicitTeamId?.trim() || match.trackedTeamId || match.selectedTeamId;
+  if (knownTeamId) return knownTeamId;
+
+  for (const resolveTeamId of TRACKED_TEAM_RESOLVERS) {
+    const recoveredTeamId = await resolveTeamIdSafely(resolveTeamId, match.id);
+    if (recoveredTeamId) return recoveredTeamId;
+  }
+  return undefined;
+};
+
 export const checkUnfinishedMatch = async (
   userId?: string,
 ): Promise<TrackedMatch | null> => {
@@ -318,35 +408,9 @@ export const checkUnfinishedMatch = async (
   );
   if (!match) return null;
 
-  const extendedMatch = match as TrackedMatch;
-  let trackedTeamId =
-    extendedMatch.trackedTeamId || extendedMatch.selectedTeamId;
-
-  if (!trackedTeamId && db.syncQueue) {
-    try {
-      const syncItems = await db.syncQueue.toArray();
-      const matchPrefix = `/Matches/${match.id}/teams/`;
-      const catchItem = syncItems.find(
-        (item) =>
-          item.actionType === "POST" &&
-          item.endpoint?.startsWith(matchPrefix) &&
-          item.endpoint?.endsWith("/catch"),
-      );
-      if (catchItem) {
-        const parts = catchItem.endpoint.split("/");
-        const teamsIndex = parts.indexOf("teams");
-        if (teamsIndex !== -1 && parts[teamsIndex + 1]) {
-          trackedTeamId = parts[teamsIndex + 1];
-        }
-      }
-    } catch (err) {
-      console.error("Failed to recover trackedTeamId from syncQueue:", err);
-    }
-  }
-
   return {
     ...match,
-    trackedTeamId,
+    trackedTeamId: await recoverTrackedTeamId(match as TrackedMatch),
   };
 };
 
@@ -594,41 +658,6 @@ export const recoverRecentActions = async (
   }
 };
 
-const resolveEffectiveTeamId = async (
-  match: TrackedMatch,
-  explicitTeamId?: string,
-): Promise<string | undefined> => {
-  let effectiveTeamId =
-    explicitTeamId?.trim() || match.trackedTeamId || match.selectedTeamId;
-
-  if (!effectiveTeamId && db.syncQueue) {
-    try {
-      const syncItems = await db.syncQueue.toArray();
-      const matchPrefix = `/Matches/${match.id}/teams/`;
-      const matchItem = syncItems.find(
-        (item) =>
-          item.actionType === "POST" &&
-          item.endpoint?.startsWith(matchPrefix) &&
-          item.endpoint?.endsWith("/catch"),
-      );
-      if (matchItem) {
-        const parts = matchItem.endpoint.split("/");
-        const teamsIndex = parts.indexOf("teams");
-        if (teamsIndex !== -1 && parts[teamsIndex + 1]) {
-          effectiveTeamId = parts[teamsIndex + 1];
-        }
-      }
-    } catch (err) {
-      console.error(
-        "Failed to recover correct teamId from syncQueue during discard:",
-        err,
-      );
-    }
-  }
-
-  return effectiveTeamId;
-};
-
 const purgePendingMatchMutations = async (matchId: string): Promise<void> => {
   if (!db.syncQueue) return;
   const endpointPrefix = `/Matches/${matchId}`;
@@ -717,7 +746,7 @@ export const discardUnfinishedMatch = async (
       return;
     }
 
-    const effectiveTeamId = await resolveEffectiveTeamId(match, teamId);
+    const effectiveTeamId = await recoverTrackedTeamId(match, teamId);
 
     checkFreshness?.();
 
@@ -764,8 +793,7 @@ const verifyAndStoreMatch = async (
 ): Promise<void> => {
   if (!match || !db.matches) return;
   const existingMatch = (await db.matches.get(matchId)) as
-    | TrackedMatch
-    | undefined;
+    TrackedMatch | undefined;
   if (
     userId?.trim() &&
     existingMatch?.userId &&

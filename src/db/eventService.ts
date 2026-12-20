@@ -6,7 +6,6 @@ import {
   type EventDefinitionLookup,
   type SportConfigurationLookup,
   type UserEventPresetLookup,
-  type SyncQueueItem,
 } from "./ttaDatabase";
 import { matchLockService } from "../services/matchLockService";
 import {
@@ -304,63 +303,6 @@ interface PlayerEventsOverride {
   removeEventId?: string;
 }
 
-const processQueueItemUpdate = async (
-  item: SyncQueueItem,
-  params: UpdateGameEventParams,
-): Promise<boolean> => {
-  try {
-    const parsed = JSON.parse(item.payload);
-    if (!Array.isArray(parsed)) return false;
-
-    const targetIndex = parsed.findIndex(
-      (e: { id: string }) => e.id === params.eventId,
-    );
-    if (targetIndex === -1) return false;
-
-    parsed[targetIndex] = {
-      ...parsed[targetIndex],
-      matchLineupId: params.matchLineupId,
-      eventDefinitionId: params.eventDefinitionId,
-      isLeadToGoal: params.isLeadToGoal,
-      locationX: params.locationX ?? null,
-      locationY: params.locationY ?? null,
-      shotLocationX: params.shotLocationX ?? null,
-      shotLocationY: params.shotLocationY ?? null,
-    };
-
-    await db.syncQueue.update(item.id!, {
-      payload: JSON.stringify(parsed),
-    });
-    return true;
-  } catch {
-    return false;
-  }
-};
-
-const processQueueItemDelete = async (
-  item: SyncQueueItem,
-  eventId: string,
-): Promise<boolean> => {
-  try {
-    const parsed = JSON.parse(item.payload);
-    if (!Array.isArray(parsed)) return false;
-
-    const filtered = parsed.filter((e: { id: string }) => e.id !== eventId);
-    if (filtered.length === parsed.length) return false;
-
-    if (filtered.length === 0) {
-      await db.syncQueue.delete(item.id!);
-    } else {
-      await db.syncQueue.update(item.id!, {
-        payload: JSON.stringify(filtered),
-      });
-    }
-    return true;
-  } catch {
-    return false;
-  }
-};
-
 const validateLineupAndMatchOwnership = async (
   existingLineupId: string,
   params: UpdateGameEventParams,
@@ -444,24 +386,6 @@ const validateEventUpdateContext = async (
   await validateMatchUserOwnership(matchId, params.eventId, params.userId);
 
   await validateEventDefinitionContext(existing.eventDefinitionId, params);
-};
-
-const updateSyncQueueForEvent = async (
-  params: UpdateGameEventParams,
-): Promise<void> => {
-  const queueItems = await db.syncQueue
-    .filter((item) => item.endpoint.includes("/events"))
-    .toArray();
-
-  for (const item of queueItems) {
-    if (await processQueueItemUpdate(item, params)) {
-      return;
-    }
-  }
-
-  throw new Error(
-    `Matching sync queue payload not found for event ID: ${params.eventId}`,
-  );
 };
 
 const resolveCoordinateValue = (
@@ -1300,8 +1224,7 @@ export const createGameEventTx = async (
     );
   }
 
-  const normalizedTeamId = params.teamId?.trim();
-  if (!normalizedTeamId) {
+  if (!params.teamId?.trim()) {
     throw new Error("Missing or empty teamId for creating game event.");
   }
 
@@ -1311,7 +1234,6 @@ export const createGameEventTx = async (
     db.gameevents,
     db.timeanchors,
     db.playerpresences,
-    db.syncQueue,
     ...(db.eventdefinitions ? [db.eventdefinitions] : []),
     ...buildAdditionalDisciplinaryTxTables(),
   ];
@@ -1344,33 +1266,9 @@ export const createGameEventTx = async (
     };
     createdEvent = nextCreatedEvent;
 
+    // The event stays local (isSynced: 0) until its completed period is
+    // uploaded via sync-batch.
     await db.gameevents.add(nextCreatedEvent);
-
-    const payload = JSON.stringify([
-      {
-        id: nextCreatedEvent.id,
-        matchLineupId: params.matchLineupId,
-        eventDefinitionId: params.eventDefinitionId,
-        periodNumber: params.periodNumber,
-        isLeadToGoal: params.isLeadToGoal,
-        eventTimestamp: params.eventTimestamp,
-        locationX: nextCreatedEvent.locationX,
-        locationY: nextCreatedEvent.locationY,
-        shotLocationX: nextCreatedEvent.shotLocationX,
-        shotLocationY: nextCreatedEvent.shotLocationY,
-      },
-    ]);
-
-    const syncItem: SyncQueueItem = {
-      actionType: "POST",
-      endpoint: `/Matches/${normalizedMatchId}/teams/${
-        normalizedTeamId
-      }/events`,
-      payload,
-      createdAt: params.eventTimestamp,
-    };
-
-    await db.syncQueue.add(syncItem);
 
     await applyDisciplinaryAutoExitInTx(
       normalizedMatchId,
@@ -1426,7 +1324,6 @@ export const updateGameEventTx = async (
     db.matchlineups,
     db.matches,
     db.eventdefinitions,
-    db.syncQueue,
     ...(db.timeanchors ? [db.timeanchors] : []),
     ...(db.playerpresences ? [db.playerpresences] : []),
     ...(db.playerrosters ? [db.playerrosters] : []),
@@ -1504,14 +1401,6 @@ export const updateGameEventTx = async (
 
     await db.gameevents.put(nextEvent);
 
-    await updateSyncQueueForEvent({
-      ...params,
-      locationX,
-      locationY,
-      shotLocationX,
-      shotLocationY,
-    });
-
     if (
       !targetDef &&
       (nextEvent.foulImpact === undefined ||
@@ -1537,7 +1426,6 @@ export const deleteGameEventTx = async (eventId: string): Promise<void> => {
   const deleteTransactionTables = [
     db.gameevents,
     db.matchlineups,
-    db.syncQueue,
     ...(db.timeanchors ? [db.timeanchors] : []),
     ...(db.playerpresences ? [db.playerpresences] : []),
     ...(db.playerrosters ? [db.playerrosters] : []),
@@ -1568,24 +1456,6 @@ export const deleteGameEventTx = async (eventId: string): Promise<void> => {
     }
 
     await db.gameevents.delete(eventId);
-
-    const queueItems = await db.syncQueue
-      .filter((item) => item.endpoint.includes("/events"))
-      .toArray();
-
-    let payloadRemoved = false;
-    for (const item of queueItems) {
-      if (await processQueueItemDelete(item, eventId)) {
-        payloadRemoved = true;
-        break;
-      }
-    }
-
-    if (!payloadRemoved) {
-      throw new Error(
-        `Matching sync queue payload not found for event ID: ${eventId}`,
-      );
-    }
 
     const existingRule = await resolveEventDisciplinaryRuleInTx(existing);
     if (hasDisciplinaryImpact(existingRule)) {

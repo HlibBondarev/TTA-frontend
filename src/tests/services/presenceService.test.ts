@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import { db } from "../../db/ttaDatabase";
+import { matchLockService } from "../../services/matchLockService";
 import {
   initializePeriodPresenceTx,
   terminatePeriodPresenceTx,
@@ -51,6 +52,7 @@ describe("presenceService Database Transactions", () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    matchLockService.clearAllMatchLocks();
     vi.mocked(db.matchlineups.where).mockReturnValue({
       equals: vi.fn().mockReturnValue({
         toArray: vi.fn().mockResolvedValue([]),
@@ -58,7 +60,7 @@ describe("presenceService Database Transactions", () => {
     } as unknown as ReturnType<typeof db.matchlineups.where>);
   });
 
-  it("initializePeriodPresenceTx should bulk-add presences and add a sync queue item matching InitializePresenceRequest DTO contract", async () => {
+  it("initializePeriodPresenceTx should bulk-add unsynced presences locally without enqueuing a sync request", async () => {
     await initializePeriodPresenceTx(
       mockMatchId,
       mockPeriodNumber,
@@ -68,7 +70,7 @@ describe("presenceService Database Transactions", () => {
 
     expect(db.transaction).toHaveBeenCalledWith(
       "rw",
-      [db.playerpresences, db.gameevents, db.timeanchors, db.syncQueue],
+      [db.playerpresences, db.gameevents, db.timeanchors],
       expect.any(Function),
     );
 
@@ -93,31 +95,7 @@ describe("presenceService Database Transactions", () => {
       },
     ]);
 
-    const bulkAddCall = vi.mocked(db.playerpresences.bulkAdd).mock.calls[0][0];
-    const presences = bulkAddCall as unknown as Array<{
-      id: string;
-      matchLineupId: string;
-    }>;
-
-    expect(db.syncQueue.add).toHaveBeenCalledWith({
-      actionType: "POST",
-      endpoint: `/Matches/${mockMatchId}/presence/initialize`,
-      payload: JSON.stringify({
-        periodNumber: mockPeriodNumber,
-        timeIn: mockStartTimestamp,
-        presenceItems: [
-          {
-            id: presences[0].id,
-            matchLineupId: "lineup-1",
-          },
-          {
-            id: presences[1].id,
-            matchLineupId: "lineup-2",
-          },
-        ],
-      }),
-      createdAt: mockStartTimestamp,
-    });
+    expect(db.syncQueue.add).not.toHaveBeenCalled();
   });
 
   it("terminatePeriodPresenceTx should find and close all active player presences evaluating filter predicates", async () => {
@@ -159,10 +137,12 @@ describe("presenceService Database Transactions", () => {
     expect(db.playerpresences.update).toHaveBeenCalledWith("pres-1", {
       timeOut: mockEndTimestamp,
       isSynced: 0,
+      closedByPeriodEnd: true,
     });
     expect(db.playerpresences.update).toHaveBeenCalledWith("pres-2", {
       timeOut: mockEndTimestamp,
       isSynced: 0,
+      closedByPeriodEnd: true,
     });
     expect(db.playerpresences.update).not.toHaveBeenCalledWith(
       "pres-closed",
@@ -173,16 +153,12 @@ describe("presenceService Database Transactions", () => {
       expect.anything(),
     );
 
-    expect(db.syncQueue.add).toHaveBeenCalledWith({
-      actionType: "PUT",
-      endpoint: `/Matches/${mockMatchId}/presence/terminate`,
-      payload: JSON.stringify({
-        periodNumber: mockPeriodNumber,
-        playerLineupIds: mockPlayerLineupIds,
-        timeOut: mockEndTimestamp,
-      }),
-      createdAt: mockEndTimestamp,
-    });
+    expect(db.transaction).toHaveBeenCalledWith(
+      "rw",
+      [db.playerpresences, db.matchlineups],
+      expect.any(Function),
+    );
+    expect(db.syncQueue.add).not.toHaveBeenCalled();
   });
 
   it("terminatePeriodPresenceTx should resolve candidate lineup IDs from db.matchlineups when available", async () => {
@@ -223,10 +199,11 @@ describe("presenceService Database Transactions", () => {
     expect(db.playerpresences.update).toHaveBeenCalledWith("pres-1", {
       timeOut: mockEndTimestamp,
       isSynced: 0,
+      closedByPeriodEnd: true,
     });
   });
 
-  it("substitutePlayerTx should cleanly close active player and open a new presence with matching substitution payload contract", async () => {
+  it("substitutePlayerTx should cleanly close active player and open a new presence locally without enqueuing a sync request", async () => {
     const mockPresencesDataset = [
       {
         id: "pres-closed",
@@ -273,23 +250,12 @@ describe("presenceService Database Transactions", () => {
       isSynced: 0,
     });
 
-    expect(db.syncQueue.add).toHaveBeenCalledTimes(1);
-    const syncCall = vi.mocked(db.syncQueue.add).mock.calls[0][0];
-
-    expect(syncCall).toMatchObject({
-      actionType: "POST",
-      endpoint: `/Matches/${mockMatchId}/substitutions`,
-      createdAt: expect.any(String),
-    });
-
-    const parsedPayload = JSON.parse(syncCall.payload);
-    expect(parsedPayload).toEqual({
-      periodNumber: mockPeriodNumber,
-      playerOutLineupId: "lineup-out",
-      playerInLineupId: "lineup-in",
-      incomingPresenceId: newPresenceId,
-      substitutionTime: syncCall.createdAt,
-    });
+    const [, closedChanges] = vi.mocked(db.playerpresences.update).mock
+      .calls[0] as unknown as [string, { timeOut: string }];
+    expect(vi.mocked(db.playerpresences.add).mock.calls[0][0].timeIn).toBe(
+      closedChanges.timeOut,
+    );
+    expect(db.syncQueue.add).not.toHaveBeenCalled();
   });
 
   it("substitutePlayerTx should throw an error if no active presence exists for outgoing player", async () => {
@@ -311,7 +277,7 @@ describe("presenceService Database Transactions", () => {
     ).rejects.toThrow("No active presence found for the outgoing player.");
   });
 
-  it("terminatePeriodPresenceTx should only enqueue open presences in Dexie and skip syncQueue if no presences are open", async () => {
+  it("terminatePeriodPresenceTx should close only presences still open at period end without enqueuing sync requests", async () => {
     const mockEndTimestamp = "2026-07-22T10:08:00.000Z";
 
     // lineup-2 already closed mid-period via disciplinary exit; only lineup-1 is open
@@ -350,19 +316,11 @@ describe("presenceService Database Transactions", () => {
     expect(db.playerpresences.update).toHaveBeenCalledWith("pres-1", {
       timeOut: mockEndTimestamp,
       isSynced: 0,
+      closedByPeriodEnd: true,
     });
-    expect(db.syncQueue.add).toHaveBeenCalledWith({
-      actionType: "PUT",
-      endpoint: `/Matches/${mockMatchId}/presence/terminate`,
-      payload: JSON.stringify({
-        periodNumber: mockPeriodNumber,
-        playerLineupIds: ["lineup-1"],
-        timeOut: mockEndTimestamp,
-      }),
-      createdAt: mockEndTimestamp,
-    });
+    expect(db.syncQueue.add).not.toHaveBeenCalled();
 
-    // When all presences are already closed, no syncQueue item is added
+    // When all presences are already closed, nothing is updated
     vi.clearAllMocks();
     vi.mocked(db.matchlineups.where).mockReturnValue({
       equals: vi.fn().mockReturnValue({
@@ -383,10 +341,11 @@ describe("presenceService Database Transactions", () => {
       [],
       mockEndTimestamp,
     );
+    expect(db.playerpresences.update).not.toHaveBeenCalled();
     expect(db.syncQueue.add).not.toHaveBeenCalled();
   });
 
-  it("enterShorthandedPlayerTx should open a new presence and enqueue a single-item /presence/initialize payload", async () => {
+  it("enterShorthandedPlayerTx should open a new unsynced presence locally without enqueuing a sync request", async () => {
     const filterMock = vi.fn().mockReturnValue({
       first: vi.fn().mockResolvedValue(undefined),
     });
@@ -412,16 +371,7 @@ describe("presenceService Database Transactions", () => {
       sequenceNumber: expect.any(Number),
       isSynced: 0,
     });
-    expect(db.syncQueue.add).toHaveBeenCalledWith({
-      actionType: "POST",
-      endpoint: `/Matches/${mockMatchId}/presence/initialize`,
-      payload: JSON.stringify({
-        periodNumber: mockPeriodNumber,
-        timeIn: entryTime,
-        presenceItems: [{ id: newId, matchLineupId: "lineup-in" }],
-      }),
-      createdAt: entryTime,
-    });
+    expect(db.syncQueue.add).not.toHaveBeenCalled();
   });
 
   it("enterShorthandedPlayerTx should throw if player already has an open presence in the period", async () => {
@@ -489,17 +439,11 @@ describe("presenceService Database Transactions", () => {
     expect(newId).toBeDefined();
     expect(db.transaction).toHaveBeenCalledWith(
       "rw",
-      [
-        db.playerpresences,
-        db.gameevents,
-        db.timeanchors,
-        db.syncQueue,
-        db.matchlineups,
-      ],
+      [db.playerpresences, db.gameevents, db.timeanchors, db.matchlineups],
       expect.any(Function),
     );
     expect(db.playerpresences.add).toHaveBeenCalledTimes(1);
-    expect(db.syncQueue.add).toHaveBeenCalledTimes(1);
+    expect(db.syncQueue.add).not.toHaveBeenCalled();
   });
 
   it("enterShorthandedPlayerTx should reject entry when open count is at maxAllowedActive", async () => {
@@ -589,16 +533,7 @@ describe("presenceService Database Transactions", () => {
       timeOut: "2026-07-22T10:05:00.000Z",
       isSynced: 0,
     });
-    expect(db.syncQueue.add).toHaveBeenCalledWith({
-      actionType: "PUT",
-      endpoint: `/Matches/${mockMatchId}/presence/terminate`,
-      payload: JSON.stringify({
-        periodNumber: 1,
-        playerLineupIds: ["lineup-1"],
-        timeOut: "2026-07-22T10:05:00.000Z",
-      }),
-      createdAt: "2026-07-22T10:05:00.000Z",
-    });
+    expect(db.syncQueue.add).not.toHaveBeenCalled();
   });
 
   it("terminateSinglePlayerPresenceInTx should support match-wide open presence lookup without periodNumber and return false when none is open", async () => {
@@ -660,7 +595,7 @@ describe("presenceService Database Transactions", () => {
   });
 
   describe("revertSinglePlayerAutoExitInTx", () => {
-    it("should reopen the latest unsynced closed presence among multiple closed intervals and delete matching single-player terminate queue item", async () => {
+    it("should reopen the latest unsynced closed presence among multiple closed intervals without touching syncQueue", async () => {
       const exitTimestamp = "2026-07-22T10:04:00.000Z";
       const earlierClosed = {
         id: "pres-earlier",
@@ -688,40 +623,6 @@ describe("presenceService Database Transactions", () => {
         }),
       } as unknown as ReturnType<typeof db.playerpresences.where>);
 
-      vi.mocked(db.syncQueue.filter).mockReturnValue({
-        toArray: vi.fn().mockResolvedValue([
-          {
-            id: undefined,
-            actionType: "PUT",
-            endpoint: `/Matches/${mockMatchId}/presence/terminate`,
-            payload: JSON.stringify({
-              periodNumber: 2,
-              playerLineupIds: ["lineup-11"],
-              timeOut: exitTimestamp,
-            }),
-            createdAt: exitTimestamp,
-          },
-          {
-            id: 41,
-            actionType: "PUT",
-            endpoint: `/Matches/${mockMatchId}/presence/terminate`,
-            payload: "invalid-json",
-            createdAt: exitTimestamp,
-          },
-          {
-            id: 42,
-            actionType: "PUT",
-            endpoint: `/Matches/${mockMatchId}/presence/terminate`,
-            payload: JSON.stringify({
-              periodNumber: 2,
-              playerLineupIds: ["lineup-11"],
-              timeOut: exitTimestamp,
-            }),
-            createdAt: exitTimestamp,
-          },
-        ]),
-      } as unknown as ReturnType<typeof db.syncQueue.filter>);
-
       const reverted = await revertSinglePlayerAutoExitInTx(
         mockMatchId,
         "lineup-11",
@@ -730,7 +631,8 @@ describe("presenceService Database Transactions", () => {
       );
 
       expect(reverted).toBe(true);
-      expect(db.syncQueue.delete).toHaveBeenCalledWith(42);
+      expect(db.syncQueue.filter).not.toHaveBeenCalled();
+      expect(db.syncQueue.delete).not.toHaveBeenCalled();
       expect(db.playerpresences.update).toHaveBeenCalledWith("pres-auto-exit", {
         timeOut: null,
         isSynced: 0,
@@ -761,22 +663,6 @@ describe("presenceService Database Transactions", () => {
         toArray: vi.fn().mockResolvedValue([firstInterval, secondInterval]),
       } as unknown as ReturnType<typeof db.playerpresences.where>);
 
-      vi.mocked(db.syncQueue.filter).mockReturnValue({
-        toArray: vi.fn().mockResolvedValue([
-          {
-            id: 77,
-            actionType: "PUT",
-            endpoint: `/Matches/${mockMatchId}/presence/terminate`,
-            payload: JSON.stringify({
-              periodNumber: 2,
-              playerLineupIds: ["lineup-11"],
-              timeOut: "custom-time-04",
-            }),
-            createdAt: "custom-time-04",
-          },
-        ]),
-      } as unknown as ReturnType<typeof db.syncQueue.filter>);
-
       const reverted = await revertSinglePlayerAutoExitInTx(
         mockMatchId,
         "lineup-11",
@@ -785,53 +671,66 @@ describe("presenceService Database Transactions", () => {
       );
 
       expect(reverted).toBe(true);
-      expect(db.syncQueue.delete).toHaveBeenCalledWith(77);
       expect(db.playerpresences.update).toHaveBeenCalledWith("pres-seq-tie-2", {
         timeOut: null,
         isSynced: 0,
       });
     });
 
-    it("should return false when matching queue item is missing timeOut", async () => {
-      const closedInterval = {
-        id: "pres-missing-timeout",
-        matchLineupId: "lineup-11",
-        periodNumber: 2,
-        timeIn: "custom-time-03",
-        timeOut: "custom-time-04",
-        sequenceNumber: 4,
-        isSynced: 0,
-      };
-
+    it("should never reopen a presence that End Period closed, even when the timestamps match", async () => {
+      const periodEndTimestamp = "2026-07-22T10:08:00.000Z";
       vi.mocked(db.playerpresences.where).mockReturnValue({
-        toArray: vi.fn().mockResolvedValue([closedInterval]),
-      } as unknown as ReturnType<typeof db.playerpresences.where>);
-
-      vi.mocked(db.syncQueue.filter).mockReturnValue({
         toArray: vi.fn().mockResolvedValue([
           {
-            id: 78,
-            actionType: "PUT",
-            endpoint: `/Matches/${mockMatchId}/presence/terminate`,
-            payload: JSON.stringify({
-              periodNumber: 2,
-              playerLineupIds: ["lineup-11"],
-              timeOut: undefined,
-            }),
-            createdAt: "custom-time-04",
+            id: "pres-period-end",
+            matchLineupId: "lineup-11",
+            periodNumber: 2,
+            timeIn: "2026-07-22T10:00:00.000Z",
+            timeOut: periodEndTimestamp,
+            sequenceNumber: 4,
+            isSynced: 0,
+            closedByPeriodEnd: true,
           },
         ]),
-      } as unknown as ReturnType<typeof db.syncQueue.filter>);
+      } as unknown as ReturnType<typeof db.playerpresences.where>);
 
       const reverted = await revertSinglePlayerAutoExitInTx(
         mockMatchId,
         "lineup-11",
         2,
-        "custom-time-04",
+        periodEndTimestamp,
       );
 
       expect(reverted).toBe(false);
-      expect(db.syncQueue.delete).not.toHaveBeenCalled();
+      expect(db.playerpresences.update).not.toHaveBeenCalled();
+    });
+
+    it("should refuse to reopen a presence while the match is locked for finalization", async () => {
+      vi.mocked(db.playerpresences.where).mockReturnValue({
+        toArray: vi.fn().mockResolvedValue([
+          {
+            id: "pres-locked",
+            matchLineupId: "lineup-11",
+            periodNumber: 2,
+            timeIn: "custom-time-03",
+            timeOut: "custom-time-04",
+            sequenceNumber: 4,
+            isSynced: 0,
+          },
+        ]),
+      } as unknown as ReturnType<typeof db.playerpresences.where>);
+      matchLockService.lockMatchForFinalization(mockMatchId);
+
+      await expect(
+        revertSinglePlayerAutoExitInTx(
+          mockMatchId,
+          "lineup-11",
+          2,
+          "custom-time-04",
+        ),
+      ).rejects.toThrow(
+        `Cannot revert player exit: match ${mockMatchId} is locked for finalization.`,
+      );
       expect(db.playerpresences.update).not.toHaveBeenCalled();
     });
 
@@ -864,22 +763,6 @@ describe("presenceService Database Transactions", () => {
       const latest = await findLatestClosedPresenceForPlayerInTx("lineup-11");
       expect(latest?.id).toBe("pres-p2-closed");
 
-      vi.mocked(db.syncQueue.filter).mockReturnValue({
-        toArray: vi.fn().mockResolvedValue([
-          {
-            id: 88,
-            actionType: "PUT",
-            endpoint: `/Matches/${mockMatchId}/presence/terminate`,
-            payload: JSON.stringify({
-              periodNumber: 2,
-              playerLineupIds: ["lineup-11"],
-              timeOut: "2026-07-22T10:14:00.000Z",
-            }),
-            createdAt: "2026-07-22T10:14:00.000Z",
-          },
-        ]),
-      } as unknown as ReturnType<typeof db.syncQueue.filter>);
-
       const reverted = await revertSinglePlayerAutoExitInTx(
         mockMatchId,
         "lineup-11",
@@ -887,7 +770,6 @@ describe("presenceService Database Transactions", () => {
       );
 
       expect(reverted).toBe(true);
-      expect(db.syncQueue.delete).toHaveBeenCalledWith(88);
       expect(db.playerpresences.update).toHaveBeenCalledWith("pres-p2-closed", {
         timeOut: null,
         isSynced: 0,
@@ -957,50 +839,8 @@ describe("presenceService Database Transactions", () => {
       expect(db.playerpresences.update).not.toHaveBeenCalled();
     });
 
-    it("should not revert synced presences or multi-player period-end terminate queue items", async () => {
+    it("should never reopen a presence of an already synchronized period", async () => {
       const exitTimestamp = "2026-07-22T10:08:00.000Z";
-      vi.mocked(db.playerpresences.where).mockReturnValue({
-        toArray: vi.fn().mockResolvedValue([
-          {
-            id: "pres-period-end",
-            matchLineupId: "lineup-11",
-            periodNumber: 2,
-            timeIn: "2026-07-22T10:00:00.000Z",
-            timeOut: exitTimestamp,
-            sequenceNumber: 4,
-            isSynced: 0,
-          },
-        ]),
-      } as unknown as ReturnType<typeof db.playerpresences.where>);
-
-      vi.mocked(db.syncQueue.filter).mockReturnValue({
-        toArray: vi.fn().mockResolvedValue([
-          {
-            id: 99,
-            actionType: "PUT",
-            endpoint: `/Matches/${mockMatchId}/presence/terminate`,
-            payload: JSON.stringify({
-              periodNumber: 2,
-              playerLineupIds: ["lineup-11", "lineup-8"],
-              timeOut: exitTimestamp,
-            }),
-            createdAt: exitTimestamp,
-          },
-        ]),
-      } as unknown as ReturnType<typeof db.syncQueue.filter>);
-
-      const revertedBatch = await revertSinglePlayerAutoExitInTx(
-        mockMatchId,
-        "lineup-11",
-        2,
-        exitTimestamp,
-      );
-
-      expect(revertedBatch).toBe(false);
-      expect(db.syncQueue.delete).not.toHaveBeenCalled();
-      expect(db.playerpresences.update).not.toHaveBeenCalled();
-
-      // Already synced presence should also never be reverted
       vi.mocked(db.playerpresences.where).mockReturnValue({
         toArray: vi.fn().mockResolvedValue([
           {
@@ -1023,7 +863,72 @@ describe("presenceService Database Transactions", () => {
       );
 
       expect(revertedSynced).toBe(false);
+      expect(db.playerpresences.update).not.toHaveBeenCalled();
     });
+  });
+
+  describe("finalization lock", () => {
+    beforeEach(() => {
+      matchLockService.lockMatchForFinalization(mockMatchId);
+    });
+
+    it.each([
+      [
+        "initialize period presence",
+        () =>
+          initializePeriodPresenceTx(
+            mockMatchId,
+            mockPeriodNumber,
+            mockPlayerLineupIds,
+            mockStartTimestamp,
+          ),
+      ],
+      [
+        "terminate period presence",
+        () =>
+          terminatePeriodPresenceTx(
+            mockMatchId,
+            mockPeriodNumber,
+            mockPlayerLineupIds,
+            mockStartTimestamp,
+          ),
+      ],
+      [
+        "substitute player",
+        () =>
+          substitutePlayerTx(
+            mockMatchId,
+            mockPeriodNumber,
+            "lineup-out",
+            "lineup-in",
+          ),
+      ],
+      [
+        "enter player",
+        () =>
+          enterShorthandedPlayerTx(mockMatchId, mockPeriodNumber, "lineup-in"),
+      ],
+      [
+        "close player presence",
+        () =>
+          terminateSinglePlayerPresenceInTx(
+            mockMatchId,
+            "lineup-1",
+            mockStartTimestamp,
+          ),
+      ],
+    ])(
+      "rejects '%s' while the match is locked for finalization",
+      async (action, write) => {
+        await expect(write()).rejects.toThrow(
+          `Cannot ${action}: match ${mockMatchId} is locked for finalization.`,
+        );
+        expect(db.transaction).not.toHaveBeenCalled();
+        expect(db.playerpresences.update).not.toHaveBeenCalled();
+        expect(db.playerpresences.add).not.toHaveBeenCalled();
+        expect(db.playerpresences.bulkAdd).not.toHaveBeenCalled();
+      },
+    );
   });
   it("initializePeriodPresenceTx should keep sequence numbers monotonic across both teams' anchors of the same match", async () => {
     vi.mocked(db.timeanchors.orderBy).mockReturnValueOnce({

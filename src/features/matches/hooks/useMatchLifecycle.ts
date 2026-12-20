@@ -16,6 +16,15 @@ import {
 import { getNextSequenceNumber } from "../../../db/eventService";
 import { apiClient } from "../../../api/client";
 import { matchLockService } from "../../../services/matchLockService";
+import {
+  isSyncInProgress,
+  subscribeSyncInProgress,
+} from "../../../services/syncService";
+import {
+  calculatePeriodState,
+  PERIOD_END_ANCHOR_TYPE,
+  PERIOD_START_ANCHOR_TYPE,
+} from "../../../utils/periodStateUtils";
 import { useAppDispatch, useAppSelector } from "../../../hooks/hooks";
 import {
   startPeriodState,
@@ -29,13 +38,10 @@ import {
   setGlobalSequenceNumber,
 } from "../store/matchSlice";
 
-export interface CalculatedPeriodState {
-  isPeriodActive: boolean;
-  isInsideStoppage: boolean;
-  isPeriodEnded: boolean;
-  /** Timestamp of the StoppageStart anchor of the active stoppage, or null. */
-  stoppageStartedAt: string | null;
-}
+export {
+  calculatePeriodState,
+  type CalculatedPeriodState,
+} from "../../../utils/periodStateUtils";
 
 export interface EndPeriodResult {
   anchorId: string | undefined;
@@ -105,60 +111,6 @@ const fetchSportConfigPeriodsCount = async (
 };
 
 /**
- * Calculates period flags from a list of period time anchors according to state machine transition rules.
- */
-export const calculatePeriodState = (
-  anchors: TimeAnchor[],
-): CalculatedPeriodState => {
-  let isStarted = false;
-  let isEnded = false;
-  let isStoppageActive = false;
-  let stoppageStartedAt: string | null = null;
-
-  const sortedAnchors = [...anchors].sort((a, b) => {
-    if (a.sequenceNumber !== b.sequenceNumber) {
-      return a.sequenceNumber - b.sequenceNumber;
-    }
-    return a.timestamp.localeCompare(b.timestamp);
-  });
-
-  for (const anchor of sortedAnchors) {
-    switch (anchor.type) {
-      case 0: // PeriodStart
-        isStarted = true;
-        isEnded = false;
-        stoppageStartedAt = null;
-        break;
-      case 1: // PeriodEnd
-        isStarted = false;
-        isEnded = true;
-        isStoppageActive = false;
-        stoppageStartedAt = null;
-        break;
-      case 2: // StoppageStart
-        if (isStarted && !isEnded) {
-          isStoppageActive = true;
-          stoppageStartedAt = anchor.timestamp;
-        }
-        break;
-      case 3: // StoppageEnd
-        if (isStarted && !isEnded) {
-          isStoppageActive = false;
-          stoppageStartedAt = null;
-        }
-        break;
-    }
-  }
-
-  return {
-    isPeriodActive: isStarted && !isEnded,
-    isInsideStoppage: isStoppageActive,
-    isPeriodEnded: isEnded,
-    stoppageStartedAt,
-  };
-};
-
-/**
  * Validates whether starting a target period is allowed given current period state.
  */
 const validateTargetPeriod = (
@@ -190,7 +142,9 @@ const isTeamAnchor = (
   anchor?.matchId === matchId && anchor.teamId === teamId;
 
 /**
- * Executes Dexie transaction to persist a new team-scoped time anchor and enqueue its sync item.
+ * Executes Dexie transaction to persist a new team-scoped time anchor. The
+ * anchor stays local (`isSynced: 0`) until its completed period is uploaded
+ * via `sync-batch`.
  */
 const createAndSaveTimeAnchor = async (
   matchId: string,
@@ -213,9 +167,9 @@ const createAndSaveTimeAnchor = async (
 
   await db.transaction(
     "rw",
-    [db.timeanchors, db.gameevents, db.playerpresences, db.syncQueue],
+    [db.timeanchors, db.gameevents, db.playerpresences],
     async () => {
-      if (type === 0) {
+      if (type === PERIOD_START_ANCHOR_TYPE) {
         const existingAnchors = await queryTeamAnchors(
           matchId,
           normalizedTeamId,
@@ -246,25 +200,6 @@ const createAndSaveTimeAnchor = async (
       };
 
       await db.timeanchors.add(anchorData);
-
-      const payload = JSON.stringify([
-        {
-          id: anchorData.id,
-          teamId: anchorData.teamId,
-          periodNumber: anchorData.periodNumber,
-          type: anchorData.type,
-          timestamp: anchorData.timestamp,
-        },
-      ]);
-
-      const syncItem = {
-        actionType: "POST" as const,
-        endpoint: `/Matches/${matchId}/anchors`,
-        payload,
-        createdAt: timestamp,
-      };
-
-      await db.syncQueue.add(syncItem);
     },
   );
 
@@ -272,9 +207,12 @@ const createAndSaveTimeAnchor = async (
 };
 
 /**
- * Deletes time anchor and matching sync queue items.
+ * Deletes a local time anchor unless its match is locked for finalization.
+ * A legacy queued request (from a client before completed-period sync) that
+ * still carries the anchor is removed too, so an undone anchor is never
+ * replayed by the next queue drain.
  */
-const deleteTimeAnchorWithQueue = async (anchorId: string): Promise<void> => {
+const deleteTimeAnchor = async (anchorId: string): Promise<void> => {
   await db.transaction("rw", [db.timeanchors, db.syncQueue], async () => {
     const anchor = await db.timeanchors.get(anchorId);
     if (anchor?.matchId && matchLockService.isMatchLocked(anchor.matchId)) {
@@ -286,22 +224,29 @@ const deleteTimeAnchorWithQueue = async (anchorId: string): Promise<void> => {
     }
 
     await db.timeanchors.delete(anchorId);
-    const matchingQueueItems = await db.syncQueue
-      .filter((item) => item.payload.includes(anchorId))
-      .toArray();
 
-    await Promise.all(
-      matchingQueueItems.map(async (item) => {
-        if (item.id !== undefined) {
-          await db.syncQueue.delete(item.id);
-        }
-      }),
-    );
+    const legacyQueueItemIds = await db.syncQueue
+      .filter((item) => item.payload.includes(anchorId))
+      .primaryKeys();
+    await db.syncQueue.bulkDelete(legacyQueueItemIds);
   });
 };
 
 /**
- * Checks if there are unsynced PeriodEnd anchors for liveQuery subscription.
+ * Rejects Undo End Period while a sync run is in flight: the PeriodEnd anchor
+ * and its closed presences may already be on their way to the backend.
+ */
+const assertNoSyncInProgress = (): void => {
+  if (isSyncInProgress()) {
+    throw new Error(
+      "Cannot revert period end while synchronization is in progress.",
+    );
+  }
+};
+
+/**
+ * Checks whether the period has a PeriodEnd anchor that was not synchronized
+ * yet (used by a liveQuery subscription to enable "Undo End Period").
  */
 const checkUnsyncedEndAnchorExists = async (
   matchId: string,
@@ -311,28 +256,22 @@ const checkUnsyncedEndAnchorExists = async (
   if (
     !matchId ||
     !teamId ||
-    !db?.syncQueue ||
     !db?.timeanchors ||
     matchLockService.isMatchLocked(matchId)
   ) {
     return false;
   }
 
-  const endAnchors = await queryTeamAnchors(matchId, teamId)
+  const unsyncedEndAnchors = await queryTeamAnchors(matchId, teamId)
     .filter(
       (a) =>
-        a.periodNumber === periodNumber && a.type === 1 && a.isSynced === 0,
+        a.periodNumber === periodNumber &&
+        a.type === PERIOD_END_ANCHOR_TYPE &&
+        a.isSynced === 0,
     )
     .toArray();
 
-  if (endAnchors.length === 0) return false;
-
-  const endAnchorId = endAnchors[0].id;
-  const pendingItems = await db.syncQueue
-    .filter((item) => item.payload.includes(endAnchorId))
-    .toArray();
-
-  return pendingItems.length > 0;
+  return unsyncedEndAnchors.length > 0;
 };
 
 const findTargetEndAnchor = async (
@@ -351,7 +290,10 @@ const findTargetEndAnchor = async (
   }
 
   const endAnchors = await queryTeamAnchors(matchId, teamId)
-    .filter((a) => a.periodNumber === periodNumber && a.type === 1)
+    .filter(
+      (a) =>
+        a.periodNumber === periodNumber && a.type === PERIOD_END_ANCHOR_TYPE,
+    )
     .toArray();
 
   if (endAnchors.length === 0) return undefined;
@@ -367,18 +309,6 @@ const findTargetEndAnchor = async (
   return endAnchors[0];
 };
 
-interface ParsedTerminateQueueItem {
-  id: number | undefined;
-  periodNumber: number | undefined;
-  playerLineupIds: string[];
-  timeOut: string | undefined;
-}
-
-interface RevertEndPeriodPlan {
-  terminateQueueItemIds: number[];
-  presencesToReopen: PlayerPresence[];
-}
-
 const timestampsMatch = (a?: string | null, b?: string | null): boolean => {
   if (!a || !b) return false;
   if (a === b) return true;
@@ -389,74 +319,9 @@ const timestampsMatch = (a?: string | null, b?: string | null): boolean => {
   );
 };
 
-const isTimestampAtOrAfter = (
-  candidate?: string | null,
-  reference?: string | null,
-): boolean => {
-  if (!candidate || !reference) return false;
-  const parsedCandidate = Date.parse(candidate);
-  const parsedReference = Date.parse(reference);
-  return (
-    !Number.isNaN(parsedCandidate) &&
-    !Number.isNaN(parsedReference) &&
-    parsedCandidate >= parsedReference
-  );
-};
-
-const hasSingleDistinctTimestamp = (
-  presences: readonly PlayerPresence[],
-): boolean => {
-  if (presences.length <= 1) return true;
-  const firstTimeOut = presences[0].timeOut;
-  return presences.every((p) => timestampsMatch(p.timeOut, firstTimeOut));
-};
-
-const parseTerminateQueueItem = (item: {
-  id?: number;
-  payload: string;
-}): ParsedTerminateQueueItem | null => {
-  try {
-    const data = JSON.parse(item.payload) as {
-      periodNumber?: unknown;
-      playerLineupIds?: unknown;
-      timeOut?: unknown;
-    };
-    const periodNumber =
-      typeof data.periodNumber === "number" ? data.periodNumber : undefined;
-    const playerLineupIds = Array.isArray(data.playerLineupIds)
-      ? data.playerLineupIds.filter(
-          (id): id is string => typeof id === "string",
-        )
-      : [];
-    const timeOut =
-      typeof data.timeOut === "string" && data.timeOut.trim().length > 0
-        ? data.timeOut
-        : undefined;
-    return { id: item.id, periodNumber, playerLineupIds, timeOut };
-  } catch {
-    return null;
-  }
-};
-
-const loadPendingTerminateQueueItems = async (
-  matchId: string,
-  periodNumber: number,
-): Promise<ParsedTerminateQueueItem[]> => {
-  if (!matchId || !db?.syncQueue) return [];
-
-  const terminateEndpoint = `/Matches/${matchId}/presence/terminate`;
-  const rawItems = await db.syncQueue
-    .filter((item) => item.endpoint === terminateEndpoint)
-    .toArray();
-
-  return rawItems
-    .map((item) => parseTerminateQueueItem(item))
-    .filter(
-      (parsed): parsed is ParsedTerminateQueueItem =>
-        parsed !== null && parsed.periodNumber === periodNumber,
-    );
-};
-
+/**
+ * Loads closed, unsynced presences of the match in the given period.
+ */
 const loadClosedPlayerPresences = async (
   matchId: string,
   periodNumber: number,
@@ -482,186 +347,22 @@ const loadClosedPlayerPresences = async (
     .toArray();
 };
 
-const filterPresencesForTerminateItem = (
-  closedPresences: readonly PlayerPresence[],
-  item: ParsedTerminateQueueItem,
-): PlayerPresence[] => {
-  if (!item.timeOut) return [];
-  const lineupSet =
-    item.playerLineupIds.length > 0 ? new Set(item.playerLineupIds) : null;
-  return closedPresences.filter(
-    (p) =>
-      timestampsMatch(p.timeOut, item.timeOut) &&
-      (lineupSet === null || lineupSet.has(p.matchLineupId)),
-  );
-};
-
-const findEndAnchorSyncQueueId = async (
-  anchorId?: string,
-): Promise<number | undefined> => {
-  if (!anchorId || !db?.syncQueue) return undefined;
-  const matchingItems = await db.syncQueue
-    .filter((item) => item.payload.includes(anchorId))
-    .toArray();
-  const ids = matchingItems
-    .map((item) => item.id)
-    .filter((id): id is number => id !== undefined);
-  return ids.length > 0 ? Math.max(...ids) : undefined;
-};
-
-const isPreAnchorQueueItem = (
-  item: ParsedTerminateQueueItem,
-  endAnchorQueueItemId?: number,
-): boolean =>
-  endAnchorQueueItemId !== undefined &&
-  item.id !== undefined &&
-  item.id < endAnchorQueueItemId;
-
-const excludePreAnchorPresences = (
-  postAnchorPresences: readonly PlayerPresence[],
-  preAnchorQueueItems: readonly ParsedTerminateQueueItem[],
-  endAnchorTimestamp: string,
-): PlayerPresence[] => {
-  const preAnchorAtOrAfter = preAnchorQueueItems.filter((item) =>
-    isTimestampAtOrAfter(item.timeOut, endAnchorTimestamp),
-  );
-  if (preAnchorAtOrAfter.length === 0) {
-    return [...postAnchorPresences];
-  }
-  if (preAnchorAtOrAfter.some((item) => item.playerLineupIds.length === 0)) {
-    throw new Error(
-      "Cannot undo period end: a pre-anchor termination at period end has no playerLineupIds to disambiguate.",
-    );
-  }
-  return postAnchorPresences.filter(
-    (p) =>
-      !preAnchorAtOrAfter.some(
-        (item) =>
-          timestampsMatch(p.timeOut, item.timeOut) &&
-          item.playerLineupIds.includes(p.matchLineupId),
-      ),
-  );
-};
-
-const resolvePresencesWithoutAnchor = (
-  closedPresences: readonly PlayerPresence[],
-): PlayerPresence[] => {
-  if (hasSingleDistinctTimestamp(closedPresences)) {
-    return [...closedPresences];
-  }
-  throw new Error(
-    "Cannot undo period end: multiple closed presence timestamps exist without an anchor timestamp.",
-  );
-};
-
-const resolvePlanWithAnchorTimestamp = (
-  pendingTerminateItems: readonly ParsedTerminateQueueItem[],
-  closedPresences: readonly PlayerPresence[],
-  endAnchorTimestamp: string,
-  endAnchorQueueItemId?: number,
-): RevertEndPeriodPlan => {
-  const hasInvalidTimestamp = pendingTerminateItems.some(
-    (item) => !item.timeOut || Number.isNaN(Date.parse(item.timeOut)),
-  );
-  if (hasInvalidTimestamp) {
-    throw new Error(
-      "Cannot undo period end: pending termination queue item is missing a valid timestamp.",
-    );
-  }
-
-  const preAnchorQueueItems = pendingTerminateItems.filter((item) =>
-    isPreAnchorQueueItem(item, endAnchorQueueItemId),
-  );
-  const postAnchorQueueItems = pendingTerminateItems.filter(
-    (item) =>
-      !isPreAnchorQueueItem(item, endAnchorQueueItemId) &&
-      isTimestampAtOrAfter(item.timeOut, endAnchorTimestamp),
-  );
-  if (postAnchorQueueItems.length > 1) {
-    throw new Error(
-      "Cannot undo period end: multiple pending termination requests exist at or after period end.",
-    );
-  }
-
-  const rawPostAnchorPresences = closedPresences.filter((p) =>
-    isTimestampAtOrAfter(p.timeOut, endAnchorTimestamp),
-  );
-  const postAnchorPresences = excludePreAnchorPresences(
-    rawPostAnchorPresences,
-    preAnchorQueueItems,
-    endAnchorTimestamp,
-  );
-  if (!hasSingleDistinctTimestamp(postAnchorPresences)) {
-    throw new Error(
-      "Cannot undo period end: multiple post-anchor closed presence timestamps are ambiguous.",
-    );
-  }
-
-  if (postAnchorQueueItems.length === 1) {
-    const candidate = postAnchorQueueItems[0];
-    const hasConflictingPresenceTimestamp = postAnchorPresences.some(
-      (p) => !timestampsMatch(p.timeOut, candidate.timeOut),
-    );
-    if (hasConflictingPresenceTimestamp) {
-      throw new Error(
-        "Cannot undo period end: closed presences have conflicting post-anchor timestamps.",
-      );
-    }
-    return {
-      terminateQueueItemIds: candidate.id !== undefined ? [candidate.id] : [],
-      presencesToReopen: filterPresencesForTerminateItem(
-        postAnchorPresences,
-        candidate,
-      ),
-    };
-  }
-
-  return {
-    terminateQueueItemIds: [],
-    presencesToReopen: postAnchorPresences,
-  };
-};
-
 /**
- * Resolves the exact period-end termination queue item(s) and closed presences to revert,
- * preserving earlier mid-period disciplinary exits and rejecting ambiguous states before anchor deletion.
+ * Ending a period closes every open presence with the PeriodEnd anchor
+ * timestamp and marks it with `closedByPeriodEnd`, so exactly those presences
+ * are reopened when the end is undone. Earlier exits (substitutions,
+ * disciplinary exits) are never marked, even when they share the anchor
+ * millisecond.
  */
-const resolveRevertEndPeriodPlan = (
-  pendingTerminateItems: readonly ParsedTerminateQueueItem[],
+const selectPresencesClosedAtPeriodEnd = (
   closedPresences: readonly PlayerPresence[],
-  endAnchorTimestamp?: string,
-  endAnchorQueueItemId?: number,
-): RevertEndPeriodPlan => {
-  if (endAnchorTimestamp) {
-    return resolvePlanWithAnchorTimestamp(
-      pendingTerminateItems,
-      closedPresences,
-      endAnchorTimestamp,
-      endAnchorQueueItemId,
-    );
-  }
-
-  if (pendingTerminateItems.length > 1) {
-    throw new Error(
-      "Cannot undo period end: multiple pending termination requests exist without an anchor timestamp.",
-    );
-  }
-
-  if (pendingTerminateItems.length === 1) {
-    const singleItem = pendingTerminateItems[0];
-    return {
-      terminateQueueItemIds: singleItem.id !== undefined ? [singleItem.id] : [],
-      presencesToReopen: singleItem.timeOut
-        ? filterPresencesForTerminateItem(closedPresences, singleItem)
-        : resolvePresencesWithoutAnchor(closedPresences),
-    };
-  }
-
-  return {
-    terminateQueueItemIds: [],
-    presencesToReopen: resolvePresencesWithoutAnchor(closedPresences),
-  };
-};
+  endAnchorTimestamp: string,
+): PlayerPresence[] =>
+  closedPresences.filter(
+    (p) =>
+      p.closedByPeriodEnd === true &&
+      timestampsMatch(p.timeOut, endAnchorTimestamp),
+  );
 
 interface PeriodSnapshot {
   resolvedPeriodNumber: number;
@@ -777,6 +478,12 @@ export const useMatchLifecycle = () => {
   const isMatchLocked = useSyncExternalStore(
     subscribeToMatchLock,
     getMatchLockSnapshot,
+    () => false,
+  );
+
+  const isSyncing = useSyncExternalStore(
+    subscribeSyncInProgress,
+    isSyncInProgress,
     () => false,
   );
 
@@ -1002,7 +709,7 @@ export const useMatchLifecycle = () => {
   };
 
   const removeTimeAnchor = async (anchorId: string) => {
-    await deleteTimeAnchorWithQueue(anchorId);
+    await deleteTimeAnchor(anchorId);
   };
 
   const revertStartPeriod = async (
@@ -1067,12 +774,13 @@ export const useMatchLifecycle = () => {
         } is locked for finalization.`,
       );
     }
+    assertNoSyncInProgress();
 
     const currentPeriod = periodNumberRef.current;
 
     const didRevertEndAnchor = await db.transaction(
       "rw",
-      [db.timeanchors, db.syncQueue, db.playerpresences, db.matchlineups],
+      [db.timeanchors, db.playerpresences, db.matchlineups, db.syncQueue],
       async (): Promise<boolean> => {
         if (!normalizedMatchId || !normalizedTeamId) return false;
 
@@ -1090,24 +798,17 @@ export const useMatchLifecycle = () => {
             "Cannot revert period end: period end anchor has already been synchronized.",
           );
         }
-        const targetAnchorId = targetAnchor.id;
-        const endAnchorTimestamp = targetAnchor.timestamp;
 
-        const [pendingTerminateItems, closedPresences, endAnchorQueueItemId] =
-          await Promise.all([
-            loadPendingTerminateQueueItems(normalizedMatchId, currentPeriod),
-            loadClosedPlayerPresences(normalizedMatchId, currentPeriod),
-            findEndAnchorSyncQueueId(targetAnchorId),
-          ]);
-
-        const revertPlan = resolveRevertEndPeriodPlan(
-          pendingTerminateItems,
+        const closedPresences = await loadClosedPlayerPresences(
+          normalizedMatchId,
+          currentPeriod,
+        );
+        const presencesToReopen = selectPresencesClosedAtPeriodEnd(
           closedPresences,
-          endAnchorTimestamp,
-          endAnchorQueueItemId,
+          targetAnchor.timestamp,
         );
 
-        await deleteTimeAnchorWithQueue(targetAnchorId);
+        await deleteTimeAnchor(targetAnchor.id);
 
         if (matchLockService.isMatchLocked(normalizedMatchId)) {
           throw new Error(
@@ -1116,16 +817,15 @@ export const useMatchLifecycle = () => {
             } is locked for finalization.`,
           );
         }
+        // A sync that started meanwhile rolls the deletion back as well.
+        assertNoSyncInProgress();
 
         await Promise.all(
-          revertPlan.terminateQueueItemIds.map((id) => db.syncQueue.delete(id)),
-        );
-
-        await Promise.all(
-          revertPlan.presencesToReopen.map((p) =>
+          presencesToReopen.map((p) =>
             db.playerpresences.update(p.id, {
               timeOut: null,
               isSynced: 0,
+              closedByPeriodEnd: undefined,
             }),
           ),
         );
@@ -1380,6 +1080,8 @@ export const useMatchLifecycle = () => {
     stoppageStartedAt,
     isPeriodEnded,
     canUndoEndPeriod: canUndoEndPeriod && !isMatchLocked,
+    /** `true` while a sync run is in flight; Undo End Period is blocked then. */
+    isSyncing,
     globalSequenceNumber,
     periodsCount,
     isLoadingConfig,

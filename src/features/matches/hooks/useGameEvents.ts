@@ -162,7 +162,7 @@ export const useGameEvents = (matchId: string, userId?: string) => {
   };
 
   /**
-   * Updates an existing unsynchronized game event in Dexie DB and syncQueue, then updates Redux store.
+   * Updates an existing unsynchronized game event in Dexie DB, then updates Redux store.
    */
   const updateGameEvent = async (
     params: UpdateGameEventHookParams,
@@ -232,7 +232,7 @@ export const useGameEvents = (matchId: string, userId?: string) => {
   };
 
   /**
-   * Deletes an unsynchronized game event from Dexie DB and syncQueue, then removes it from Redux store.
+   * Deletes an unsynchronized game event from Dexie DB, then removes it from Redux store.
    */
   const deleteGameEvent = async (eventId: string): Promise<boolean> => {
     const normalizedMatchId = matchId?.trim();
