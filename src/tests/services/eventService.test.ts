@@ -25,9 +25,6 @@ const mockSportConfigurationsGet = vi.fn();
 const mockPlayerPresencesWhere = vi.fn();
 const mockPlayerPresencesUpdate = vi.fn();
 const mockTimeAnchorsWhere = vi.fn();
-const mockSyncQueueUpdate = vi.fn();
-const mockSyncQueueDelete = vi.fn();
-const mockSyncQueueFilter = vi.fn();
 const mockWhereEquals = vi.fn();
 const mockUserPresetsWhere = vi.fn();
 const mockUserPresetsDelete = vi.fn();
@@ -94,9 +91,6 @@ vi.mock("../../db/ttaDatabase", () => ({
     },
     syncQueue: {
       add: vi.fn(),
-      update: (...args: unknown[]) => mockSyncQueueUpdate(...args),
-      delete: (...args: unknown[]) => mockSyncQueueDelete(...args),
-      filter: (...args: unknown[]) => mockSyncQueueFilter(...args),
     },
     transaction: vi.fn((_mode, _tables, cb) => cb()),
   },
@@ -199,9 +193,6 @@ describe("Event Database Service (eventService)", () => {
           first: vi.fn().mockResolvedValue(undefined),
         }),
       }),
-    });
-    mockSyncQueueFilter.mockReturnValue({
-      toArray: vi.fn().mockResolvedValue([]),
     });
     mockEventDefinitionsGet.mockImplementation((id: string) =>
       Promise.resolve(
@@ -507,7 +498,7 @@ describe("Event Database Service (eventService)", () => {
     expect(db.syncQueue.add).not.toHaveBeenCalled();
   });
 
-  it("should create and persist a GameEvent entity atomically with incremented sequence and sync queue item", async () => {
+  it("should create and persist an unsynced GameEvent entity atomically with incremented sequence and no sync queue item", async () => {
     const params = {
       matchId: "match-123",
       teamId: "team-456",
@@ -544,7 +535,6 @@ describe("Event Database Service (eventService)", () => {
         db.gameevents,
         db.timeanchors,
         db.playerpresences,
-        db.syncQueue,
         db.eventdefinitions,
         db.matchlineups,
         db.matches,
@@ -554,6 +544,7 @@ describe("Event Database Service (eventService)", () => {
       expect.any(Function),
     );
     expect(db.gameevents.add).toHaveBeenCalledWith(createdEvent);
+    expect(db.syncQueue.add).not.toHaveBeenCalled();
   });
 
   it("should snapshot foulImpact and penaltyDurationSeconds on event creation and preserve or re-snapshot on update", async () => {
@@ -615,17 +606,6 @@ describe("Event Database Service (eventService)", () => {
       id: "lineup-1",
       matchId: "match-123",
     });
-    mockSyncQueueFilter.mockReturnValueOnce({
-      toArray: vi.fn().mockResolvedValue([
-        {
-          id: 11,
-          endpoint: "/Matches/match-123/teams/team-456/events",
-          payload: JSON.stringify([
-            { id: created.id, matchLineupId: "lineup-1" },
-          ]),
-        },
-      ]),
-    });
 
     const updatedSameDef = await updateGameEventTx({
       eventId: created.id,
@@ -649,17 +629,6 @@ describe("Event Database Service (eventService)", () => {
       penaltyDurationSeconds: 240,
     });
     mockGameEventsGet.mockResolvedValueOnce(updatedSameDef);
-    mockSyncQueueFilter.mockReturnValueOnce({
-      toArray: vi.fn().mockResolvedValue([
-        {
-          id: 11,
-          endpoint: "/Matches/match-123/teams/team-456/events",
-          payload: JSON.stringify([
-            { id: created.id, matchLineupId: "lineup-1" },
-          ]),
-        },
-      ]),
-    });
 
     const updatedNewDef = await updateGameEventTx({
       eventId: created.id,
@@ -681,17 +650,6 @@ describe("Event Database Service (eventService)", () => {
       isShot: false,
     });
     mockGameEventsGet.mockResolvedValueOnce(updatedNewDef);
-    mockSyncQueueFilter.mockReturnValueOnce({
-      toArray: vi.fn().mockResolvedValue([
-        {
-          id: 11,
-          endpoint: "/Matches/match-123/teams/team-456/events",
-          payload: JSON.stringify([
-            { id: created.id, matchLineupId: "lineup-1" },
-          ]),
-        },
-      ]),
-    });
 
     const updatedPlainDef = await updateGameEventTx({
       eventId: created.id,
@@ -704,7 +662,7 @@ describe("Event Database Service (eventService)", () => {
     expect(updatedPlainDef.penaltyDurationSeconds).toBeNull();
   });
 
-  it("should store spatial coordinates and goal shot locations in created GameEvent and syncQueue payload when provided", async () => {
+  it("should store spatial coordinates and goal shot locations in the created local GameEvent when provided", async () => {
     const params = {
       matchId: "match-123",
       teamId: "team-456",
@@ -725,26 +683,19 @@ describe("Event Database Service (eventService)", () => {
     expect(createdEvent.locationY).toBe(82.25);
     expect(createdEvent.shotLocationX).toBe(30.0);
     expect(createdEvent.shotLocationY).toBe(70.0);
-    expect(db.syncQueue.add).toHaveBeenCalledWith(
+    expect(db.gameevents.add).toHaveBeenCalledWith(
       expect.objectContaining({
-        payload: expect.stringContaining('"locationX":45.5'),
+        id: createdEvent.id,
+        locationX: 45.5,
+        locationY: 82.25,
+        shotLocationX: 30.0,
+        shotLocationY: 70.0,
       }),
     );
-    expect(db.syncQueue.add).toHaveBeenCalledWith(
-      expect.objectContaining({
-        payload: expect.stringContaining('"shotLocationX":30'),
-      }),
-    );
-    expect(
-      JSON.parse(
-        vi.mocked(db.syncQueue.add).mock.lastCall?.[0].payload ?? "null",
-      ),
-    ).toContainEqual(
-      expect.objectContaining({ id: createdEvent.id, shotLocationY: 70.0 }),
-    );
+    expect(db.syncQueue.add).not.toHaveBeenCalled();
   });
 
-  it("should update an unsynchronized GameEvent entity and its syncQueue payload with shot locations", async () => {
+  it("should update an unsynchronized local GameEvent entity with shot locations", async () => {
     const existingEvent = {
       id: "event-1",
       matchLineupId: "lineup-1",
@@ -768,18 +719,6 @@ describe("Event Database Service (eventService)", () => {
       }
       return Promise.resolve(undefined);
     });
-    mockSyncQueueFilter.mockReturnValueOnce({
-      toArray: vi.fn().mockResolvedValue([
-        { id: 99, endpoint: "/other", payload: "invalid-json" },
-        {
-          id: 10,
-          endpoint: `/Matches/match-123/teams/team-456/events`,
-          payload: JSON.stringify([
-            { id: "event-1", matchLineupId: "lineup-1" },
-          ]),
-        },
-      ]),
-    });
 
     const updated = await updateGameEventTx({
       eventId: "event-1",
@@ -800,13 +739,11 @@ describe("Event Database Service (eventService)", () => {
     expect(updated.shotLocationX).toBe(40.0);
     expect(updated.shotLocationY).toBe(60.0);
     expect(mockGameEventsPut).toHaveBeenCalledWith(updated);
-    expect(mockSyncQueueUpdate).toHaveBeenCalledWith(10, {
-      payload: expect.stringContaining('"shotLocationX":40'),
-    });
-    expect(
-      JSON.parse(mockSyncQueueUpdate.mock.lastCall?.[1]?.payload ?? "null"),
-    ).toContainEqual(
-      expect.objectContaining({ id: "event-1", shotLocationY: 60.0 }),
+    expect(updated.isSynced).toBe(0);
+    expect(db.transaction).toHaveBeenCalledWith(
+      "rw",
+      expect.not.arrayContaining([db.syncQueue]),
+      expect.any(Function),
     );
   });
 
@@ -868,7 +805,7 @@ describe("Event Database Service (eventService)", () => {
     ).rejects.toThrow("Cannot edit a synchronized event.");
   });
 
-  it("should throw error when matching sync queue payload is missing during update", async () => {
+  it("should update an unsynced event that has no sync queue entry", async () => {
     mockGameEventsGet.mockResolvedValueOnce({
       id: "event-orphaned",
       matchLineupId: "lineup-1",
@@ -882,47 +819,39 @@ describe("Event Database Service (eventService)", () => {
       return Promise.resolve(undefined);
     });
 
-    mockSyncQueueFilter.mockReturnValueOnce({
-      toArray: vi.fn().mockResolvedValue([]),
+    const updated = await updateGameEventTx({
+      eventId: "event-orphaned",
+      matchLineupId: "lineup-2",
+      eventDefinitionId: "def-2",
+      isLeadToGoal: true,
     });
 
-    await expect(
-      updateGameEventTx({
-        eventId: "event-orphaned",
+    expect(updated).toEqual(
+      expect.objectContaining({
+        id: "event-orphaned",
         matchLineupId: "lineup-2",
         eventDefinitionId: "def-2",
         isLeadToGoal: true,
+        isSynced: 0,
       }),
-    ).rejects.toThrow(
-      "Matching sync queue payload not found for event ID: event-orphaned",
     );
+    expect(mockGameEventsPut).toHaveBeenCalledWith(updated);
   });
 
-  it("should delete an unsynchronized GameEvent entity and update syncQueue array payload", async () => {
+  it("should delete an unsynchronized local GameEvent entity without touching syncQueue", async () => {
     mockGameEventsGet.mockResolvedValueOnce({
       id: "event-del-1",
       isSynced: 0,
     });
 
-    mockSyncQueueFilter.mockReturnValueOnce({
-      toArray: vi.fn().mockResolvedValue([
-        {
-          id: 20,
-          endpoint: `/Matches/match-123/teams/team-456/events`,
-          payload: JSON.stringify([
-            { id: "event-del-1" },
-            { id: "event-del-2" },
-          ]),
-        },
-      ]),
-    });
-
     await deleteGameEventTx("event-del-1");
 
     expect(mockGameEventsDelete).toHaveBeenCalledWith("event-del-1");
-    expect(mockSyncQueueUpdate).toHaveBeenCalledWith(20, {
-      payload: JSON.stringify([{ id: "event-del-2" }]),
-    });
+    expect(db.transaction).toHaveBeenCalledWith(
+      "rw",
+      expect.not.arrayContaining([db.syncQueue]),
+      expect.any(Function),
+    );
   });
 
   it("should throw error in deleteGameEventTx if target match is locked for finalization", async () => {
@@ -946,28 +875,6 @@ describe("Event Database Service (eventService)", () => {
     );
   });
 
-  it("should delete syncQueue item entirely when last item in batch is deleted", async () => {
-    mockGameEventsGet.mockResolvedValueOnce({
-      id: "event-del",
-      isSynced: 0,
-    });
-
-    mockSyncQueueFilter.mockReturnValueOnce({
-      toArray: vi.fn().mockResolvedValue([
-        {
-          id: 15,
-          endpoint: `/Matches/match-123/teams/team-456/events`,
-          payload: JSON.stringify([{ id: "event-del" }]),
-        },
-      ]),
-    });
-
-    await deleteGameEventTx("event-del");
-
-    expect(mockGameEventsDelete).toHaveBeenCalledWith("event-del");
-    expect(mockSyncQueueDelete).toHaveBeenCalledWith(15);
-  });
-
   it("should throw error when event to delete is not found", async () => {
     mockGameEventsGet.mockResolvedValueOnce(undefined);
 
@@ -987,19 +894,14 @@ describe("Event Database Service (eventService)", () => {
     );
   });
 
-  it("should throw error when matching sync queue payload is missing during deletion", async () => {
+  it("should delete an unsynced event that has no sync queue entry", async () => {
     mockGameEventsGet.mockResolvedValueOnce({
       id: "event-orphaned",
       isSynced: 0,
     });
 
-    mockSyncQueueFilter.mockReturnValueOnce({
-      toArray: vi.fn().mockResolvedValue([]),
-    });
-
-    await expect(deleteGameEventTx("event-orphaned")).rejects.toThrow(
-      "Matching sync queue payload not found for event ID: event-orphaned",
-    );
+    await expect(deleteGameEventTx("event-orphaned")).resolves.toBeUndefined();
+    expect(mockGameEventsDelete).toHaveBeenCalledWith("event-orphaned");
   });
 
   it("should invalidate cache when userId parameter changes in loadEventDefinitionsCache", async () => {
@@ -1240,18 +1142,6 @@ describe("Event Database Service (eventService)", () => {
       return Promise.resolve(undefined);
     });
 
-    mockSyncQueueFilter.mockReturnValueOnce({
-      toArray: vi.fn().mockResolvedValue([
-        {
-          id: 10,
-          endpoint: `/Matches/match-123/teams/team-456/events`,
-          payload: JSON.stringify([
-            { id: "event-1", matchLineupId: "lineup-1" },
-          ]),
-        },
-      ]),
-    });
-
     const updated = await updateGameEventTx({
       eventId: "event-1",
       matchLineupId: "lineup-1",
@@ -1290,18 +1180,6 @@ describe("Event Database Service (eventService)", () => {
       name: "Goal",
       ownerId: "user-1",
       userId: "user-1",
-    });
-
-    mockSyncQueueFilter.mockReturnValueOnce({
-      toArray: vi.fn().mockResolvedValue([
-        {
-          id: 10,
-          endpoint: `/Matches/match-123/teams/team-456/events`,
-          payload: JSON.stringify([
-            { id: "event-1", matchLineupId: "lineup-1" },
-          ]),
-        },
-      ]),
     });
 
     const updated = await updateGameEventTx({
@@ -1472,18 +1350,6 @@ describe("Event Database Service (eventService)", () => {
       return Promise.resolve(undefined);
     });
 
-    mockSyncQueueFilter.mockReturnValueOnce({
-      toArray: vi.fn().mockResolvedValue([
-        {
-          id: 10,
-          endpoint: `/Matches/match-123/teams/team-456/events`,
-          payload: JSON.stringify([
-            { id: "event-coords-1", matchLineupId: "lineup-1" },
-          ]),
-        },
-      ]),
-    });
-
     const updated = await updateGameEventTx({
       eventId: "event-coords-1",
       matchLineupId: "lineup-1",
@@ -1538,18 +1404,6 @@ describe("Event Database Service (eventService)", () => {
       .mockResolvedValueOnce(nonShotDefinition)
       .mockResolvedValueOnce(nonShotDefinition);
 
-    mockSyncQueueFilter.mockReturnValueOnce({
-      toArray: vi.fn().mockResolvedValue([
-        {
-          id: 10,
-          endpoint: `/Matches/match-123/teams/team-456/events`,
-          payload: JSON.stringify([
-            { id: "event-shot-to-nonshot", matchLineupId: "lineup-1" },
-          ]),
-        },
-      ]),
-    });
-
     const updated = await updateGameEventTx({
       eventId: "event-shot-to-nonshot",
       matchLineupId: "lineup-1",
@@ -1561,25 +1415,13 @@ describe("Event Database Service (eventService)", () => {
 
     expect(updated.shotLocationX).toBeNull();
     expect(updated.shotLocationY).toBeNull();
+    expect(updated.locationX).toBe(42.5);
+    expect(updated.locationY).toBe(85.0);
     expect(mockGameEventsPut).toHaveBeenCalledWith(updated);
-    expect(mockSyncQueueUpdate).toHaveBeenCalledWith(10, {
-      payload: expect.any(String),
-    });
-    expect(
-      JSON.parse(mockSyncQueueUpdate.mock.lastCall?.[1]?.payload ?? "null"),
-    ).toContainEqual(
-      expect.objectContaining({
-        id: "event-shot-to-nonshot",
-        locationX: 42.5,
-        locationY: 85.0,
-        shotLocationX: null,
-        shotLocationY: null,
-      }),
-    );
   });
 
   describe("Atomic Active-Period Auto-Exit on Disciplinary Events", () => {
-    it("should atomically close open presence and enqueue single-player PUT /presence/terminate on timed exclusion create", async () => {
+    it("should atomically close the open presence locally on timed exclusion create without enqueuing a sync request", async () => {
       mockEventDefinitionsGet.mockResolvedValueOnce({
         id: "def-timed-ex",
         sportId: "sport-1",
@@ -1618,17 +1460,7 @@ describe("Event Database Service (eventService)", () => {
         timeOut: "2026-07-22T12:03:00.000Z",
         isSynced: 0,
       });
-      expect(db.syncQueue.add).toHaveBeenCalledTimes(2);
-      expect(db.syncQueue.add).toHaveBeenNthCalledWith(2, {
-        actionType: "PUT",
-        endpoint: "/Matches/match-123/presence/terminate",
-        payload: JSON.stringify({
-          periodNumber: 2,
-          playerLineupIds: ["lineup-1"],
-          timeOut: "2026-07-22T12:03:00.000Z",
-        }),
-        createdAt: "2026-07-22T12:03:00.000Z",
-      });
+      expect(db.syncQueue.add).not.toHaveBeenCalled();
     });
 
     it("should atomically close open presence on direct DQ (DisqualificationWithSub / DisqualificationNoSub) without timed duration", async () => {
@@ -1879,18 +1711,6 @@ describe("Event Database Service (eventService)", () => {
         .mockResolvedValueOnce(dqDef)
         .mockResolvedValueOnce(dqDef);
 
-      mockSyncQueueFilter.mockReturnValueOnce({
-        toArray: vi.fn().mockResolvedValue([
-          {
-            id: 15,
-            endpoint: "/Matches/match-123/teams/team-456/events",
-            payload: JSON.stringify([
-              { id: "evt-edit-dq", matchLineupId: "lineup-1" },
-            ]),
-          },
-        ]),
-      });
-
       // Player was substituted back in at 12:04:00Z (after eventTimestamp 12:02:00Z) -> timeOut must clamp to 12:04:00Z
       mockPlayerPresencesWhere.mockReturnValueOnce({
         filter: vi.fn().mockReturnValue({
@@ -1915,16 +1735,7 @@ describe("Event Database Service (eventService)", () => {
         timeOut: "2026-07-22T12:04:00.000Z",
         isSynced: 0,
       });
-      expect(db.syncQueue.add).toHaveBeenCalledWith({
-        actionType: "PUT",
-        endpoint: "/Matches/match-123/presence/terminate",
-        payload: JSON.stringify({
-          periodNumber: 1,
-          playerLineupIds: ["lineup-1"],
-          timeOut: "2026-07-22T12:04:00.000Z",
-        }),
-        createdAt: "2026-07-22T12:04:00.000Z",
-      });
+      expect(db.syncQueue.add).not.toHaveBeenCalled();
     });
 
     it("should revert previous player's unsynced auto-exit and close new player's presence when reassigning an exclusion", async () => {
@@ -2046,35 +1857,6 @@ describe("Event Database Service (eventService)", () => {
         };
       });
 
-      mockSyncQueueFilter.mockImplementation(
-        (predicate: (item: { endpoint: string }) => boolean) => {
-          const items = [
-            {
-              id: 10,
-              actionType: "POST",
-              endpoint: "/Matches/match-123/teams/team-456/events",
-              payload: JSON.stringify([
-                { id: "evt-ex-11", matchLineupId: "lineup-11" },
-              ]),
-            },
-            {
-              id: 55,
-              actionType: "PUT",
-              endpoint: "/Matches/match-123/presence/terminate",
-              payload: JSON.stringify({
-                periodNumber: 2,
-                playerLineupIds: ["lineup-11"],
-                timeOut: exitTimestamp,
-              }),
-              createdAt: exitTimestamp,
-            },
-          ].filter(predicate);
-          return {
-            toArray: vi.fn().mockResolvedValue(items),
-          };
-        },
-      );
-
       await updateGameEventTx({
         eventId: "evt-ex-11",
         matchLineupId: "lineup-8",
@@ -2086,7 +1868,6 @@ describe("Event Database Service (eventService)", () => {
         timeOut: exitTimestamp,
         isSynced: 0,
       });
-      expect(mockSyncQueueDelete).toHaveBeenCalledWith(55);
       expect(mockPlayerPresencesUpdate).toHaveBeenCalledWith("pres-11-closed", {
         timeOut: null,
         isSynced: 0,
@@ -2150,32 +1931,6 @@ describe("Event Database Service (eventService)", () => {
           }),
         };
       });
-      mockSyncQueueFilter.mockImplementation(
-        (predicate: (item: { endpoint: string }) => boolean) => {
-          const items = [
-            {
-              id: 10,
-              actionType: "POST",
-              endpoint: "/Matches/match-123/teams/team-456/events",
-              payload: JSON.stringify([
-                { id: "evt-ex-to-pass", matchLineupId: "lineup-11" },
-              ]),
-            },
-            {
-              id: 56,
-              actionType: "PUT",
-              endpoint: "/Matches/match-123/presence/terminate",
-              payload: JSON.stringify({
-                periodNumber: 2,
-                playerLineupIds: ["lineup-11"],
-                timeOut: exitTimestamp,
-              }),
-              createdAt: exitTimestamp,
-            },
-          ].filter(predicate);
-          return { toArray: vi.fn().mockResolvedValue(items) };
-        },
-      );
 
       await updateGameEventTx({
         eventId: "evt-ex-to-pass",
@@ -2183,8 +1938,6 @@ describe("Event Database Service (eventService)", () => {
         eventDefinitionId: "def-2",
         isLeadToGoal: false,
       });
-
-      expect(mockSyncQueueDelete).toHaveBeenCalledWith(56);
       expect(mockPlayerPresencesUpdate).toHaveBeenCalledWith("pres-11-closed", {
         timeOut: null,
         isSynced: 0,
@@ -2233,34 +1986,7 @@ describe("Event Database Service (eventService)", () => {
         };
       });
 
-      mockSyncQueueFilter.mockImplementation(
-        (predicate: (item: { endpoint: string }) => boolean) => {
-          const items = [
-            {
-              id: 10,
-              actionType: "POST",
-              endpoint: "/Matches/match-123/teams/team-456/events",
-              payload: JSON.stringify([{ id: "evt-del-ex" }]),
-            },
-            {
-              id: 57,
-              actionType: "PUT",
-              endpoint: "/Matches/match-123/presence/terminate",
-              payload: JSON.stringify({
-                periodNumber: 2,
-                playerLineupIds: ["lineup-11"],
-                timeOut: exitTimestamp,
-              }),
-              createdAt: exitTimestamp,
-            },
-          ].filter(predicate);
-          return { toArray: vi.fn().mockResolvedValue(items) };
-        },
-      );
-
       await deleteGameEventTx("evt-del-ex");
-
-      expect(mockSyncQueueDelete).toHaveBeenCalledWith(57);
       expect(mockPlayerPresencesUpdate).toHaveBeenCalledWith("pres-11-closed", {
         timeOut: null,
         isSynced: 0,
@@ -2292,30 +2018,6 @@ describe("Event Database Service (eventService)", () => {
         id: "lineup-11",
         matchId: "match-123",
       });
-      mockSyncQueueFilter.mockImplementation(
-        (predicate: (item: { endpoint: string }) => boolean) => {
-          const items = [
-            {
-              id: 10,
-              actionType: "POST",
-              endpoint: "/Matches/match-123/teams/team-456/events",
-              payload: JSON.stringify([{ id: "evt-del-ended" }]),
-            },
-            {
-              id: 58,
-              actionType: "PUT",
-              endpoint: "/Matches/match-123/presence/terminate",
-              payload: JSON.stringify({
-                periodNumber: 2,
-                playerLineupIds: ["lineup-11"],
-                timeOut: exitTimestamp,
-              }),
-              createdAt: exitTimestamp,
-            },
-          ].filter(predicate);
-          return { toArray: vi.fn().mockResolvedValue(items) };
-        },
-      );
 
       const mockPresencesWithOpenCount = (
         openRows: Array<{ id: string; matchLineupId: string; timeOut: null }>,
@@ -2364,7 +2066,6 @@ describe("Event Database Service (eventService)", () => {
       await deleteGameEventTx("evt-del-ended");
 
       expect(mockPlayerPresencesUpdate).not.toHaveBeenCalled();
-      expect(mockSyncQueueDelete).not.toHaveBeenCalledWith(58);
 
       // 2) Period active, active roster is already at activePlayersLimit (2/2) -> must NOT reopen
       mockMatchesGet.mockResolvedValue({
@@ -2398,7 +2099,6 @@ describe("Event Database Service (eventService)", () => {
       await deleteGameEventTx("evt-del-ended");
 
       expect(mockPlayerPresencesUpdate).not.toHaveBeenCalled();
-      expect(mockSyncQueueDelete).not.toHaveBeenCalledWith(58);
 
       // 3) Open count is 1, but a permanent DisqualificationNoSub reduces cap from 2 to 1 -> must NOT reopen
       mockPresencesWithOpenCount([
@@ -2427,7 +2127,6 @@ describe("Event Database Service (eventService)", () => {
       await deleteGameEventTx("evt-del-ended");
 
       expect(mockPlayerPresencesUpdate).not.toHaveBeenCalled();
-      expect(mockSyncQueueDelete).not.toHaveBeenCalledWith(58);
 
       // 4) Open count is 1 with no permanent DisqualificationNoSub (1 < 2) -> DOES reopen
       mockGameEventsWhere.mockReturnValue({
@@ -2437,8 +2136,6 @@ describe("Event Database Service (eventService)", () => {
       });
 
       await deleteGameEventTx("evt-del-ended");
-
-      expect(mockSyncQueueDelete).toHaveBeenCalledWith(58);
       expect(mockPlayerPresencesUpdate).toHaveBeenCalledWith("pres-11-closed", {
         timeOut: null,
         isSynced: 0,
@@ -2476,17 +2173,6 @@ describe("Event Database Service (eventService)", () => {
         penaltyDurationSeconds: null,
       };
       mockEventDefinitionsGet.mockResolvedValue(dqDef);
-      mockSyncQueueFilter.mockReturnValueOnce({
-        toArray: vi.fn().mockResolvedValue([
-          {
-            id: 19,
-            endpoint: "/Matches/match-123/teams/team-456/events",
-            payload: JSON.stringify([
-              { id: "evt-p1-to-dq", matchLineupId: "lineup-1" },
-            ]),
-          },
-        ]),
-      });
 
       // No open presence in period 1, but player is currently open in period 2
       mockPlayerPresencesWhere.mockImplementation((arg: unknown) => {
@@ -2636,31 +2322,6 @@ describe("Event Database Service (eventService)", () => {
           ]),
         }),
       });
-      mockSyncQueueFilter.mockImplementation(
-        (predicate: (item: { endpoint: string }) => boolean) => ({
-          toArray: vi.fn().mockResolvedValue(
-            [
-              {
-                id: 10,
-                actionType: "POST",
-                endpoint: "/Matches/match-123/teams/team-456/events",
-                payload: JSON.stringify([{ id: "evt-foul-4" }]),
-              },
-              {
-                id: 60,
-                actionType: "PUT",
-                endpoint: "/Matches/match-123/presence/terminate",
-                payload: JSON.stringify({
-                  periodNumber: 2,
-                  playerLineupIds: ["lineup-11"],
-                  timeOut: exitTimestamp,
-                }),
-                createdAt: exitTimestamp,
-              },
-            ].filter(predicate),
-          ),
-        }),
-      );
 
       await deleteGameEventTx("evt-foul-4");
       expect(mockPlayerPresencesUpdate).not.toHaveBeenCalled();
@@ -2688,31 +2349,6 @@ describe("Event Database Service (eventService)", () => {
           ]),
         }),
       });
-      mockSyncQueueFilter.mockImplementation(
-        (predicate: (item: { endpoint: string }) => boolean) => ({
-          toArray: vi.fn().mockResolvedValue(
-            [
-              {
-                id: 10,
-                actionType: "POST",
-                endpoint: "/Matches/match-123/teams/team-456/events",
-                payload: JSON.stringify([{ id: "evt-ex-extra" }]),
-              },
-              {
-                id: 60,
-                actionType: "PUT",
-                endpoint: "/Matches/match-123/presence/terminate",
-                payload: JSON.stringify({
-                  periodNumber: 2,
-                  playerLineupIds: ["lineup-11"],
-                  timeOut: exitTimestamp,
-                }),
-                createdAt: exitTimestamp,
-              },
-            ].filter(predicate),
-          ),
-        }),
-      );
 
       await deleteGameEventTx("evt-ex-extra");
       expect(mockPlayerPresencesUpdate).not.toHaveBeenCalled();
@@ -2752,34 +2388,8 @@ describe("Event Database Service (eventService)", () => {
           ]),
         }),
       });
-      mockSyncQueueFilter.mockImplementation(
-        (predicate: (item: { endpoint: string }) => boolean) => ({
-          toArray: vi.fn().mockResolvedValue(
-            [
-              {
-                id: 10,
-                actionType: "POST",
-                endpoint: "/Matches/match-123/teams/team-456/events",
-                payload: JSON.stringify([{ id: "evt-foul-3" }]),
-              },
-              {
-                id: 60,
-                actionType: "PUT",
-                endpoint: "/Matches/match-123/presence/terminate",
-                payload: JSON.stringify({
-                  periodNumber: 2,
-                  playerLineupIds: ["lineup-11"],
-                  timeOut: exitTimestamp,
-                }),
-                createdAt: exitTimestamp,
-              },
-            ].filter(predicate),
-          ),
-        }),
-      );
 
       await deleteGameEventTx("evt-foul-3");
-      expect(mockSyncQueueDelete).toHaveBeenCalledWith(60);
       expect(mockPlayerPresencesUpdate).toHaveBeenCalledWith("pres-11-closed", {
         timeOut: null,
         isSynced: 0,
@@ -2817,18 +2427,6 @@ describe("Event Database Service (eventService)", () => {
             timeOut: null,
           }),
         }),
-      });
-      mockSyncQueueFilter.mockReturnValueOnce({
-        toArray: vi.fn().mockResolvedValue([
-          {
-            id: 10,
-            actionType: "POST",
-            endpoint: "/Matches/match-123/teams/team-456/events",
-            payload: JSON.stringify([
-              { id: "evt-coord-only", matchLineupId: "lineup-11" },
-            ]),
-          },
-        ]),
       });
 
       await updateGameEventTx({
@@ -2897,22 +2495,6 @@ describe("Event Database Service (eventService)", () => {
           }),
         };
       });
-      mockSyncQueueFilter.mockImplementation(
-        (predicate: (item: { endpoint: string }) => boolean) => ({
-          toArray: vi.fn().mockResolvedValue(
-            [
-              {
-                id: 10,
-                actionType: "POST",
-                endpoint: "/Matches/match-123/teams/team-456/events",
-                payload: JSON.stringify([
-                  { id: "evt-legacy-reassign", matchLineupId: "lineup-11" },
-                ]),
-              },
-            ].filter(predicate),
-          ),
-        }),
-      );
 
       await updateGameEventTx({
         eventId: "evt-legacy-reassign",
@@ -2957,35 +2539,8 @@ describe("Event Database Service (eventService)", () => {
           },
         ]),
       });
-      mockSyncQueueFilter.mockImplementation(
-        (predicate: (item: { endpoint: string }) => boolean) => ({
-          toArray: vi.fn().mockResolvedValue(
-            [
-              {
-                id: 10,
-                actionType: "POST",
-                endpoint: "/Matches/match-123/teams/team-456/events",
-                payload: JSON.stringify([{ id: "evt-del-pass" }]),
-              },
-              {
-                id: 61,
-                actionType: "PUT",
-                endpoint: "/Matches/match-123/presence/terminate",
-                payload: JSON.stringify({
-                  periodNumber: 2,
-                  playerLineupIds: ["lineup-11"],
-                  timeOut: sameTimestamp,
-                }),
-                createdAt: sameTimestamp,
-              },
-            ].filter(predicate),
-          ),
-        }),
-      );
 
       await deleteGameEventTx("evt-del-pass");
-
-      expect(mockSyncQueueDelete).not.toHaveBeenCalledWith(61);
       expect(mockPlayerPresencesUpdate).not.toHaveBeenCalled();
     });
 
@@ -3111,35 +2666,8 @@ describe("Event Database Service (eventService)", () => {
           toArray: vi.fn().mockResolvedValue([p2FoulOutClosed]),
         };
       });
-      mockSyncQueueFilter.mockImplementation(
-        (predicate: (item: { endpoint: string }) => boolean) => ({
-          toArray: vi.fn().mockResolvedValue(
-            [
-              {
-                id: 10,
-                actionType: "POST",
-                endpoint: "/Matches/match-123/teams/team-456/events",
-                payload: JSON.stringify([{ id: "evt-p1-foul-1" }]),
-              },
-              {
-                id: 62,
-                actionType: "PUT",
-                endpoint: "/Matches/match-123/presence/terminate",
-                payload: JSON.stringify({
-                  periodNumber: 2,
-                  playerLineupIds: ["lineup-11"],
-                  timeOut: p2FoulOutTime,
-                }),
-                createdAt: p2FoulOutTime,
-              },
-            ].filter(predicate),
-          ),
-        }),
-      );
 
       await deleteGameEventTx("evt-p1-foul-1");
-
-      expect(mockSyncQueueDelete).toHaveBeenCalledWith(62);
       expect(mockPlayerPresencesUpdate).toHaveBeenCalledWith(
         "pres-p2-foulout",
         {
@@ -3151,9 +2679,8 @@ describe("Event Database Service (eventService)", () => {
       // 2) Ambiguous clamped-exit sequence:
       //    - Period-2 timed exclusion (12:05) closed Period-2 presence at clamped timeIn (12:10).
       //    - Period-1 event (12:02) was edited into DQ while player was already off the field (no exit created).
-      //    - Period-2 timed exclusion (12:05) was deleted while DQ remained -> DQ guard kept the 12:10 exit queued.
-      //    - Deleting the Period-1 DQ (12:02) must NOT reopen the clamped 12:10 presence or delete queue item 66.
-      mockSyncQueueDelete.mockClear();
+      //    - Period-2 timed exclusion (12:05) was deleted while DQ remained -> DQ guard kept the 12:10 exit closed.
+      //    - Deleting the Period-1 DQ (12:02) must NOT reopen the clamped 12:10 presence.
       mockPlayerPresencesUpdate.mockClear();
 
       const p2ClampedClosed = {
@@ -3217,34 +2744,8 @@ describe("Event Database Service (eventService)", () => {
           toArray: vi.fn().mockResolvedValue([p2TimedEx, p1Dq]),
         }),
       });
-      mockSyncQueueFilter.mockImplementation(
-        (predicate: (item: { endpoint: string }) => boolean) => ({
-          toArray: vi.fn().mockResolvedValue(
-            [
-              {
-                id: 20,
-                actionType: "POST",
-                endpoint: "/Matches/match-123/teams/team-456/events",
-                payload: JSON.stringify([{ id: "evt-p2-ex-clamped" }]),
-              },
-              {
-                id: 66,
-                actionType: "PUT",
-                endpoint: "/Matches/match-123/presence/terminate",
-                payload: JSON.stringify({
-                  periodNumber: 2,
-                  playerLineupIds: ["lineup-11"],
-                  timeOut: p2TimeIn,
-                }),
-                createdAt: p2TimeIn,
-              },
-            ].filter(predicate),
-          ),
-        }),
-      );
 
       await deleteGameEventTx("evt-p2-ex-clamped");
-      expect(mockSyncQueueDelete).not.toHaveBeenCalledWith(66);
       expect(mockPlayerPresencesUpdate).not.toHaveBeenCalled();
 
       // Step 4: Delete Period-1 DQ (12:02) -> clamped exit at 12:10 cannot be unambiguously linked -> stays exited
@@ -3254,34 +2755,8 @@ describe("Event Database Service (eventService)", () => {
           toArray: vi.fn().mockResolvedValue([p1Dq]),
         }),
       });
-      mockSyncQueueFilter.mockImplementation(
-        (predicate: (item: { endpoint: string }) => boolean) => ({
-          toArray: vi.fn().mockResolvedValue(
-            [
-              {
-                id: 21,
-                actionType: "POST",
-                endpoint: "/Matches/match-123/teams/team-456/events",
-                payload: JSON.stringify([{ id: "evt-p1-dq-unlinked" }]),
-              },
-              {
-                id: 66,
-                actionType: "PUT",
-                endpoint: "/Matches/match-123/presence/terminate",
-                payload: JSON.stringify({
-                  periodNumber: 2,
-                  playerLineupIds: ["lineup-11"],
-                  timeOut: p2TimeIn,
-                }),
-                createdAt: p2TimeIn,
-              },
-            ].filter(predicate),
-          ),
-        }),
-      );
 
       await deleteGameEventTx("evt-p1-dq-unlinked");
-      expect(mockSyncQueueDelete).not.toHaveBeenCalledWith(66);
       expect(mockPlayerPresencesUpdate).not.toHaveBeenCalled();
     });
 
@@ -3403,36 +2878,8 @@ describe("Event Database Service (eventService)", () => {
           toArray: vi.fn().mockResolvedValue([createdDq]),
         }),
       });
-      mockSyncQueueFilter.mockImplementation(
-        (predicate: (item: { endpoint: string }) => boolean) => ({
-          toArray: vi.fn().mockResolvedValue(
-            [
-              {
-                id: 30,
-                actionType: "POST",
-                endpoint: "/Matches/match-123/teams/team-456/events",
-                payload: JSON.stringify([{ id: createdDq.id }]),
-              },
-              {
-                id: 67,
-                actionType: "PUT",
-                endpoint: "/Matches/match-123/presence/terminate",
-                payload: JSON.stringify({
-                  periodNumber: 2,
-                  playerLineupIds: ["lineup-11"],
-                  timeOut: p2TimeIn,
-                }),
-                createdAt: p2TimeIn,
-              },
-            ].filter(predicate),
-          ),
-        }),
-      );
 
       await deleteGameEventTx(createdDq.id);
-
-      expect(mockSyncQueueDelete).toHaveBeenCalledWith(30);
-      expect(mockSyncQueueDelete).not.toHaveBeenCalledWith(67);
       expect(mockPlayerPresencesUpdate).not.toHaveBeenCalled();
       expect(p2Presence.timeOut).toBe(p2TimeIn);
     });
@@ -3578,34 +3025,6 @@ describe("Event Database Service (eventService)", () => {
         };
       });
 
-      mockSyncQueueFilter.mockImplementation(
-        (predicate: (item: { endpoint: string }) => boolean) => ({
-          toArray: vi.fn().mockResolvedValue(
-            [
-              {
-                id: 10,
-                actionType: "POST",
-                endpoint: "/Matches/match-123/teams/team-456/events",
-                payload: JSON.stringify([
-                  { id: "evt-p1-foul-1", matchLineupId: "lineup-11" },
-                ]),
-              },
-              {
-                id: 63,
-                actionType: "PUT",
-                endpoint: "/Matches/match-123/presence/terminate",
-                payload: JSON.stringify({
-                  periodNumber: 2,
-                  playerLineupIds: ["lineup-11"],
-                  timeOut: p2FoulOutTime,
-                }),
-                createdAt: p2FoulOutTime,
-              },
-            ].filter(predicate),
-          ),
-        }),
-      );
-
       // 1) Editing Period 1 foul into a served Period 1 timed exclusion drops foul count 3 -> 2 and reverts Period 2 foul-out
       await updateGameEventTx({
         eventId: "evt-p1-foul-1",
@@ -3613,8 +3032,6 @@ describe("Event Database Service (eventService)", () => {
         eventDefinitionId: "def-timed-ex-only",
         isLeadToGoal: false,
       });
-
-      expect(mockSyncQueueDelete).toHaveBeenCalledWith(63);
       expect(mockPlayerPresencesUpdate).toHaveBeenCalledWith(
         "pres-p2-foulout",
         {
@@ -3624,7 +3041,6 @@ describe("Event Database Service (eventService)", () => {
       );
 
       // 2) Editing a Period 2 timed exclusion into another Period 2 timed exclusion preserves the Period 2 exit
-      mockSyncQueueDelete.mockClear();
       mockPlayerPresencesUpdate.mockClear();
 
       const p2ExclusionEvent = {
@@ -3646,33 +3062,6 @@ describe("Event Database Service (eventService)", () => {
           toArray: vi.fn().mockResolvedValue([p2ExclusionEvent]),
         }),
       });
-      mockSyncQueueFilter.mockImplementation(
-        (predicate: (item: { endpoint: string }) => boolean) => ({
-          toArray: vi.fn().mockResolvedValue(
-            [
-              {
-                id: 11,
-                actionType: "POST",
-                endpoint: "/Matches/match-123/teams/team-456/events",
-                payload: JSON.stringify([
-                  { id: "evt-p2-ex", matchLineupId: "lineup-11" },
-                ]),
-              },
-              {
-                id: 64,
-                actionType: "PUT",
-                endpoint: "/Matches/match-123/presence/terminate",
-                payload: JSON.stringify({
-                  periodNumber: 2,
-                  playerLineupIds: ["lineup-11"],
-                  timeOut: p2FoulOutTime,
-                }),
-                createdAt: p2FoulOutTime,
-              },
-            ].filter(predicate),
-          ),
-        }),
-      );
 
       await updateGameEventTx({
         eventId: "evt-p2-ex",
@@ -3680,8 +3069,6 @@ describe("Event Database Service (eventService)", () => {
         eventDefinitionId: "def-timed-ex-only",
         isLeadToGoal: false,
       });
-
-      expect(mockSyncQueueDelete).not.toHaveBeenCalledWith(64);
       expect(mockPlayerPresencesUpdate).not.toHaveBeenCalled();
     });
 
@@ -3774,35 +3161,8 @@ describe("Event Database Service (eventService)", () => {
           ]),
         }),
       });
-      mockSyncQueueFilter.mockImplementation(
-        (predicate: (item: { endpoint: string }) => boolean) => ({
-          toArray: vi.fn().mockResolvedValue(
-            [
-              {
-                id: 10,
-                actionType: "POST",
-                endpoint: "/Matches/match-123/teams/team-456/events",
-                payload: JSON.stringify([{ id: "evt-pf-1202" }]),
-              },
-              {
-                id: 65,
-                actionType: "PUT",
-                endpoint: "/Matches/match-123/presence/terminate",
-                payload: JSON.stringify({
-                  periodNumber: 2,
-                  playerLineupIds: ["lineup-11"],
-                  timeOut: clampedExitTime,
-                }),
-                createdAt: clampedExitTime,
-              },
-            ].filter(predicate),
-          ),
-        }),
-      );
 
       await deleteGameEventTx("evt-pf-1202");
-
-      expect(mockSyncQueueDelete).not.toHaveBeenCalledWith(65);
       expect(mockPlayerPresencesUpdate).not.toHaveBeenCalled();
 
       // Case B: Even when deleting a 3rd foul (dropping 3 -> 2), the clamped 12:01 timed exclusion blocks ambiguous reversal
@@ -3843,35 +3203,8 @@ describe("Event Database Service (eventService)", () => {
           ]),
         }),
       });
-      mockSyncQueueFilter.mockImplementation(
-        (predicate: (item: { endpoint: string }) => boolean) => ({
-          toArray: vi.fn().mockResolvedValue(
-            [
-              {
-                id: 11,
-                actionType: "POST",
-                endpoint: "/Matches/match-123/teams/team-456/events",
-                payload: JSON.stringify([{ id: "evt-p1-foul-del" }]),
-              },
-              {
-                id: 65,
-                actionType: "PUT",
-                endpoint: "/Matches/match-123/presence/terminate",
-                payload: JSON.stringify({
-                  periodNumber: 2,
-                  playerLineupIds: ["lineup-11"],
-                  timeOut: clampedExitTime,
-                }),
-                createdAt: clampedExitTime,
-              },
-            ].filter(predicate),
-          ),
-        }),
-      );
 
       await deleteGameEventTx("evt-p1-foul-del");
-
-      expect(mockSyncQueueDelete).not.toHaveBeenCalledWith(65);
       expect(mockPlayerPresencesUpdate).not.toHaveBeenCalled();
 
       // Case C: Even when deleting a timed exclusion at 12:02 (clamped to 12:04), the remaining 12:01 timed exclusion makes reversal ambiguous -> rejected
@@ -3894,35 +3227,8 @@ describe("Event Database Service (eventService)", () => {
           ]),
         }),
       });
-      mockSyncQueueFilter.mockImplementation(
-        (predicate: (item: { endpoint: string }) => boolean) => ({
-          toArray: vi.fn().mockResolvedValue(
-            [
-              {
-                id: 12,
-                actionType: "POST",
-                endpoint: "/Matches/match-123/teams/team-456/events",
-                payload: JSON.stringify([{ id: "evt-ex-1202" }]),
-              },
-              {
-                id: 65,
-                actionType: "PUT",
-                endpoint: "/Matches/match-123/presence/terminate",
-                payload: JSON.stringify({
-                  periodNumber: 2,
-                  playerLineupIds: ["lineup-11"],
-                  timeOut: clampedExitTime,
-                }),
-                createdAt: clampedExitTime,
-              },
-            ].filter(predicate),
-          ),
-        }),
-      );
 
       await deleteGameEventTx("evt-ex-1202");
-
-      expect(mockSyncQueueDelete).not.toHaveBeenCalledWith(65);
       expect(mockPlayerPresencesUpdate).not.toHaveBeenCalled();
     });
 
@@ -4037,34 +3343,6 @@ describe("Event Database Service (eventService)", () => {
         };
       });
 
-      mockSyncQueueFilter.mockImplementation(
-        (predicate: (item: { endpoint: string }) => boolean) => ({
-          toArray: vi.fn().mockResolvedValue(
-            [
-              {
-                id: 30,
-                actionType: "POST",
-                endpoint: "/Matches/match-123/teams/team-456/events",
-                payload: JSON.stringify([
-                  { id: "evt-partial-snap", matchLineupId: "lineup-1" },
-                ]),
-              },
-              {
-                id: 31,
-                actionType: "PUT",
-                endpoint: "/Matches/match-123/presence/terminate",
-                payload: JSON.stringify({
-                  periodNumber: 1,
-                  playerLineupIds: ["lineup-1"],
-                  timeOut: eventTime,
-                }),
-                createdAt: eventTime,
-              },
-            ].filter(predicate),
-          ),
-        }),
-      );
-
       // Reassigning event from lineup-1 to lineup-2 without changing eventDefinitionId
       const updated = await updateGameEventTx({
         eventId: "evt-partial-snap",
@@ -4085,7 +3363,6 @@ describe("Event Database Service (eventService)", () => {
         },
       );
       // Reverts lineup-1's previous timed-exclusion exit in Period 1 via resolveEventDisciplinaryRuleInTx fallback
-      expect(mockSyncQueueDelete).toHaveBeenCalledWith(31);
       expect(mockPlayerPresencesUpdate).toHaveBeenCalledWith(
         "pres-old-closed",
         {
@@ -4149,31 +3426,6 @@ describe("Event Database Service (eventService)", () => {
         isSynced: 0,
       });
       mockMatchLineupsGet.mockResolvedValue(lineup);
-      mockSyncQueueFilter.mockImplementation(
-        (predicate: (item: { endpoint: string }) => boolean) => ({
-          toArray: vi.fn().mockResolvedValue(
-            [
-              {
-                id: 69,
-                actionType: "POST",
-                endpoint: `/Matches/${matchId}/teams/team-guest/events`,
-                payload: JSON.stringify([{ id: "evt-timed" }]),
-              },
-              {
-                id: 70,
-                actionType: "PUT",
-                endpoint: `/Matches/${matchId}/presence/terminate`,
-                payload: JSON.stringify({
-                  periodNumber: 2,
-                  playerLineupIds: ["lineup-guest-7"],
-                  timeOut: exitTimestamp,
-                }),
-                createdAt: exitTimestamp,
-              },
-            ].filter(predicate),
-          ),
-        }),
-      );
       mockPlayerPresencesWhere.mockImplementation((arg: unknown) => {
         if (arg === "periodNumber") {
           return {
@@ -4223,7 +3475,6 @@ describe("Event Database Service (eventService)", () => {
       expect(mockTimeAnchorsWhere).toHaveBeenCalledWith("[matchId+teamId]");
       expect(mockTimeAnchorsWhere).not.toHaveBeenCalledWith("matchId");
       expect(equalsCalls).toContainEqual([matchId, "team-guest"]);
-      expect(mockSyncQueueDelete).toHaveBeenCalledWith(70);
       expect(mockPlayerPresencesUpdate).toHaveBeenCalledWith("pres-guest-7", {
         timeOut: null,
         isSynced: 0,
@@ -4245,7 +3496,6 @@ describe("Event Database Service (eventService)", () => {
 
       expect(equalsCalls).toContainEqual([matchId, "team-guest"]);
       expect(mockPlayerPresencesUpdate).not.toHaveBeenCalled();
-      expect(mockSyncQueueDelete).not.toHaveBeenCalledWith(70);
     });
 
     it("should fall back to the match-wide PeriodEnd lookup when no team context is available", async () => {

@@ -166,6 +166,7 @@ describe("EditGameEventModal Component", () => {
     eventDefinitionId: "def-1",
     isLeadToGoal: true,
     isSynced: 0,
+    periodNumber: 1,
   };
 
   beforeEach(() => {

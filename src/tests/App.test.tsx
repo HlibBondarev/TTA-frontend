@@ -103,6 +103,18 @@ vi.mock("../services/userService", () => ({
 vi.mock("../services/syncService", () => ({
   processSyncQueue: vi.fn().mockResolvedValue(0),
   waitForActiveSyncRun: vi.fn().mockResolvedValue(undefined),
+  getMatchSyncStatus: vi.fn().mockResolvedValue({
+    readyPeriodNumbers: [],
+    readyItemCount: 0,
+    inProgressItemCount: 0,
+    queuedItemCount: 0,
+  }),
+  syncCompletedMatchPeriods: vi.fn().mockResolvedValue({
+    processedQueueItems: 0,
+    uploadedPeriodNumbers: [],
+  }),
+  isSyncInProgress: () => false,
+  subscribeSyncInProgress: () => () => undefined,
 }));
 
 vi.mock("../services/eventDefinitionService", () => ({
@@ -386,6 +398,7 @@ describe("App Bootstrapping Component", () => {
         eventDefinitionId: "def-1",
         isLeadToGoal: true,
         isSynced: 1,
+        periodNumber: 1,
       },
     ]);
 

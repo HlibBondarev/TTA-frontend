@@ -9,7 +9,10 @@ import { vi, describe, it, expect, beforeEach, afterEach } from "vitest";
 import { Provider } from "react-redux";
 import { configureStore } from "@reduxjs/toolkit";
 import { ActionsLog } from "../components/ActionsLog";
-import matchReducer, { type ActionEntry } from "../store/matchSlice";
+import matchReducer, {
+  type ActionEntry,
+  setPeriodStatePayload,
+} from "../store/matchSlice";
 import * as eventService from "../../../db/eventService";
 import { db } from "../../../db/ttaDatabase";
 
@@ -136,8 +139,12 @@ describe("ActionsLog Component", () => {
       </Provider>,
     );
 
-    expect(screen.getByText("Last Actions")).toBeInTheDocument();
-    expect(screen.getByText("No actions recorded yet.")).toBeInTheDocument();
+    expect(
+      screen.getByRole("heading", { name: "Period 1 Actions (0)" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText("No actions recorded in this period."),
+    ).toBeInTheDocument();
   });
 
   it("renders recent actions with correct formatting and conditional colors", () => {
@@ -152,6 +159,7 @@ describe("ActionsLog Component", () => {
         eventDefinitionId: "def-1",
         isLeadToGoal: false,
         isSynced: 0,
+        periodNumber: 1,
       },
       {
         id: "action-2",
@@ -163,6 +171,7 @@ describe("ActionsLog Component", () => {
         eventDefinitionId: "def-2",
         isLeadToGoal: false,
         isSynced: 0,
+        periodNumber: 1,
       },
     ]);
 
@@ -172,7 +181,9 @@ describe("ActionsLog Component", () => {
       </Provider>,
     );
 
-    expect(screen.getByText("Last Actions")).toBeInTheDocument();
+    expect(
+      screen.getByRole("heading", { name: "Period 1 Actions (2)" }),
+    ).toBeInTheDocument();
 
     const positiveAction = screen.getByText("#5 Goal");
     expect(positiveAction).toBeInTheDocument();
@@ -207,6 +218,7 @@ describe("ActionsLog Component", () => {
         eventDefinitionId: "def-2",
         isLeadToGoal: false,
         isSynced: 0,
+        periodNumber: 1,
       },
     ]);
 
@@ -259,6 +271,7 @@ describe("ActionsLog Component", () => {
         eventDefinitionId: "def-2",
         isLeadToGoal: false,
         isSynced: 0,
+        periodNumber: 1,
       },
     ]);
 
@@ -298,6 +311,7 @@ describe("ActionsLog Component", () => {
         eventDefinitionId: "def-missing",
         isLeadToGoal: false,
         isSynced: 0,
+        periodNumber: 1,
       },
     ]);
 
@@ -339,6 +353,7 @@ describe("ActionsLog Component", () => {
         eventDefinitionId: "def-custom-3pt",
         isLeadToGoal: false,
         isSynced: 0,
+        periodNumber: 1,
       },
     ]);
 
@@ -392,6 +407,7 @@ describe("ActionsLog Component", () => {
         eventDefinitionId: "def-zero-goal",
         isLeadToGoal: false,
         isSynced: 0,
+        periodNumber: 1,
       },
     ]);
 
@@ -433,6 +449,7 @@ describe("ActionsLog Component", () => {
         eventDefinitionId: "def-1",
         isLeadToGoal: false,
         isSynced: 0,
+        periodNumber: 1,
       },
     ]);
 
@@ -473,6 +490,7 @@ describe("ActionsLog Component", () => {
         eventDefinitionId: "def-2",
         isLeadToGoal: false,
         isSynced: 0,
+        periodNumber: 1,
       },
     ]);
 
@@ -520,6 +538,7 @@ describe("ActionsLog Component", () => {
         eventDefinitionId: "def-1",
         isLeadToGoal: false,
         isSynced: 1,
+        periodNumber: 1,
       },
     ]);
 
@@ -562,6 +581,7 @@ describe("ActionsLog Component", () => {
         eventDefinitionId: "def-2",
         isLeadToGoal: false,
         isSynced: 0,
+        periodNumber: 1,
       },
     ]);
 
@@ -605,6 +625,7 @@ describe("ActionsLog Component", () => {
         eventDefinitionId: "def-1",
         isLeadToGoal: false,
         isSynced: 0,
+        periodNumber: 1,
       },
     ]);
 
@@ -623,5 +644,216 @@ describe("ActionsLog Component", () => {
     fireEvent.click(closeBtn);
 
     expect(screen.queryByText("Edit Action")).not.toBeInTheDocument();
+  });
+
+  describe("full period log", () => {
+    const makeAction = (
+      id: string,
+      overrides: Partial<ActionEntry> = {},
+    ): ActionEntry => ({
+      id,
+      playerNumber: 5,
+      actionName: `Move ${id}`,
+      isPositive: true,
+      timestamp: new Date("2026-07-20T12:00:00Z").toISOString(),
+      matchLineupId: "lineup-1",
+      eventDefinitionId: "def-2",
+      isLeadToGoal: false,
+      isSynced: 0,
+      periodNumber: 1,
+      ...overrides,
+    });
+
+    const makePeriodActions = (
+      count: number,
+      periodNumber: number,
+      prefix: string,
+    ): ActionEntry[] =>
+      Array.from({ length: count }, (_, i) =>
+        makeAction(`${prefix}-${count - i}`, { periodNumber }),
+      );
+
+    const renderLog = (actions: ActionEntry[]) => {
+      const store = createStoreWithActions(actions);
+      render(
+        <Provider store={store}>
+          <ActionsLog />
+        </Provider>,
+      );
+      return store;
+    };
+
+    it("renders every action of the period when there are more than 10", () => {
+      renderLog(makePeriodActions(25, 1, "p1"));
+
+      expect(
+        screen.getByRole("heading", { name: "Period 1 Actions (25)" }),
+      ).toBeInTheDocument();
+      expect(screen.getAllByTitle("Edit Action")).toHaveLength(25);
+      expect(screen.getByText("#5 Move p1-1")).toBeInTheDocument();
+      expect(screen.getByText("#5 Move p1-25")).toBeInTheDocument();
+    });
+
+    it("keeps newest-first order within the scrollable period container", () => {
+      renderLog(makePeriodActions(12, 1, "p1"));
+
+      const region = screen.getByRole("region", { name: "Period 1 actions" });
+      expect(region).toHaveClass("overflow-y-auto");
+
+      const names = screen
+        .getAllByText(/^#5 Move p1-/)
+        .map((el) => el.textContent);
+      expect(names[0]).toBe("#5 Move p1-12");
+      expect(names[11]).toBe("#5 Move p1-1");
+    });
+
+    it("shows only actions of the selected period and follows period switching", async () => {
+      const store = renderLog([
+        ...makePeriodActions(12, 2, "p2"),
+        ...makePeriodActions(3, 1, "p1"),
+      ]);
+
+      expect(
+        screen.getByRole("heading", { name: "Period 1 Actions (3)" }),
+      ).toBeInTheDocument();
+      expect(screen.queryByText("#5 Move p2-1")).not.toBeInTheDocument();
+
+      act(() => {
+        store.dispatch(
+          setPeriodStatePayload({
+            isPeriodActive: false,
+            isInsideStoppage: false,
+            isPeriodEnded: true,
+            periodNumber: 2,
+          }),
+        );
+      });
+
+      expect(
+        await screen.findByRole("heading", { name: "Period 2 Actions (12)" }),
+      ).toBeInTheDocument();
+      expect(screen.getByText("#5 Move p2-12")).toBeInTheDocument();
+      expect(screen.queryByText("#5 Move p1-1")).not.toBeInTheDocument();
+    });
+
+    it("keeps an action synced in Dexie locked immediately after switching to its period", async () => {
+      const whereMock = vi.mocked(db.gameevents.where);
+      const originalWhere = whereMock.getMockImplementation();
+      const rows = [
+        { id: "p2-synced", isSynced: 1 },
+        { id: "p1-1", isSynced: 0 },
+      ];
+      const toArray = vi.fn();
+      // Like Dexie, only return rows whose id was requested.
+      whereMock.mockReturnValue({
+        anyOf: (ids: string[]) => ({
+          toArray: toArray.mockResolvedValue(
+            rows.filter((row) => ids.includes(row.id)),
+          ),
+        }),
+      } as unknown as ReturnType<typeof db.gameevents.where>);
+
+      try {
+        // The Redux entry is stale (isSynced: 0); only Dexie knows it is synced.
+        const store = renderLog([
+          makeAction("p2-synced", { periodNumber: 2, isSynced: 0 }),
+          makeAction("p1-1", { periodNumber: 1 }),
+        ]);
+
+        await waitFor(() => expect(toArray).toHaveBeenCalled());
+        await act(async () => {
+          await new Promise((resolve) => setTimeout(resolve, 0));
+        });
+
+        act(() => {
+          store.dispatch(
+            setPeriodStatePayload({
+              isPeriodActive: false,
+              isInsideStoppage: false,
+              isPeriodEnded: true,
+              periodNumber: 2,
+            }),
+          );
+        });
+
+        // Assert synchronously: no unlocked render window before a new lookup resolves.
+        expect(
+          screen.getByTitle("Synchronized event (locked)"),
+        ).toBeInTheDocument();
+        expect(screen.queryByTitle("Edit Action")).not.toBeInTheDocument();
+      } finally {
+        whereMock.mockImplementation(originalWhere!);
+      }
+    });
+
+    it("shows an empty message for a period without actions", () => {
+      renderLog(makePeriodActions(3, 2, "p2"));
+
+      expect(
+        screen.getByRole("heading", { name: "Period 1 Actions (0)" }),
+      ).toBeInTheDocument();
+      expect(
+        screen.getByText("No actions recorded in this period."),
+      ).toBeInTheDocument();
+    });
+
+    it("allows editing and deleting an old unsynced action beyond the latest 10", async () => {
+      const store = renderLog(makePeriodActions(15, 1, "p1"));
+
+      fireEvent.click(
+        screen.getByRole("button", { name: "Edit action #5 Move p1-1" }),
+      );
+      expect(await screen.findByText("Edit Action")).toBeInTheDocument();
+      fireEvent.click(screen.getByText("✕"));
+
+      fireEvent.click(
+        screen.getByRole("button", { name: "Delete action #5 Move p1-1" }),
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+
+      await waitFor(() => {
+        expect(eventService.deleteGameEventTx).toHaveBeenCalledWith("p1-1");
+      });
+      await waitFor(() => {
+        expect(
+          screen.getByRole("heading", { name: "Period 1 Actions (14)" }),
+        ).toBeInTheDocument();
+      });
+      expect(store.getState().match.recentActions).toHaveLength(14);
+      expect(
+        store.getState().match.recentActions.some((a) => a.id === "p1-1"),
+      ).toBe(false);
+    });
+
+    it("locks synced actions while leaving unsynced ones editable in the same period", () => {
+      renderLog([
+        ...makePeriodActions(12, 1, "p1"),
+        makeAction("old-synced", { isSynced: 1 }),
+      ]);
+
+      expect(screen.getAllByTitle("Synchronized event (locked)")).toHaveLength(
+        1,
+      );
+      expect(screen.getAllByTitle("Edit Action")).toHaveLength(12);
+      expect(screen.getAllByTitle("Delete Action")).toHaveLength(12);
+
+      fireEvent.click(
+        screen.getByRole("button", { name: "Edit action #5 Move old-synced" }),
+      );
+      expect(screen.getByRole("alert")).toHaveTextContent(
+        "Cannot edit a synchronized event.",
+      );
+      expect(screen.queryByText("Edit Action")).not.toBeInTheDocument();
+
+      fireEvent.click(
+        screen.getByRole("button", {
+          name: "Delete action #5 Move old-synced",
+        }),
+      );
+      expect(screen.getByRole("alert")).toHaveTextContent(
+        "Cannot delete a synchronized event.",
+      );
+      expect(eventService.deleteGameEventTx).not.toHaveBeenCalled();
+    });
   });
 });

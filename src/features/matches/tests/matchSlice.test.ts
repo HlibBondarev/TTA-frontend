@@ -54,6 +54,7 @@ describe("matchSlice Reducers", () => {
     eventDefinitionId: "def-1",
     isLeadToGoal: false,
     isSynced: 0,
+    periodNumber: 1,
   };
 
   it("should return the initial state on first run", () => {
@@ -81,6 +82,39 @@ describe("matchSlice Reducers", () => {
     expect(nextState.periodNumber).toBe(1);
     expect(nextState.isPeriodEnded).toBe(false);
     expect(nextState.globalSequenceNumber).toBe(0);
+  });
+
+  it("should restore the recovered periodNumber when provided on setActiveMatch", () => {
+    const nextState = matchReducer(
+      initialState,
+      setActiveMatch({ matchId: "m-1", teamId: "t-1", periodNumber: 3 }),
+    );
+
+    expect(nextState.periodNumber).toBe(3);
+  });
+
+  it.each([0, -2, Number.NaN])(
+    "should default periodNumber to 1 when setActiveMatch receives %s",
+    (periodNumber) => {
+      const nextState = matchReducer(
+        { ...initialState, periodNumber: 4 },
+        setActiveMatch({ matchId: "m-1", teamId: "t-1", periodNumber }),
+      );
+
+      expect(nextState.periodNumber).toBe(1);
+    },
+  );
+
+  it("should default periodNumber to 1 when it is omitted or the payload is null", () => {
+    const customState: MatchState = { ...initialState, periodNumber: 4 };
+
+    expect(
+      matchReducer(customState, setActiveMatch({ matchId: "m", teamId: "t" }))
+        .periodNumber,
+    ).toBe(1);
+    expect(matchReducer(customState, setActiveMatch(null)).periodNumber).toBe(
+      1,
+    );
   });
 
   it("should clear stoppageStartedAt when switching the active match", () => {
@@ -265,7 +299,7 @@ describe("matchSlice Reducers", () => {
     expect(nextState.globalSequenceNumber).toBe(42);
   });
 
-  it("should handle adding recent actions with a maximum limit of 10", () => {
+  it("should keep every recorded action without truncating the list", () => {
     let currentState: MatchState = initialState;
 
     for (let i = 1; i <= 11; i++) {
@@ -279,16 +313,14 @@ describe("matchSlice Reducers", () => {
         eventDefinitionId: `def-${i}`,
         isLeadToGoal: false,
         isSynced: 0,
+        periodNumber: 1,
       };
       currentState = matchReducer(currentState, addRecentAction(actionEntry));
     }
 
-    expect(currentState.recentActions).toHaveLength(10);
+    expect(currentState.recentActions).toHaveLength(11);
     expect(currentState.recentActions[0].id).toBe("action-11");
-    expect(currentState.recentActions[9].id).toBe("action-2");
-    expect(
-      currentState.recentActions.some((act) => act.id === "action-1"),
-    ).toBe(false);
+    expect(currentState.recentActions[10].id).toBe("action-1");
   });
 
   it("should handle setting recent actions array via setRecentActions reducer", () => {
