@@ -1,0 +1,183 @@
+import { act, fireEvent, render, screen } from "@testing-library/react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { EngineSettingsDialog } from "../components/EngineSettingsDialog";
+import { createStudioEngineClient } from "../services/studioEngineClient";
+import { StudioEngineError } from "../services/studioEngineError";
+import type { StudioHealthResponse } from "../types/studioEngineTypes";
+import {
+  createEngineClientMock,
+  createHealth,
+  type EngineClientMock,
+} from "./fixtures/studioFixtures";
+import {
+  changeField,
+  clickButton,
+  clickButtonAndSettle,
+} from "./fixtures/studioInteractions";
+
+vi.mock("../services/studioEngineClient", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("../services/studioEngineClient")
+  >()),
+  createStudioEngineClient: vi.fn(),
+}));
+
+const connection = {
+  baseUrl: "http://127.0.0.1:8000",
+  apiKey: "test-key",
+  isKeyRemembered: false,
+};
+const handlers = { onSave: vi.fn(), onClearKey: vi.fn(), onClose: vi.fn() };
+
+let client: EngineClientMock;
+
+const renderDialog = (
+  props: Partial<React.ComponentProps<typeof EngineSettingsDialog>> = {},
+) =>
+  render(
+    <EngineSettingsDialog
+      isOpen
+      connection={connection}
+      isUrlLocked={false}
+      {...handlers}
+      {...props}
+    />,
+  );
+
+beforeEach(() => {
+  client = createEngineClientMock();
+  vi.mocked(createStudioEngineClient).mockReset().mockReturnValue(client);
+});
+
+describe("EngineSettingsDialog", () => {
+  it("renders nothing while it is closed", () => {
+    renderDialog({ isOpen: false });
+
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  it("shows the stored settings, a hidden key and how to start the engine", () => {
+    renderDialog();
+
+    expect(
+      screen.getByRole("dialog", { name: "Local Engine Settings" }),
+    ).toBeInTheDocument();
+    expect(screen.getByLabelText("Engine URL")).toHaveValue(connection.baseUrl);
+    expect(screen.getByLabelText("API Key")).toHaveValue(connection.apiKey);
+    expect(screen.getByLabelText("API Key")).toHaveAttribute(
+      "type",
+      "password",
+    );
+    expect(screen.getByLabelText("Remember on this device")).not.toBeChecked();
+    expect(
+      screen.getByText("tta-video-analyzer serve --host 127.0.0.1 --port 8000"),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(globalThis.location.origin),
+    ).toBeInTheDocument();
+  });
+
+  it("saves cleaned settings and closes", () => {
+    renderDialog();
+    changeField("Engine URL", " https://engine.local:8443/ ");
+    changeField("API Key", " new-key ");
+    fireEvent.click(screen.getByLabelText("Remember on this device"));
+
+    clickButton("Save Settings");
+
+    expect(handlers.onSave).toHaveBeenCalledExactlyOnceWith({
+      baseUrl: "https://engine.local:8443",
+      apiKey: "new-key",
+      isKeyRemembered: true,
+    });
+    expect(handlers.onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ["Engine URL", "engine.local", "Enter a full http:// or https:// address"],
+    ["API Key", "ключ", "The API key may contain only Latin letters"],
+  ])("refuses an invalid value of %s", (label, value, message) => {
+    renderDialog();
+    changeField(label, value);
+
+    clickButton("Save Settings");
+    expect(screen.getByRole("alert")).toHaveTextContent(message);
+    clickButton("Test Connection");
+
+    expect(handlers.onSave).not.toHaveBeenCalled();
+    expect(createStudioEngineClient).not.toHaveBeenCalled();
+  });
+
+  it("tests the entered settings without saving them", async () => {
+    renderDialog();
+    changeField("API Key", "other-key");
+
+    await clickButtonAndSettle("Test Connection");
+
+    expect(createStudioEngineClient).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ apiKey: "other-key" }),
+    );
+    expect(screen.getByText("Connected to engine 0.1.0.")).toBeInTheDocument();
+    expect(handlers.onSave).not.toHaveBeenCalled();
+  });
+
+  it("explains a failed test until the settings change", async () => {
+    client.listProjects.mockRejectedValue(
+      new StudioEngineError("The key is wrong.", "auth", 401),
+    );
+    renderDialog();
+
+    await clickButtonAndSettle("Test Connection");
+    expect(screen.getByRole("alert")).toHaveTextContent("The key is wrong.");
+    changeField("API Key", "better-key");
+
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("drops the result of a test for settings that were changed meanwhile", async () => {
+    const answers: ((health: StudioHealthResponse) => void)[] = [];
+    client.getHealth.mockImplementation(
+      () => new Promise((resolve) => answers.push(resolve)),
+    );
+    renderDialog();
+    clickButton("Test Connection");
+    expect(screen.getByRole("button", { name: "Testing…" })).toBeDisabled();
+
+    changeField("Engine URL", "http://127.0.0.1:9000");
+    await act(async () => answers[0](createHealth()));
+
+    expect(client.getHealth.mock.calls[0][0]?.signal?.aborted).toBe(true);
+    expect(
+      screen.queryByText("Connected to engine 0.1.0."),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Test Connection" }),
+    ).toBeEnabled();
+  });
+
+  it("clears the key at once", () => {
+    renderDialog({ connection: { ...connection, isKeyRemembered: true } });
+
+    clickButton("Clear Key");
+
+    expect(handlers.onClearKey).toHaveBeenCalledTimes(1);
+    expect(screen.getByLabelText("API Key")).toHaveValue("");
+    expect(screen.getByLabelText("Remember on this device")).not.toBeChecked();
+  });
+
+  it("has no key to clear before one is entered", () => {
+    renderDialog({ connection: { ...connection, apiKey: "" } });
+
+    expect(screen.getByRole("button", { name: "Clear Key" })).toBeDisabled();
+  });
+
+  it("keeps the address of an open project with unsaved work", () => {
+    renderDialog({ isUrlLocked: true });
+
+    expect(screen.getByLabelText("Engine URL")).toBeDisabled();
+    expect(
+      screen.getByText(/Save or close the open project/),
+    ).toBeInTheDocument();
+    expect(screen.getByLabelText("API Key")).toBeEnabled();
+  });
+});

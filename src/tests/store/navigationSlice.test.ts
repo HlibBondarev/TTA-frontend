@@ -31,6 +31,17 @@ describe("navigationSlice Reducer", () => {
     expect(nextState.currentView).toBe("HUB");
   });
 
+  it("should open Match Studio and lead back to the hub", () => {
+    const studioState = navigationReducer(
+      initialState,
+      setCurrentView("MATCH_STUDIO"),
+    );
+    expect(studioState.currentView).toBe("MATCH_STUDIO");
+    expect(navigationReducer(studioState, navigateToHub()).currentView).toBe(
+      "HUB",
+    );
+  });
+
   it("should handle navigateToMyMatches", () => {
     const modifiedState: NavigationState = { currentView: "QUICK_START" };
     const nextState = navigationReducer(modifiedState, navigateToMyMatches());

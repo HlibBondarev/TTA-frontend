@@ -6,6 +6,7 @@ export type AppCurrentView =
   | "QUICK_START"
   | "MY_MATCHES"
   | "TOURNAMENTS"
+  | "MATCH_STUDIO"
   | "CONSOLE";
 
 export interface NavigationState {
