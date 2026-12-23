@@ -245,7 +245,7 @@ export const PeriodClipsPanel: React.FC<PeriodClipsPanelProps> = ({
           id={folderId}
           type="text"
           spellCheck={false}
-          placeholder="D:\Matches\2026-12-05"
+          placeholder="D:\Matches\Final"
           value={folderPath}
           disabled={isLocked}
           onChange={(event) => changeFolder(stripPathQuotes(event.target.value))}

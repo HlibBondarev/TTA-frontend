@@ -72,8 +72,9 @@ const createChangedProtocol = (
 
 const getRow = (rowIndex: number) => currentProtocol?.events[rowIndex];
 
-const getTableRow = (rowIndex: number): HTMLElement =>
-  screen.getByRole("row", { name: new RegExp(`^${rowIndex} `) });
+/** Looks for the row header: the name of a whole row with its selects is slow to compute. */
+const getTableRow = (rowIndex: number) =>
+  screen.getByRole("rowheader", { name: String(rowIndex) }).closest("tr");
 
 const countErrors = () => currentProtocol?.validation.errorCount;
 
