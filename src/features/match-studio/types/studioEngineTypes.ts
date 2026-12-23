@@ -1,0 +1,502 @@
+import type { components } from "../../../api/types";
+
+/**
+ * Contracts of the local `video-analyzer` service (`/v1/studio/...`). Field names, enum values and
+ * nullability mirror its camelCase Pydantic schemas one to one.
+ */
+
+/** Match snapshot of the .NET backend; the engine accepts it unchanged. */
+export type MatchStudioSnapshotResponse =
+  components["schemas"]["MatchStudioSnapshotResponse"];
+
+// ------------------------------------------------------------------ snapshot stored by the engine
+
+export type CapColor = "white" | "blue";
+export type TeamSide = "home" | "guest";
+export type GoalSide = "left" | "right";
+
+export interface StudioMatchInfo {
+  id: string;
+  tournamentId: string;
+  tournamentName: string;
+  scheduledAt: string;
+  matchNumber: string | null;
+  venue: string | null;
+  temperature: number | null;
+  homeScore: number | null;
+  guestScore: number | null;
+  reviewVideoUrl: string | null;
+}
+
+export interface StudioTeam {
+  id: string;
+  name: string;
+}
+
+export interface StudioSport {
+  id: string;
+  name: string;
+  shortName: string;
+}
+
+export interface StudioSportConfiguration {
+  id: string;
+  usesCleanTime: boolean;
+  periodsCount: number;
+  periodDurationMinutes: number;
+  fieldSize: string;
+  rosterLimit: number;
+  lineupLimit: number;
+  activePlayersLimit: number;
+  fieldLength: number;
+  fieldWidth: number;
+  maxPersonalFouls: number | null;
+  playground: string;
+  shotMap: string | null;
+}
+
+export interface StudioLineupPlayer {
+  id: string;
+  playerRosterId: string;
+  firstName: string;
+  lastName: string;
+  number: number;
+  positionId: string;
+  positionName: string;
+  positionShortName: string;
+}
+
+export interface StudioEventDefinition {
+  id: string;
+  name: string;
+  shortName: string;
+  isPositive: boolean;
+  isShot: boolean;
+  score: number;
+  /** The .NET backend sends a number, the engine returns its name; the engine accepts both. */
+  foulImpact: number | string;
+  penaltyDurationSeconds: number | null;
+  isTeamEvent: boolean;
+}
+
+export interface StudioSnapshot {
+  match: StudioMatchInfo;
+  teams: Record<TeamSide, StudioTeam>;
+  sport: StudioSport;
+  sportConfiguration: StudioSportConfiguration;
+  homeLineup: StudioLineupPlayer[];
+  guestLineup: StudioLineupPlayer[];
+  eventDefinitions: StudioEventDefinition[];
+}
+
+// ------------------------------------------------------------------ paper protocol
+
+export type ProtocolActionCode =
+  | "Г"
+  | "В"
+  | "ВЗ"
+  | "БЗ"
+  | "ЧК"
+  | "П"
+  | "НР"
+  | "ТА"
+  | "ЖК"
+  | "UNKNOWN";
+
+export type ProtocolFoulMark =
+  | "X"
+  | "П"
+  | "CIRCLED_X"
+  | "ВЗ"
+  | "БЗ"
+  | "ЧК"
+  | "UNKNOWN";
+
+export type ProtocolChecksumName =
+  | "clock_monotonic"
+  | "running_score_continuity"
+  | "player_goal_tallies"
+  | "player_foul_counts";
+
+export type ProtocolIssueCode =
+  | "CLOCK_PARSE_ERROR"
+  | "CLOCK_OUT_OF_RANGE"
+  | "CLOCK_NON_MONOTONIC"
+  | "PERIOD_SEQUENCE_INVALID"
+  | "RUNNING_SCORE_MISMATCH"
+  | "MISSING_RUNNING_SCORE"
+  | "PERIOD_SCORE_MISMATCH"
+  | "FINAL_SCORE_MISMATCH"
+  | "ROSTER_TOTAL_MISMATCH"
+  | "SCORE_SUMMARY_INCOMPLETE"
+  | "PLAYER_GOAL_TALLY_MISMATCH"
+  | "PLAYER_FOUL_COUNT_MISMATCH"
+  | "PLAYER_FOUL_TYPE_MISMATCH"
+  | "FOULS_EXCEED_MAX"
+  | "ACTION_AFTER_DISQUALIFICATION"
+  | "DUPLICATE_ROSTER_CAP"
+  | "NO_PROTOCOL_EVENTS"
+  | "UNKNOWN_ACTION_CODE"
+  | "CAP_COLOR_MISSING"
+  | "CAP_NUMBER_MISSING"
+  | "CAP_NOT_IN_LINEUP"
+  | "PENALTY_WITHOUT_OUTCOME"
+  | "ORPHAN_UNREALIZED_PENALTY"
+  | "TIMEOUT_COUNT_MISMATCH"
+  | "CAP_COLOR_MAPPING_UNCERTAIN";
+
+export type IssueSeverity = "error" | "warning";
+export type CapColorSource =
+  | "hint"
+  | "team_name_match"
+  | "roster_name_match"
+  | "default_home_white";
+export type UnplacedFoulKind =
+  | "exclusion"
+  | "penalty"
+  | "disqualification"
+  | "foul";
+export type ProtocolImageMimeType = "image/jpeg" | "image/png" | "image/webp";
+
+export interface ProtocolParseRequest {
+  studioSnapshot: StudioSnapshot;
+  /** Raw base64 or a `data:image/...;base64,` URI. */
+  imageBase64: string;
+  imageMimeType: ProtocolImageMimeType;
+  homeCapColorHint: CapColor | null;
+}
+
+export interface ProtocolHeader {
+  gameNumber: string | null;
+  whiteTeamName: string | null;
+  blueTeamName: string | null;
+  venue: string | null;
+  date: string | null;
+  time: string | null;
+}
+
+export interface ProtocolCapColorMapping {
+  homeCapColor: CapColor;
+  guestCapColor: CapColor;
+  source: CapColorSource;
+  confidence: number;
+}
+
+/** One team's row of the result table; unreadable or blank cells are `null`. */
+export interface ProtocolTeamScoreSummary {
+  goalsByPeriod: (number | null)[];
+  shootoutGoals: number | null;
+  totalGoals: number | null;
+  timeoutPeriods: number[];
+}
+
+export type ProtocolScoreSummary = Record<CapColor, ProtocolTeamScoreSummary>;
+
+export interface ProtocolRosterEntry {
+  capNumber: number;
+  playerName: string | null;
+  participated: boolean | null;
+  foulMarks: ProtocolFoulMark[];
+  goalsByPeriod: (number | null)[];
+}
+
+export interface ProtocolTeamRosterSummary {
+  players: ProtocolRosterEntry[];
+  totalGoalsByPeriod: (number | null)[];
+}
+
+export type ProtocolRosterSummaries = Record<
+  CapColor,
+  ProtocolTeamRosterSummary
+>;
+
+/** Cells of a chronological row that a person can read on the sheet and correct. */
+export interface ProtocolEventCells {
+  periodNumber: number;
+  clock: string | null;
+  actionCode: ProtocolActionCode;
+  capNumber: number | null;
+  capColor: CapColor | null;
+  runningScore: string | null;
+}
+
+/** One row of the chronological table with everything derived from its cells. */
+export interface ParsedProtocolEvent extends ProtocolEventCells {
+  rowIndex: number;
+  clockSeconds: number | null;
+  normalizedMatchTimeSec: number | null;
+  suggestedActionCode: ProtocolActionCode | null;
+  mappedEventDefinitionId: string | null;
+  isTeamEvent: boolean;
+  isDisqualification: boolean;
+  teamSide: TeamSide | null;
+  matchLineupId: string | null;
+  whiteScore: number | null;
+  blueScore: number | null;
+  issueCodes: ProtocolIssueCode[];
+  needsReview: boolean;
+}
+
+export interface ProtocolValidationIssue {
+  code: ProtocolIssueCode;
+  severity: IssueSeverity;
+  message: string;
+  /** `null` for structural checks and the team mapping. */
+  checksum: ProtocolChecksumName | null;
+  rowIndexes: number[];
+  periodNumber: number | null;
+  capColor: CapColor | null;
+  capNumber: number | null;
+}
+
+export interface ProtocolChecksumResult {
+  name: ProtocolChecksumName;
+  passed: boolean;
+  errorCount: number;
+  warningCount: number;
+}
+
+export interface ProtocolValidationReport {
+  isValid: boolean;
+  errorCount: number;
+  warningCount: number;
+  checksums: ProtocolChecksumResult[];
+  issues: ProtocolValidationIssue[];
+}
+
+export interface ProtocolUnplacedRosterHint {
+  teamSide: TeamSide;
+  capColor: CapColor;
+  capNumber: number;
+  matchLineupId: string | null;
+  kind: UnplacedFoulKind;
+  count: number;
+  reason: string;
+}
+
+export interface GeminiTokenUsage {
+  callCount: number;
+  promptTokens: number | null;
+  candidatesTokens: number | null;
+  thoughtsTokens: number | null;
+  cachedContentTokens: number | null;
+  totalTokens: number | null;
+}
+
+export interface GeminiCostEstimate {
+  currency: "USD";
+  isEstimate: boolean;
+  pricingConfigured: boolean;
+  inputCostUsd: number | null;
+  outputCostUsd: number | null;
+  totalCostUsd: number | null;
+  note: string | null;
+}
+
+export interface GeminiUsage {
+  model: string | null;
+  usage: GeminiTokenUsage;
+  estimatedCost: GeminiCostEstimate | null;
+}
+
+export interface ProtocolParseResponse {
+  matchId: string;
+  header: ProtocolHeader;
+  capColorMapping: ProtocolCapColorMapping;
+  scoreSummary: ProtocolScoreSummary;
+  rosters: ProtocolRosterSummaries;
+  events: ParsedProtocolEvent[];
+  validation: ProtocolValidationReport;
+  unplacedRosterHints: ProtocolUnplacedRosterHint[];
+  geminiUsage: GeminiUsage;
+}
+
+// ------------------------------------------------------------------ project
+
+export type StudioProjectMode = "dual_team" | "single_team";
+export type StudioJobStatus =
+  | "not_started"
+  | "queued"
+  | "processing"
+  | "completed"
+  | "failed"
+  | "cancelled";
+
+export interface StudioClipProbe {
+  durationSec: number;
+  width: number;
+  height: number;
+  fps: number;
+  hasAudio: boolean;
+  codecName: string;
+  videoStreamIndex: number | null;
+  rotationDeg: number;
+  colorTransfer: string | null;
+}
+
+export interface StudioPeriodClip {
+  clipId: string;
+  periodNumber: number;
+  orderInPeriod: number;
+  localPath: string;
+  /** Measured by the stitcher; `null` until the clip has been stitched. */
+  probe: StudioClipProbe | null;
+}
+
+export interface StudioPeriodGoalkeepers {
+  homeGoalkeeperLineupId: string | null;
+  guestGoalkeeperLineupId: string | null;
+}
+
+/** Goalkeepers who start each period, keyed by period number (`"1"`, `"2"`, ...). */
+export type StudioGoalkeepersByPeriod = Record<string, StudioPeriodGoalkeepers>;
+
+export interface StudioSegmentEntry {
+  segmentIndex: number;
+  clipId: string;
+  periodNumber: number;
+  orderInPeriod: number;
+  sourcePath: string;
+  sourceDurationSec: number;
+  sourceWidth: number;
+  sourceHeight: number;
+  sourceFps: number;
+  sourceVideoStreamIndex: number | null;
+  sourceColorTransfer: string | null;
+  stitchedStartSec: number;
+  stitchedEndSec: number;
+  contentBoxNormalized: [number, number, number, number];
+}
+
+export interface StudioSegmentMap {
+  totalDurationSec: number;
+  reviewWidth: number;
+  reviewHeight: number;
+  reviewFps: number;
+  segments: StudioSegmentEntry[];
+}
+
+export interface StudioJobState {
+  status: StudioJobStatus;
+  stage: string | null;
+  progressPercent: number;
+  errorMessage: string | null;
+  startedAt: string | null;
+  completedAt: string | null;
+}
+
+/** The video, probe and segment map always describe the last successful stitch. */
+export interface StudioStitchState extends StudioJobState {
+  reviewVideoFilename: string | null;
+  reviewVideoProbe: StudioClipProbe | null;
+  segmentMap: StudioSegmentMap | null;
+  isStale: boolean;
+}
+
+export interface StudioAnalysisState extends StudioJobState {
+  hasDraft: boolean;
+  isStale: boolean;
+}
+
+export interface StudioPresence {
+  id: string;
+  matchLineupId: string;
+  periodNumber: number;
+  timeInVideoSec: number;
+  timeOutVideoSec: number;
+  timeIn: string;
+  timeOut: string;
+  confidence: number;
+  source: string;
+}
+
+export interface StudioProject {
+  schemaVersion: "1.0" | "1.1";
+  projectId: string;
+  matchId: string;
+  createdAt: string;
+  updatedAt: string;
+  studioSnapshot: StudioSnapshot;
+  mode: StudioProjectMode;
+  singleTeamSide: TeamSide | null;
+  periodClips: StudioPeriodClip[];
+  protocol: ProtocolParseResponse | null;
+  goalkeepersByPeriod: StudioGoalkeepersByPeriod;
+  homeCaptainLineupId: string | null;
+  guestCaptainLineupId: string | null;
+  presences: StudioPresence[];
+  notes: string | null;
+  stitchState: StudioStitchState;
+  analysisState: StudioAnalysisState;
+}
+
+export interface StudioProjectSummary {
+  projectId: string;
+  matchId: string;
+  matchNumber: string | null;
+  tournamentName: string;
+  scheduledAt: string;
+  homeTeamId: string;
+  homeTeamName: string;
+  guestTeamId: string;
+  guestTeamName: string;
+  mode: StudioProjectMode;
+  singleTeamSide: TeamSide | null;
+  createdAt: string;
+  updatedAt: string;
+  clipCount: number;
+  hasProtocol: boolean;
+  stitchStatus: StudioJobStatus;
+  stitchProgressPercent: number;
+  totalDurationSec: number | null;
+  isStale: boolean;
+  analysisStatus: StudioJobStatus;
+  analysisProgressPercent: number;
+  hasDraft: boolean;
+}
+
+/** The engine rejects unknown fields and derives omitted ones from the snapshot. */
+export interface StudioProjectCreateRequest {
+  studioSnapshot: MatchStudioSnapshotResponse;
+  mode?: StudioProjectMode;
+  singleTeamSide?: TeamSide | null;
+}
+
+/** Only the fields present in the request change; `null` clears the nullable ones. */
+export type StudioProjectPatchRequest = Partial<
+  Pick<
+    StudioProject,
+    | "periodClips"
+    | "protocol"
+    | "goalkeepersByPeriod"
+    | "homeCaptainLineupId"
+    | "guestCaptainLineupId"
+    | "mode"
+    | "singleTeamSide"
+    | "presences"
+    | "notes"
+  >
+>;
+
+export interface StudioAnalyzeRequest {
+  skipPass2: boolean;
+  homeCapColorHint: CapColor | null;
+  period1HomeDefendedSide: GoalSide | null;
+}
+
+// ------------------------------------------------------------------ service
+
+export interface StudioMediaToken {
+  token: string;
+  expiresAt: string;
+}
+
+export interface StudioHealthResponse {
+  status: string;
+  version: string;
+  detectorProvider: string;
+  detectorModel: string;
+  capResolverProvider: string;
+  geminiConfigured: boolean;
+  roboflowConfigured: boolean;
+}

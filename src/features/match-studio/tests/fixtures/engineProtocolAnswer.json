@@ -1,0 +1,80 @@
+{
+  "matchId": "30000000-0000-4000-8000-000000000001",
+  "header": {"gameNumber": "17", "whiteTeamName": null, "blueTeamName": null, "venue": null, "date": null, "time": null},
+  "capColorMapping": {"homeCapColor": "white", "guestCapColor": "blue", "source": "default_home_white", "confidence": 0.0},
+  "scoreSummary": {
+    "white": {
+      "goalsByPeriod": [1, 1],
+      "shootoutGoals": null,
+      "totalGoals": 2,
+      "timeoutPeriods": []
+    },
+    "blue": {
+      "goalsByPeriod": [1, 0],
+      "shootoutGoals": null,
+      "totalGoals": 1,
+      "timeoutPeriods": [2]
+    }
+  },
+  "rosters": {
+    "white": {
+      "players": [
+        {"capNumber": 2, "playerName": null, "participated": true, "foulMarks": [], "goalsByPeriod": [1, 1]},
+        {"capNumber": 4, "playerName": null, "participated": true, "foulMarks": ["П"], "goalsByPeriod": [0, 0]},
+        {"capNumber": 5, "playerName": null, "participated": true, "foulMarks": ["X"], "goalsByPeriod": [0, 0]}
+      ],
+      "totalGoalsByPeriod": [1, 1]
+    },
+    "blue": {
+      "players": [
+        {"capNumber": 2, "playerName": null, "participated": true, "foulMarks": [], "goalsByPeriod": [1, 0]},
+        {"capNumber": 3, "playerName": null, "participated": true, "foulMarks": ["X", "ВЗ"], "goalsByPeriod": [0, 0]}
+      ],
+      "totalGoalsByPeriod": [1, 0]
+    }
+  },
+  "events": [
+    {"rowIndex": 0, "periodNumber": 1, "clock": "7:10", "clockSeconds": 430, "normalizedMatchTimeSec": 50, "actionCode": "Г", "suggestedActionCode": null, "mappedEventDefinitionId": "6f2e8f1a-7b3c-4d5e-8f9a-0b1c2d3e4f57", "isTeamEvent": false, "isDisqualification": false, "capNumber": 2, "capColor": "white", "teamSide": "home", "matchLineupId": "10000000-0000-4000-8000-000000000002", "runningScore": "1-0", "whiteScore": 1, "blueScore": 0, "issueCodes": ["CAP_COLOR_MAPPING_UNCERTAIN"], "needsReview": true},
+    {"rowIndex": 1, "periodNumber": 1, "clock": "7:30", "clockSeconds": 450, "normalizedMatchTimeSec": 30, "actionCode": "В", "suggestedActionCode": null, "mappedEventDefinitionId": "6f2e8f1a-7b3c-4d5e-8f9a-0b1c2d3e4f73", "isTeamEvent": false, "isDisqualification": false, "capNumber": 3, "capColor": "blue", "teamSide": "guest", "matchLineupId": "20000000-0000-4000-8000-000000000003", "runningScore": null, "whiteScore": null, "blueScore": null, "issueCodes": ["CAP_COLOR_MAPPING_UNCERTAIN", "CLOCK_NON_MONOTONIC"], "needsReview": true},
+    {"rowIndex": 2, "periodNumber": 1, "clock": "3:15", "clockSeconds": 195, "normalizedMatchTimeSec": 285, "actionCode": "П", "suggestedActionCode": null, "mappedEventDefinitionId": "6f2e8f1a-7b3c-4d5e-8f9a-0b1c2d3e4f79", "isTeamEvent": false, "isDisqualification": false, "capNumber": 4, "capColor": "white", "teamSide": "home", "matchLineupId": "10000000-0000-4000-8000-000000000004", "runningScore": null, "whiteScore": null, "blueScore": null, "issueCodes": ["CAP_COLOR_MAPPING_UNCERTAIN", "PENALTY_WITHOUT_OUTCOME"], "needsReview": true},
+    {"rowIndex": 3, "periodNumber": 1, "clock": "3:15", "clockSeconds": 195, "normalizedMatchTimeSec": 285, "actionCode": "UNKNOWN", "suggestedActionCode": "НР", "mappedEventDefinitionId": null, "isTeamEvent": false, "isDisqualification": false, "capNumber": 2, "capColor": "blue", "teamSide": "guest", "matchLineupId": "20000000-0000-4000-8000-000000000002", "runningScore": null, "whiteScore": null, "blueScore": null, "issueCodes": ["CAP_COLOR_MAPPING_UNCERTAIN", "UNKNOWN_ACTION_CODE"], "needsReview": true},
+    {"rowIndex": 4, "periodNumber": 2, "clock": "6:00", "clockSeconds": 360, "normalizedMatchTimeSec": 120, "actionCode": "ТА", "suggestedActionCode": null, "mappedEventDefinitionId": "6f2e8f1a-7b3c-4d5e-8f9a-0b1c2d3e4f85", "isTeamEvent": true, "isDisqualification": false, "capNumber": null, "capColor": "blue", "teamSide": "guest", "matchLineupId": null, "runningScore": null, "whiteScore": null, "blueScore": null, "issueCodes": ["CAP_COLOR_MAPPING_UNCERTAIN"], "needsReview": true},
+    {"rowIndex": 5, "periodNumber": 2, "clock": "4:44", "clockSeconds": 284, "normalizedMatchTimeSec": 196, "actionCode": "ЖК", "suggestedActionCode": null, "mappedEventDefinitionId": null, "isTeamEvent": false, "isDisqualification": false, "capNumber": 5, "capColor": "white", "teamSide": "home", "matchLineupId": "10000000-0000-4000-8000-000000000005", "runningScore": null, "whiteScore": null, "blueScore": null, "issueCodes": ["CAP_COLOR_MAPPING_UNCERTAIN"], "needsReview": true},
+    {"rowIndex": 6, "periodNumber": 2, "clock": "2:20", "clockSeconds": 140, "normalizedMatchTimeSec": 340, "actionCode": "ВЗ", "suggestedActionCode": null, "mappedEventDefinitionId": "6f2e8f1a-7b3c-4d5e-8f9a-0b1c2d3e4f80", "isTeamEvent": false, "isDisqualification": true, "capNumber": 3, "capColor": "blue", "teamSide": "guest", "matchLineupId": "20000000-0000-4000-8000-000000000003", "runningScore": null, "whiteScore": null, "blueScore": null, "issueCodes": ["CAP_COLOR_MAPPING_UNCERTAIN"], "needsReview": true},
+    {"rowIndex": 7, "periodNumber": 2, "clock": "0:07", "clockSeconds": 7, "normalizedMatchTimeSec": 473, "actionCode": "Г", "suggestedActionCode": null, "mappedEventDefinitionId": "6f2e8f1a-7b3c-4d5e-8f9a-0b1c2d3e4f57", "isTeamEvent": false, "isDisqualification": false, "capNumber": 9, "capColor": "white", "teamSide": "home", "matchLineupId": null, "runningScore": "2-1", "whiteScore": 2, "blueScore": 1, "issueCodes": ["CAP_COLOR_MAPPING_UNCERTAIN", "CAP_NOT_IN_LINEUP", "RUNNING_SCORE_MISMATCH", "PLAYER_GOAL_TALLY_MISMATCH"], "needsReview": true}
+  ],
+  "validation": {
+    "isValid": false,
+    "errorCount": 10,
+    "warningCount": 3,
+    "checksums": [
+      {"name": "clock_monotonic", "passed": false, "errorCount": 1, "warningCount": 0},
+      {"name": "running_score_continuity", "passed": false, "errorCount": 3, "warningCount": 1},
+      {"name": "player_goal_tallies", "passed": false, "errorCount": 3, "warningCount": 0},
+      {"name": "player_foul_counts", "passed": false, "errorCount": 1, "warningCount": 0}
+    ],
+    "issues": [
+      {"code": "CAP_COLOR_MAPPING_UNCERTAIN", "severity": "warning", "message": "Neither the team names nor the rosters identify the teams; assumed that the home team wears white caps. Pass homeCapColorHint to confirm.", "checksum": null, "rowIndexes": [0, 1, 2, 3, 4, 5, 6, 7], "periodNumber": null, "capColor": null, "capNumber": null},
+      {"code": "UNKNOWN_ACTION_CODE", "severity": "error", "message": "Row 3: the action code is blank or unreadable.", "checksum": null, "rowIndexes": [3], "periodNumber": 1, "capColor": "blue", "capNumber": 2},
+      {"code": "PENALTY_WITHOUT_OUTCOME", "severity": "warning", "message": "Row 2: the penalty has no Г or НР row of the other team at the same clock.", "checksum": null, "rowIndexes": [2], "periodNumber": 1, "capColor": "white", "capNumber": 4},
+      {"code": "CAP_NOT_IN_LINEUP", "severity": "error", "message": "Row 7: the cap does not match exactly one entry of the home lineup.", "checksum": null, "rowIndexes": [7], "periodNumber": 2, "capColor": "white", "capNumber": 9},
+      {"code": "CLOCK_NON_MONOTONIC", "severity": "error", "message": "Row 1: clock 7:30 breaks the countdown of period 1 (previous 7:10, next 3:15).", "checksum": "clock_monotonic", "rowIndexes": [1], "periodNumber": 1, "capColor": "blue", "capNumber": 3},
+      {"code": "RUNNING_SCORE_MISMATCH", "severity": "error", "message": "Row 7: running score 2-1 does not continue the timeline (expected 2-0).", "checksum": "running_score_continuity", "rowIndexes": [7], "periodNumber": 2, "capColor": "white", "capNumber": 9},
+      {"code": "PERIOD_SCORE_MISMATCH", "severity": "error", "message": "Period 1: the timeline has 0 blue goal(s), the result table says 1.", "checksum": "running_score_continuity", "rowIndexes": [], "periodNumber": 1, "capColor": "blue", "capNumber": null},
+      {"code": "FINAL_SCORE_MISMATCH", "severity": "error", "message": "The timeline has 0 blue goal(s) in total, the result table says 1.", "checksum": "running_score_continuity", "rowIndexes": [], "periodNumber": null, "capColor": "blue", "capNumber": null},
+      {"code": "ROSTER_TOTAL_MISMATCH", "severity": "warning", "message": "Period 1: the timeline has 0 blue goal(s), the roster total says 1.", "checksum": "running_score_continuity", "rowIndexes": [], "periodNumber": 1, "capColor": "blue", "capNumber": null},
+      {"code": "PLAYER_GOAL_TALLY_MISMATCH", "severity": "error", "message": "White #2, period 2: the timeline has 0 goal(s), the roster tally has 1 mark(s).", "checksum": "player_goal_tallies", "rowIndexes": [], "periodNumber": 2, "capColor": "white", "capNumber": 2},
+      {"code": "PLAYER_GOAL_TALLY_MISMATCH", "severity": "error", "message": "White #9, period 2: the timeline has 1 goal(s), the roster tally has 0 mark(s).", "checksum": "player_goal_tallies", "rowIndexes": [7], "periodNumber": 2, "capColor": "white", "capNumber": 9},
+      {"code": "PLAYER_GOAL_TALLY_MISMATCH", "severity": "error", "message": "Blue #2, period 1: the timeline has 0 goal(s), the roster tally has 1 mark(s).", "checksum": "player_goal_tallies", "rowIndexes": [], "periodNumber": 1, "capColor": "blue", "capNumber": 2},
+      {"code": "PLAYER_FOUL_COUNT_MISMATCH", "severity": "error", "message": "White #5: foul count differs (timeline none, roster 1 X).", "checksum": "player_foul_counts", "rowIndexes": [], "periodNumber": null, "capColor": "white", "capNumber": 5}
+    ]
+  },
+  "unplacedRosterHints": [
+    {"teamSide": "home", "capColor": "white", "capNumber": 5, "matchLineupId": "10000000-0000-4000-8000-000000000005", "kind": "exclusion", "count": 1, "reason": "White #5: 1 foul mark(s) of the roster have no timeline row (timeline none, roster 1 X)."}
+  ],
+  "geminiUsage": {
+    "model": "gemini-test",
+    "usage": {"callCount": 1, "promptTokens": 11000, "candidatesTokens": 1345, "thoughtsTokens": null, "cachedContentTokens": null, "totalTokens": 12345},
+    "estimatedCost": {"currency": "USD", "isEstimate": true, "pricingConfigured": true, "inputCostUsd": 0.01, "outputCostUsd": 0.0023, "totalCostUsd": 0.0123, "note": null}
+  }
+}

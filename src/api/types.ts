@@ -657,6 +657,89 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/Matches/{matchId}/studio-snapshot": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    matchId: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description OK */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "text/plain": components["schemas"]["MatchStudioSnapshotResponse"];
+                        "application/json": components["schemas"]["MatchStudioSnapshotResponse"];
+                        "text/json": components["schemas"]["MatchStudioSnapshotResponse"];
+                    };
+                };
+                /** @description Bad Request */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "text/plain": components["schemas"]["ProblemDetails"];
+                        "application/json": components["schemas"]["ProblemDetails"];
+                        "text/json": components["schemas"]["ProblemDetails"];
+                    };
+                };
+                /** @description Unauthorized */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "text/plain": components["schemas"]["ProblemDetails"];
+                        "application/json": components["schemas"]["ProblemDetails"];
+                        "text/json": components["schemas"]["ProblemDetails"];
+                    };
+                };
+                /** @description Forbidden */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "text/plain": components["schemas"]["ProblemDetails"];
+                        "application/json": components["schemas"]["ProblemDetails"];
+                        "text/json": components["schemas"]["ProblemDetails"];
+                    };
+                };
+                /** @description Not Found */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "text/plain": components["schemas"]["ProblemDetails"];
+                        "application/json": components["schemas"]["ProblemDetails"];
+                        "text/json": components["schemas"]["ProblemDetails"];
+                    };
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/Matches/{matchId}/lineups/{playerRosterId}": {
         parameters: {
             query?: never;
@@ -1485,6 +1568,106 @@ export interface paths {
                         "text/plain": components["schemas"]["MatchSyncBatchResponse"];
                         "application/json": components["schemas"]["MatchSyncBatchResponse"];
                         "text/json": components["schemas"]["MatchSyncBatchResponse"];
+                    };
+                };
+                /** @description Bad Request */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "text/plain": components["schemas"]["ValidationProblemDetails"];
+                        "application/json": components["schemas"]["ValidationProblemDetails"];
+                        "text/json": components["schemas"]["ValidationProblemDetails"];
+                    };
+                };
+                /** @description Unauthorized */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "text/plain": components["schemas"]["ProblemDetails"];
+                        "application/json": components["schemas"]["ProblemDetails"];
+                        "text/json": components["schemas"]["ProblemDetails"];
+                    };
+                };
+                /** @description Forbidden */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "text/plain": components["schemas"]["ProblemDetails"];
+                        "application/json": components["schemas"]["ProblemDetails"];
+                        "text/json": components["schemas"]["ProblemDetails"];
+                    };
+                };
+                /** @description Not Found */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "text/plain": components["schemas"]["ProblemDetails"];
+                        "application/json": components["schemas"]["ProblemDetails"];
+                        "text/json": components["schemas"]["ProblemDetails"];
+                    };
+                };
+                /** @description Conflict */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "text/plain": components["schemas"]["ProblemDetails"];
+                        "application/json": components["schemas"]["ProblemDetails"];
+                        "text/json": components["schemas"]["ProblemDetails"];
+                    };
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/Matches/{matchId}/studio-publish": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    matchId: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: {
+                content: {
+                    "application/json": components["schemas"]["PublishMatchStudioRequest"];
+                    "text/json": components["schemas"]["PublishMatchStudioRequest"];
+                    "application/*+json": components["schemas"]["PublishMatchStudioRequest"];
+                };
+            };
+            responses: {
+                /** @description OK */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "text/plain": components["schemas"]["PublishMatchStudioResponse"];
+                        "application/json": components["schemas"]["PublishMatchStudioResponse"];
+                        "text/json": components["schemas"]["PublishMatchStudioResponse"];
                     };
                 };
                 /** @description Bad Request */
@@ -4597,6 +4780,7 @@ export interface components {
             foulImpact?: components["schemas"]["FoulImpact"];
             /** Format: int32 */
             penaltyDurationSeconds?: number | null;
+            isTeamEvent?: boolean;
         };
         CreateGameEventRequest: {
             /** Format: uuid */
@@ -4618,6 +4802,11 @@ export interface components {
             shotLocationX?: number | null;
             /** Format: double */
             shotLocationY?: number | null;
+            /** Format: double */
+            videoTimeSec?: number | null;
+            /** Format: date-span */
+            normalizedMatchTime?: string | null;
+            isNormalizedTimeLocked?: boolean;
         };
         CreatePlayerPresenceRequest: {
             /** Format: uuid */
@@ -4630,6 +4819,10 @@ export interface components {
             timeIn?: string;
             /** Format: date-time */
             timeOut?: string | null;
+            /** Format: double */
+            timeInVideoSec?: number | null;
+            /** Format: double */
+            timeOutVideoSec?: number | null;
         };
         CreatePlayerRequest: {
             firstName?: string | null;
@@ -4665,6 +4858,8 @@ export interface components {
             type?: components["schemas"]["TimeAnchorType"];
             /** Format: date-time */
             timestamp?: string;
+            /** Format: double */
+            videoTimeSec?: number | null;
         };
         CreateTournamentRequest: {
             /** Format: uuid */
@@ -4699,6 +4894,7 @@ export interface components {
             foulImpact?: components["schemas"]["FoulImpact"];
             /** Format: int32 */
             penaltyDurationSeconds?: number | null;
+            isTeamEvent?: boolean;
             isCustom?: boolean;
             isEnabled?: boolean;
             /** Format: int32 */
@@ -4741,6 +4937,9 @@ export interface components {
             /** Format: uuid */
             teamId?: string | null;
             teamName?: string | null;
+            isNormalizedTimeLocked?: boolean;
+            /** Format: double */
+            videoTimeSec?: number | null;
         };
         /** @enum {string} */
         Gender: "Male" | "Female";
@@ -4750,6 +4949,8 @@ export interface components {
             /** Format: date-time */
             timeIn?: string;
             presenceItems?: components["schemas"]["PlayerPresenceItemDto"][] | null;
+            /** Format: double */
+            timeInVideoSec?: number | null;
         };
         MatchAnalysisEventDefinitionResponse: {
             /** Format: uuid */
@@ -4764,6 +4965,7 @@ export interface components {
             foulImpact?: number;
             /** Format: int32 */
             penaltyDurationSeconds?: number | null;
+            isTeamEvent?: boolean;
         };
         MatchAnalysisLineupPlayerResponse: {
             /** Format: uuid */
@@ -4795,6 +4997,7 @@ export interface components {
             homeScore?: number | null;
             /** Format: int32 */
             guestScore?: number | null;
+            reviewVideoUrl?: string | null;
         };
         MatchAnalysisSnapshotResponse: {
             match?: components["schemas"]["MatchAnalysisMatchResponse"];
@@ -4862,6 +5065,19 @@ export interface components {
             positionId?: string;
             positionName?: string | null;
         };
+        MatchStudioSnapshotResponse: {
+            match?: components["schemas"]["MatchAnalysisMatchResponse"];
+            teams?: components["schemas"]["MatchStudioTeamsResponse"];
+            sport?: components["schemas"]["MatchAnalysisSportResponse"];
+            sportConfiguration?: components["schemas"]["MatchAnalysisSportConfigurationResponse"];
+            homeLineup?: components["schemas"]["MatchAnalysisLineupPlayerResponse"][] | null;
+            guestLineup?: components["schemas"]["MatchAnalysisLineupPlayerResponse"][] | null;
+            eventDefinitions?: components["schemas"]["MatchAnalysisEventDefinitionResponse"][] | null;
+        };
+        MatchStudioTeamsResponse: {
+            home?: components["schemas"]["MatchAnalysisTeamResponse"];
+            guest?: components["schemas"]["MatchAnalysisTeamResponse"];
+        };
         MatchSyncBatchRequest: {
             events?: components["schemas"]["CreateGameEventRequest"][] | null;
             anchors?: components["schemas"]["CreateTimeAnchorRequest"][] | null;
@@ -4900,6 +5116,7 @@ export interface components {
             createdAt?: string;
             /** Format: uuid */
             trackedTeamId?: string | null;
+            reviewVideoUrl?: string | null;
         };
         PlayerDetailedEventResponse: {
             eventName?: string | null;
@@ -4919,6 +5136,9 @@ export interface components {
             shotLocationX?: number | null;
             /** Format: double */
             shotLocationY?: number | null;
+            isNormalizedTimeLocked?: boolean;
+            /** Format: double */
+            videoTimeSec?: number | null;
         };
         PlayerDetailedMatchReportResponse: {
             firstName?: string | null;
@@ -4944,6 +5164,10 @@ export interface components {
             timeIn?: string;
             /** Format: date-time */
             timeOut?: string | null;
+            /** Format: double */
+            timeInVideoSec?: number | null;
+            /** Format: double */
+            timeOutVideoSec?: number | null;
         };
         PlayerTimeInMatchResponse: {
             /** Format: uuid */
@@ -4962,6 +5186,34 @@ export interface components {
             instance?: string | null;
         } & {
             [key: string]: unknown;
+        };
+        PublishMatchStudioRequest: {
+            teamIds?: string[] | null;
+            events?: components["schemas"]["CreateGameEventRequest"][] | null;
+            anchors?: components["schemas"]["CreateTimeAnchorRequest"][] | null;
+            presences?: components["schemas"]["CreatePlayerPresenceRequest"][] | null;
+            /** Format: int32 */
+            homeScore?: number | null;
+            /** Format: int32 */
+            guestScore?: number | null;
+            /** Format: double */
+            temperature?: number | null;
+            reviewVideoUrl?: string | null;
+            normalizeTime?: boolean;
+        };
+        PublishMatchStudioResponse: {
+            /** Format: uuid */
+            matchId?: string;
+            publishedTeamIds?: string[] | null;
+            normalizedTeamIds?: string[] | null;
+            syncedEventIds?: string[] | null;
+            syncedAnchorIds?: string[] | null;
+            syncedPresenceIds?: string[] | null;
+            /** Format: int32 */
+            homeScore?: number | null;
+            /** Format: int32 */
+            guestScore?: number | null;
+            reviewVideoUrl?: string | null;
         };
         QuickMatchResponse: {
             /** Format: uuid */
@@ -4984,6 +5236,7 @@ export interface components {
             guestScore?: number;
             /** Format: double */
             temperature?: number | null;
+            reviewVideoUrl?: string | null;
         };
         RosterPlayerResponse: {
             /** Format: uuid */
@@ -5056,6 +5309,8 @@ export interface components {
             incomingPresenceId?: string;
             /** Format: date-time */
             substitutionTime?: string;
+            /** Format: double */
+            substitutionVideoSec?: number | null;
         };
         TeamMatchSummaryReportResponse: {
             /** Format: uuid */
@@ -5131,6 +5386,8 @@ export interface components {
             playerLineupIds?: string[] | null;
             /** Format: date-time */
             timeOut?: string;
+            /** Format: double */
+            timeOutVideoSec?: number | null;
         };
         TimeAnchorResponse: {
             /** Format: uuid */
@@ -5144,6 +5401,8 @@ export interface components {
             type?: components["schemas"]["TimeAnchorType"];
             /** Format: date-time */
             timestamp?: string;
+            /** Format: double */
+            videoTimeSec?: number | null;
         };
         /** @enum {string} */
         TimeAnchorType: "PeriodStart" | "PeriodEnd" | "StoppageStart" | "StoppageEnd";
@@ -5181,6 +5440,11 @@ export interface components {
             shotLocationX?: number | null;
             /** Format: double */
             shotLocationY?: number | null;
+            /** Format: double */
+            videoTimeSec?: number | null;
+            /** Format: date-span */
+            normalizedMatchTime?: string | null;
+            isNormalizedTimeLocked?: boolean | null;
         };
         UpdatePlayerInMatchLineupRequest: {
             /** Format: int32 */

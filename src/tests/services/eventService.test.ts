@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
-import { db } from "../../db/ttaDatabase";
+import { db, type EventDefinitionLookup } from "../../db/ttaDatabase";
 import { matchLockService } from "../../services/matchLockService";
 import {
   isSportHydratedForUser,
@@ -360,6 +360,29 @@ describe("Event Database Service (eventService)", () => {
       },
     ]);
     expect(db.eventdefinitions.bulkDelete).not.toHaveBeenCalled();
+  });
+
+  it("should persist isTeamEvent when it is known and omit the key otherwise", async () => {
+    const buildDefinition = (id: string) => ({
+      id,
+      sportId: "sport-1",
+      name: id,
+      shortName: id,
+      isPositive: true,
+      isShot: false,
+    });
+
+    await replaceSportEventDefinitionsInDb("sport-1", [
+      { ...buildDefinition("def-team"), isTeamEvent: true },
+      { ...buildDefinition("def-player"), isTeamEvent: false },
+      buildDefinition("def-legacy"),
+    ]);
+
+    const [records] = vi.mocked(db.eventdefinitions.bulkPut).mock
+      .calls[0] as unknown as [EventDefinitionLookup[]];
+    expect(records[0].isTeamEvent).toBe(true);
+    expect(records[1].isTeamEvent).toBe(false);
+    expect(records[2]).not.toHaveProperty("isTeamEvent");
   });
 
   it("should replace sport event definitions atomically, purge missing IDs for sportId, and clear cache", async () => {

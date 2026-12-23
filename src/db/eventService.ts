@@ -103,6 +103,7 @@ export const replaceSportEventDefinitionsInDb = async (
     ...(def.penaltyDurationSeconds !== undefined
       ? { penaltyDurationSeconds: def.penaltyDurationSeconds }
       : {}),
+    ...(def.isTeamEvent !== undefined ? { isTeamEvent: def.isTeamEvent } : {}),
     isCustom: def.isCustom,
     ownerId: def.ownerId ?? (def.isCustom ? (normalizedUserId ?? null) : null),
   }));

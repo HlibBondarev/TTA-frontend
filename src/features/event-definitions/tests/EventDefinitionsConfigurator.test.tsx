@@ -1,4 +1,4 @@
-import { render, screen, fireEvent } from "@testing-library/react";
+import { render, screen, fireEvent, within } from "@testing-library/react";
 import { vi, describe, it, expect, beforeEach } from "vitest";
 import { EventDefinitionsConfigurator } from "../components/EventDefinitionsConfigurator";
 import { useEventDefinitionsConfigurator } from "../hooks/useEventDefinitionsConfigurator";
@@ -32,6 +32,7 @@ describe("EventDefinitionsConfigurator Component", () => {
     newName: "",
     newShortName: "",
     newIsShot: false,
+    newIsTeamEvent: false,
     newScore: 0,
     isLocked: false,
     activeCategoryDefs: [
@@ -57,6 +58,7 @@ describe("EventDefinitionsConfigurator Component", () => {
     setNewName: vi.fn(),
     setNewShortName: vi.fn(),
     setNewIsShot: vi.fn(),
+    setNewIsTeamEvent: vi.fn(),
     setNewScore: vi.fn(),
     setCreating: vi.fn(),
     handleToggleEnabled: vi.fn(),
@@ -167,6 +169,36 @@ describe("EventDefinitionsConfigurator Component", () => {
     expect(screen.getByText("CAG+")).toBeInTheDocument();
     expect(screen.getByText("Shot")).toBeInTheDocument();
     expect(screen.getByText("Custom")).toBeInTheDocument();
+  });
+
+  it("should render a Team badge next to Shot and Custom only for team-level definitions", () => {
+    const buildDefinition = (id: string, isTeamEvent?: boolean) => ({
+      id,
+      name: `Action ${id}`,
+      shortName: id,
+      isPositive: true,
+      isShot: true,
+      isCustom: true,
+      isEnabled: true,
+      sortOrder: 1,
+      ...(isTeamEvent === undefined ? {} : { isTeamEvent }),
+    });
+    vi.mocked(useEventDefinitionsConfigurator).mockReturnValue({
+      ...defaultHookReturn,
+      activeCategoryDefs: [
+        buildDefinition("TEAM", true),
+        buildDefinition("SOLO", false),
+        buildDefinition("LEGACY"),
+      ],
+    });
+
+    render(<EventDefinitionsConfigurator sportId="water-polo" />);
+
+    const teamBadge = screen.getByText("Team");
+    const badgeRow = teamBadge.parentElement as HTMLElement;
+    expect(within(badgeRow).getByText("TEAM")).toBeInTheDocument();
+    expect(within(badgeRow).getByText("Shot")).toBeInTheDocument();
+    expect(within(badgeRow).getByText("Custom")).toBeInTheDocument();
   });
 
   it("should render Delete Custom Action button before Move Up and Move Down buttons for custom rows", () => {
@@ -719,6 +751,31 @@ describe("EventDefinitionsConfigurator Component", () => {
 
     fireEvent.click(isShotCheckbox);
     expect(defaultHookReturn.setNewIsShot).toHaveBeenCalled();
+  });
+
+  it("should render an unchecked team event checkbox by default and report its changes", () => {
+    const teamEventLabel = "Team event (excluded from individual player stats)";
+    vi.mocked(useEventDefinitionsConfigurator).mockReturnValue({
+      ...defaultHookReturn,
+      isModalOpen: true,
+    });
+
+    const { rerender } = render(
+      <EventDefinitionsConfigurator sportId="water-polo" />,
+    );
+
+    expect(screen.getByLabelText(teamEventLabel)).not.toBeChecked();
+    fireEvent.click(screen.getByLabelText(teamEventLabel));
+    expect(defaultHookReturn.setNewIsTeamEvent).toHaveBeenCalledWith(true);
+
+    vi.mocked(useEventDefinitionsConfigurator).mockReturnValue({
+      ...defaultHookReturn,
+      isModalOpen: true,
+      newIsTeamEvent: true,
+    });
+    rerender(<EventDefinitionsConfigurator sportId="water-polo" />);
+
+    expect(screen.getByLabelText(teamEventLabel)).toBeChecked();
   });
 
   it("should render a non-negative integer Score input defaulting to 0 and report changes", () => {

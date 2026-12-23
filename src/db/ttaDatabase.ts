@@ -81,6 +81,8 @@ export interface MatchLookup {
   homeScore: number | null;
   guestScore: number | null;
   createdAt: string;
+  /** Location of the match review video published by Match Studio. */
+  reviewVideoUrl?: string | null;
   userId?: string;
   trackedTeamId?: string;
   selectedTeamId?: string;
@@ -118,6 +120,8 @@ export interface EventDefinitionLookup {
   score?: number;
   foulImpact?: FoulImpact;
   penaltyDurationSeconds?: number | null;
+  /** Team-level events (e.g. a timeout) are excluded from individual player statistics. */
+  isTeamEvent?: boolean;
 }
 
 export interface UserEventPresetLookup {
@@ -143,6 +147,10 @@ export interface GameEvent {
   score?: number;
   foulImpact?: FoulImpact;
   penaltyDurationSeconds?: number | null;
+  /** Position of the event in the match review video, in seconds. */
+  videoTimeSec?: number | null;
+  /** `true` when the clean match time was confirmed manually and must not be recalculated. */
+  isNormalizedTimeLocked?: boolean;
   createdAt: string;
   sequenceNumber: number;
   isSynced: number;
@@ -155,6 +163,8 @@ export interface TimeAnchor {
   periodNumber: number;
   type: number;
   timestamp: string;
+  /** Position of the anchor in the match review video, in seconds. */
+  videoTimeSec?: number | null;
   sequenceNumber: number;
   isSynced: number;
 }
@@ -165,6 +175,10 @@ export interface PlayerPresence {
   periodNumber: number;
   timeIn: string;
   timeOut: string | null;
+  /** Entry position in the match review video, in seconds. */
+  timeInVideoSec?: number | null;
+  /** Exit position in the match review video, in seconds. */
+  timeOutVideoSec?: number | null;
   sequenceNumber: number;
   isSynced: number;
   /**

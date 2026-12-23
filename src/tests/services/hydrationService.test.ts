@@ -13,7 +13,14 @@ import {
 } from "../../services/hydrationService";
 import { apiClient } from "../../api/client";
 import { sportService } from "../../services/sportService";
-import { db, type MatchLookup } from "../../db/ttaDatabase";
+import {
+  db,
+  type EventDefinitionLookup,
+  type GameEvent,
+  type MatchLookup,
+  type PlayerPresence,
+  type TimeAnchor,
+} from "../../db/ttaDatabase";
 import { store } from "../../store";
 import { incrementHydrationVersion } from "../../features/matches/store/matchSlice";
 
@@ -3118,6 +3125,109 @@ describe("Hydration Service", () => {
         toLocal("g-end", 1, "2026-09-03T10:20:00.000Z"),
       ]);
     });
+  });
+
+  it("should preserve the optional Match Studio fields and leave them out when the server omits them", async () => {
+    const buildEvent = (id: string) => ({
+      id,
+      matchLineupId: "l-1",
+      eventDefinitionId: "def-1",
+      periodNumber: 1,
+      eventTimestamp: "2026-11-20T10:01:00.000Z",
+      isLeadToGoal: false,
+    });
+    const buildAnchor = (id: string): TimeAnchorResponse => ({
+      id,
+      matchId,
+      teamId,
+      periodNumber: 1,
+      type: "PeriodStart",
+      timestamp: "2026-11-20T10:00:00.000Z",
+    });
+    const buildPresence = (id: string) => ({
+      id,
+      matchLineupId: "l-1",
+      periodNumber: 1,
+      timeIn: "2026-11-20T10:00:00.000Z",
+      timeOut: null,
+    });
+    const reviewVideoUrl = "https://videos.example/match.mp4";
+    vi.mocked(apiClient.get)
+      .mockResolvedValueOnce({ id: matchId, tournamentId: "t-1", reviewVideoUrl })
+      .mockResolvedValueOnce([{ id: "l-1", matchId }])
+      .mockResolvedValueOnce([
+        { ...buildAnchor("a-video"), videoTimeSec: 12.5 },
+        { ...buildAnchor("a-no-video"), videoTimeSec: null },
+        buildAnchor("a-legacy"),
+      ])
+      .mockResolvedValueOnce([
+        {
+          ...buildPresence("p-video"),
+          timeInVideoSec: 3.25,
+          timeOutVideoSec: 90,
+        },
+        buildPresence("p-legacy"),
+      ])
+      .mockResolvedValueOnce([
+        {
+          ...buildEvent("e-video"),
+          videoTimeSec: 42.75,
+          isNormalizedTimeLocked: true,
+        },
+        buildEvent("e-legacy"),
+      ])
+      .mockResolvedValueOnce([
+        { id: "def-1", name: "Timeout", isTeamEvent: true },
+        { id: "def-legacy", name: "Legacy" },
+      ])
+      .mockResolvedValueOnce({
+        id: "t-1",
+        sportId: "sport-1",
+        configurationId: "cfg-1",
+      });
+    vi.mocked(sportService.getSportConfigurations).mockResolvedValueOnce([
+      { id: "cfg-1", sportId: "sport-1" } as unknown as Awaited<
+        ReturnType<typeof sportService.getSportConfigurations>
+      >[0],
+    ]);
+
+    await hydrateMatchData(matchId, teamId);
+
+    expect(db.matches.put).toHaveBeenCalledWith(
+      expect.objectContaining({ id: matchId, reviewVideoUrl }),
+    );
+
+    const [anchors] = vi.mocked(db.timeanchors.bulkPut).mock
+      .calls[0] as unknown as [TimeAnchor[]];
+    expect(anchors.map((anchor) => anchor.videoTimeSec)).toEqual([
+      12.5,
+      null,
+      undefined,
+    ]);
+    expect(anchors[2]).not.toHaveProperty("videoTimeSec");
+
+    const [presences] = vi.mocked(db.playerpresences.bulkPut).mock
+      .calls[0] as unknown as [PlayerPresence[]];
+    expect(presences[0]).toMatchObject({
+      timeInVideoSec: 3.25,
+      timeOutVideoSec: 90,
+    });
+    expect(presences[1]).not.toHaveProperty("timeInVideoSec");
+
+    const [events] = vi.mocked(db.gameevents.bulkPut).mock
+      .calls[0] as unknown as [GameEvent[]];
+    expect(events[0]).toMatchObject({
+      videoTimeSec: 42.75,
+      isNormalizedTimeLocked: true,
+      isSynced: 1,
+    });
+    expect(events[1]).not.toHaveProperty("videoTimeSec");
+    expect(events[1]).not.toHaveProperty("isNormalizedTimeLocked");
+
+    const [definitions] = vi.mocked(db.eventdefinitions.bulkPut).mock
+      .calls[0] as unknown as [EventDefinitionLookup[]];
+    expect(definitions[0].isTeamEvent).toBe(true);
+    expect(definitions[1]).not.toHaveProperty("isTeamEvent");
   });
 
   describe("mapTimeAnchorResponseToLocal", () => {

@@ -10,12 +10,16 @@ import { ModalDialog } from "./ModalDialog";
 
 const EMPTY_ACTIONS: ActionEntry[] = [];
 
-interface ActionLookups {
-  synced: Record<string, number>;
+interface DefinitionLookups {
   scores: Record<string, number>;
+  teamEvents: Record<string, boolean>;
 }
 
-const EMPTY_LOOKUPS: ActionLookups = { synced: {}, scores: {} };
+interface ActionLookups extends DefinitionLookups {
+  synced: Record<string, number>;
+}
+
+const EMPTY_LOOKUPS: ActionLookups = { synced: {}, scores: {}, teamEvents: {} };
 
 const getDefinitionScore = (
   scores: Record<string, number>,
@@ -28,21 +32,35 @@ const getDefinitionScore = (
   return typeof value === "number" ? value : undefined;
 };
 
-const loadDefinitionScores = async (
+const loadDefinitionLookups = async (
   defIds: string[],
-): Promise<Record<string, number>> => {
-  const scores: Record<string, number> = {};
-  if (!db.eventdefinitions || defIds.length === 0) return scores;
+): Promise<DefinitionLookups> => {
+  const lookups: DefinitionLookups = { scores: {}, teamEvents: {} };
+  if (!db.eventdefinitions || defIds.length === 0) return lookups;
   try {
     const defs = await db.eventdefinitions.where("id").anyOf(defIds).toArray();
     defs?.forEach((d) => {
-      scores[d.id] = d.score ?? 0;
+      lookups.scores[d.id] = d.score ?? 0;
+      lookups.teamEvents[d.id] = d.isTeamEvent === true;
     });
   } catch {
     // Leave unresolved definitions out of scores so pending/failed lookups stay disabled.
   }
-  return scores;
+  return lookups;
 };
+
+/** Marks a team-level action (e.g. a timeout), which belongs to no single player. */
+const TeamEventBadge: React.FC<{ isTeamEvent?: boolean }> = ({
+  isTeamEvent,
+}) =>
+  isTeamEvent ? (
+    <span
+      title="Team event (excluded from individual player stats)"
+      className="shrink-0 rounded border border-sky-800 bg-sky-950 px-1 text-[8px] font-semibold uppercase text-sky-300"
+    >
+      Team
+    </span>
+  ) : null;
 
 export const ActionsLog: React.FC = () => {
   const activeMatchId = useAppSelector((state) => state.match.activeMatchId);
@@ -107,8 +125,7 @@ export const ActionsLog: React.FC = () => {
       }
 
       const defIds = definitionIdsKey ? definitionIdsKey.split(",") : [];
-      const scores = await loadDefinitionScores(defIds);
-      return { synced, scores };
+      return { synced, ...(await loadDefinitionLookups(defIds)) };
     }).subscribe({
       next: (result) => setLookups(result || EMPTY_LOOKUPS),
       error: (err) => console.error("Failed to query synced events:", err),
@@ -264,6 +281,9 @@ export const ActionsLog: React.FC = () => {
                     >
                       #{act.playerNumber} {act.actionName}
                     </span>
+                    <TeamEventBadge
+                      isTeamEvent={lookups.teamEvents[act.eventDefinitionId]}
+                    />
                   </div>
 
                   <div className="flex items-center space-x-2 shrink-0">
