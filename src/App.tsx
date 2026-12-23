@@ -4,7 +4,16 @@ import { MatchSetupWizard } from "./features/setup/components/MatchSetupWizard";
 import { MainDashboard } from "./features/dashboard/components/MainDashboard";
 import { MyMatchesView } from "./features/matches/components/MyMatchesView";
 import { TournamentsView } from "./features/tournaments/components/TournamentsView";
+import { MatchStudioView } from "./features/match-studio/components/MatchStudioView";
 import { useAppSession } from "./hooks/useAppSession";
+import type { AppCurrentView } from "./store/slices/navigationSlice";
+
+/** Views that show the dashboard; Match Studio falls back to it without administrator rights. */
+const DASHBOARD_VIEWS: ReadonlySet<AppCurrentView> = new Set([
+  "HUB",
+  "AUTH_GATE",
+  "MATCH_STUDIO",
+]);
 
 export const App: React.FC = () => {
   const {
@@ -14,6 +23,7 @@ export const App: React.FC = () => {
     loginWithRedirect,
     currentView,
     activeMatchId,
+    isGlobalAdmin,
     handleQuickStart,
     handleStartMatch,
     handleResumeMatch,
@@ -63,11 +73,25 @@ export const App: React.FC = () => {
     );
   }
 
+  // Fail closed: the desktop workspace opens only once the administrator role is confirmed.
+  if (currentView === "MATCH_STUDIO" && isGlobalAdmin) {
+    return (
+      <div className="min-h-screen bg-gray-950 text-gray-100 p-4">
+        <div className="w-full max-w-[1600px] mx-auto">
+          <MatchStudioView />
+        </div>
+      </div>
+    );
+  }
+
   // Authenticated Dashboard & Hub View Router
   return (
     <div className="min-h-screen bg-gray-950 text-gray-100 flex flex-col justify-between p-4">
-      {(currentView === "HUB" || currentView === "AUTH_GATE") && (
-        <MainDashboard onResumeMatch={handleResumeMatch} />
+      {DASHBOARD_VIEWS.has(currentView) && (
+        <MainDashboard
+          onResumeMatch={handleResumeMatch}
+          isGlobalAdmin={isGlobalAdmin}
+        />
       )}
       {currentView === "QUICK_START" && (
         <MatchSetupWizard onQuickStart={handleQuickStart} />

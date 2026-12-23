@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import {
   render,
   screen,
@@ -1309,5 +1309,88 @@ describe("MainDashboard Component", () => {
     );
 
     consoleSpy.mockRestore();
+  });
+
+  describe("Match Studio card", () => {
+    const renderDashboard = async (isGlobalAdmin?: boolean) => {
+      const store = createTestStore();
+      await act(async () => {
+        render(
+          <Provider store={store}>
+            <MainDashboard isGlobalAdmin={isGlobalAdmin} />
+          </Provider>,
+        );
+      });
+      return store;
+    };
+
+    const getCardTitles = () =>
+      screen
+        .getAllByRole("heading", { level: 3 })
+        .map(({ textContent }) => textContent);
+
+    afterEach(() => {
+      vi.unstubAllGlobals();
+    });
+
+    it.each([undefined, false])(
+      "should stay hidden when isGlobalAdmin is %s",
+      async (isGlobalAdmin) => {
+        await renderDashboard(isGlobalAdmin);
+
+        expect(getCardTitles()).toEqual([
+          "Quick Start Match",
+          "My Tracked Matches",
+          "Tournaments",
+        ]);
+      },
+    );
+
+    it("should be the fourth card of a global administrator and open the workspace", async () => {
+      vi.stubGlobal("innerWidth", 1024);
+      const store = await renderDashboard(true);
+      expect(getCardTitles()).toEqual([
+        "Quick Start Match",
+        "My Tracked Matches",
+        "Tournaments",
+        "Match Studio",
+      ]);
+      expect(screen.queryByText("Desktop only")).not.toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole("button", { name: /Match Studio/ }));
+
+      expect(store.getState().navigation.currentView).toBe("MATCH_STUDIO");
+    });
+
+    it("should stay visible while an unfinished match waits", async () => {
+      vi.mocked(checkUnfinishedMatch).mockResolvedValue({
+        id: "m-1",
+        homeTeamId: "team-1",
+        userId: "auth0|user-coach",
+      } as never);
+
+      await renderDashboard(true);
+
+      expect(
+        screen.getByRole("region", { name: "Session Recovery Prompt" }),
+      ).toBeInTheDocument();
+      expect(getCardTitles()).not.toContain("Quick Start Match");
+      expect(
+        screen.getByRole("button", { name: /Match Studio/ }),
+      ).toBeEnabled();
+    });
+
+    it("should be disabled with an explanation below the desktop width", async () => {
+      vi.stubGlobal("innerWidth", 1023);
+      const store = await renderDashboard(true);
+
+      const card = screen.getByRole("button", { name: /Match Studio/ });
+      expect(card).toBeDisabled();
+      expect(card).toHaveTextContent("Desktop only");
+      expect(card).toHaveTextContent("Requires a desktop screen (≥ 1024px)");
+      fireEvent.click(card);
+
+      expect(store.getState().navigation.currentView).toBe("HUB");
+    });
   });
 });

@@ -14,9 +14,12 @@ import {
   StaleUserError,
 } from "../../../services/hydrationService";
 import type { TrackedMatch } from "../../../db/ttaDatabase";
+import { MatchStudioCard } from "./MatchStudioCard";
 
 export interface MainDashboardProps {
   onResumeMatch?: (matchId: string, teamId: string) => Promise<void>;
+  /** Shows the administrator-only Match Studio card; hidden unless explicitly granted. */
+  isGlobalAdmin?: boolean;
 }
 
 interface ActiveOperation {
@@ -33,6 +36,7 @@ const generateToken = (): string =>
 
 export const MainDashboard: React.FC<MainDashboardProps> = ({
   onResumeMatch,
+  isGlobalAdmin = false,
 }) => {
   const dispatch = useDispatch();
   const { user, logout } = useAuth0();
@@ -328,6 +332,12 @@ export const MainDashboard: React.FC<MainDashboardProps> = ({
             lineups.
           </p>
         </button>
+
+        {isGlobalAdmin && (
+          <MatchStudioCard
+            onOpen={() => dispatch(setCurrentView("MATCH_STUDIO"))}
+          />
+        )}
       </div>
     </div>
   );

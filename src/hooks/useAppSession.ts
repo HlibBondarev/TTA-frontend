@@ -17,6 +17,7 @@ import {
   StaleUserError,
 } from "../services/hydrationService";
 import { setTokenGetter } from "../services/tokenService";
+import { useCurrentUserRole } from "./useCurrentUserRole";
 import type { RootState, AppDispatch } from "../store";
 
 const isStaleRecoverySession = (
@@ -100,6 +101,9 @@ export function useAppSession() {
       }
     });
   }, [isLoading, getAccessTokenSilently]);
+
+  // Must stay below the effect above: effects run in order, and the role request needs the token getter.
+  const isGlobalAdmin = useCurrentUserRole(user?.sub);
 
   useEffect(() => {
     if (initStarted.current) return;
@@ -266,6 +270,7 @@ export function useAppSession() {
     loginWithRedirect,
     currentView,
     activeMatchId,
+    isGlobalAdmin,
     handleQuickStart,
     handleStartMatch: handleQuickStart,
     handleResumeMatch,

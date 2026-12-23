@@ -1,5 +1,11 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import {
+  act,
+  render,
+  screen,
+  fireEvent,
+  waitFor,
+} from "@testing-library/react";
 import { Provider } from "react-redux";
 import { configureStore } from "@reduxjs/toolkit";
 import App from "../App";
@@ -18,7 +24,9 @@ import {
   StaleUserError,
 } from "../services/hydrationService";
 import { eventDefinitionService } from "../services/eventDefinitionService";
+import { userService } from "../services/userService";
 import type { RootState } from "../store";
+import type { AppCurrentView } from "../store/slices/navigationSlice";
 
 let mockIsAuthenticated = true;
 let mockUser = { email: "tester@tta.com", sub: "auth0|tester-123" };
@@ -801,5 +809,120 @@ describe("App Bootstrapping Component", () => {
     expect(
       screen.getByRole("button", { name: /Save Preset to Continue/i }),
     ).toBeDefined();
+  });
+
+  describe("Match Studio access", () => {
+    const getCurrentUser = vi.mocked(userService.getCurrentUser);
+    const ADMIN = { isGlobalAdmin: true };
+
+    const renderApp = async (currentView: AppCurrentView = "MATCH_STUDIO") => {
+      const store = createTestStore({ navigation: { currentView } });
+      // React skips an element that is still the same object, so each render needs a new one.
+      const createApp = () => (
+        <Provider store={store}>
+          <App />
+        </Provider>
+      );
+      const { rerender } = render(createApp());
+      await act(async () => {});
+      return () => act(async () => rerender(createApp()));
+    };
+
+    const queryStudio = () =>
+      screen.queryByRole("status", { name: "Local engine status" });
+    const queryHub = () => screen.queryByText("TTA Hub Navigation");
+
+    beforeEach(() => {
+      getCurrentUser.mockReset().mockResolvedValue(ADMIN);
+      // No local engine runs next to the tests.
+      vi.stubGlobal(
+        "fetch",
+        vi.fn().mockRejectedValue(new TypeError("Failed to fetch")),
+      );
+    });
+
+    afterEach(() => {
+      getCurrentUser.mockReset().mockResolvedValue({ isGlobalAdmin: false });
+      vi.unstubAllGlobals();
+    });
+
+    it("should open the workspace in the full desktop width for a global administrator", async () => {
+      await renderApp();
+
+      expect(queryStudio()).toHaveTextContent("Disconnected");
+      expect(queryStudio()?.closest(String.raw`.max-w-\[1600px\]`)).toHaveClass(
+        "w-full",
+        "mx-auto",
+      );
+      expect(queryStudio()?.closest(".max-w-sm")).toBeNull();
+      expect(queryHub()).not.toBeInTheDocument();
+    });
+
+    it.each([{ isGlobalAdmin: false }, {}])(
+      "should show the dashboard instead for the role %o",
+      async (role) => {
+        getCurrentUser.mockResolvedValue(role);
+
+        await renderApp();
+
+        expect(queryHub()).toBeInTheDocument();
+        expect(queryStudio()).not.toBeInTheDocument();
+      },
+    );
+
+    it("should show the dashboard when the role lookup fails", async () => {
+      const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+      getCurrentUser.mockRejectedValue(new Error("Network down"));
+
+      await renderApp();
+
+      expect(queryHub()).toBeInTheDocument();
+      expect(queryStudio()).not.toBeInTheDocument();
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+      warnSpy.mockRestore();
+    });
+
+    it("should stay closed until the role is confirmed", async () => {
+      let confirmRole: (role: typeof ADMIN) => void = () => {};
+      getCurrentUser.mockImplementation(
+        () =>
+          new Promise((resolve) => {
+            confirmRole = resolve;
+          }),
+      );
+      await renderApp();
+      expect(queryHub()).toBeInTheDocument();
+      expect(queryStudio()).not.toBeInTheDocument();
+
+      await act(async () => confirmRole(ADMIN));
+
+      expect(queryStudio()).toBeInTheDocument();
+    });
+
+    it("should close as soon as another account signs in", async () => {
+      const rerenderApp = await renderApp();
+      expect(queryStudio()).toBeInTheDocument();
+
+      getCurrentUser.mockResolvedValue({ isGlobalAdmin: false });
+      mockUser = { email: "coach@tta.com", sub: "auth0|coach-1" };
+      await rerenderApp();
+
+      expect(queryStudio()).not.toBeInTheDocument();
+      expect(queryHub()).toBeInTheDocument();
+    });
+
+    it("should lead from the hub card to the workspace and back", async () => {
+      await renderApp("HUB");
+
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: /Match Studio/ }));
+      });
+      expect(queryStudio()).toBeInTheDocument();
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: /Back to Menu/ }));
+      });
+
+      expect(queryHub()).toBeInTheDocument();
+    });
   });
 });
