@@ -56,6 +56,17 @@ const HINT_BY_KIND: Readonly<Partial<Record<StudioEngineErrorKind, string>>> = {
     "Check the configuration of the local service, for example its GEMINI_API_KEY, and try again.",
 };
 
+const isLocationPart = (part: unknown): part is string | number =>
+  typeof part === "string" || typeof part === "number";
+
+const isValidationEntry = (entry: unknown): entry is ValidationErrorEntry => {
+  if (typeof entry !== "object" || entry === null) return false;
+  const { loc = [], msg = "" }: { loc?: unknown; msg?: unknown } = entry;
+  return (
+    Array.isArray(loc) && loc.every(isLocationPart) && typeof msg === "string"
+  );
+};
+
 /** `["body", "periodClips", 0, "localPath"]` becomes `periodClips[0].localPath`. */
 const formatLocation = (location: readonly (string | number)[]): string =>
   location
@@ -73,9 +84,9 @@ const formatValidationEntry = ({
   return location ? `${location}: ${message}` : message;
 };
 
-const formatValidationErrors = (
-  entries: readonly ValidationErrorEntry[],
-): string => {
+/** Returns an empty text for a malformed list, so that the caller names the status instead. */
+const formatValidationErrors = (entries: readonly unknown[]): string => {
+  if (!entries.every(isValidationEntry)) return "";
   const listed = entries
     .slice(0, MAX_LISTED_ERRORS)
     .map((entry) => formatValidationEntry(entry))
@@ -91,9 +102,7 @@ export const describeErrorDetail = (body: unknown): string => {
   }
   const { detail } = body;
   if (typeof detail === "string") return detail.trim();
-  return Array.isArray(detail)
-    ? formatValidationErrors(detail as ValidationErrorEntry[])
-    : "";
+  return Array.isArray(detail) ? formatValidationErrors(detail) : "";
 };
 
 const endSentence = (text: string): string =>

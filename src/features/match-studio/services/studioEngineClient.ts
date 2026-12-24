@@ -163,8 +163,9 @@ const sendRequest = async (
     });
     return await readAnswer(response, baseUrl);
   } catch (err) {
-    if (err instanceof StudioEngineError) throw err;
+    // A cancelled read of an error body still ends with a status error, so the signal goes first.
     signal?.throwIfAborted();
+    if (err instanceof StudioEngineError) throw err;
     throw hasTimedOut
       ? createTimeoutError(timeoutMs)
       : createNetworkError(baseUrl);

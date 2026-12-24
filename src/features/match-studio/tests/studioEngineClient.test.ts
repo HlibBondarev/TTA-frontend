@@ -208,6 +208,21 @@ describe("studio engine failures", () => {
     },
   );
 
+  it.each([
+    [[null]],
+    [[{ loc: null, msg: "Field required" }]],
+    [[{ loc: ["header"], msg: 42 }]],
+  ])("still recognizes a refused key with the details %j", async (detail) => {
+    answerWith(401, { detail });
+
+    await expect(createClient().listProjects()).rejects.toMatchObject({
+      kind: "auth",
+      status: 401,
+    });
+
+    expect(onReachability).toHaveBeenCalledExactlyOnceWith("auth_error");
+  });
+
   it("survives an error page that is no JSON", async () => {
     fetchMock.mockResolvedValueOnce(
       new Response("<html>Bad gateway</html>", { status: 502 }),
@@ -299,6 +314,39 @@ describe("studio engine time limits", () => {
     expect(fetchMock.mock.calls[0][1]?.signal?.aborted).toBe(true);
     expect(onReachability).not.toHaveBeenCalled();
   });
+
+  it.each([401, 500])(
+    "keeps the abort reason while the body of HTTP %d is read",
+    async (status) => {
+      const response = new Response(null, { status });
+      const readBody = vi.spyOn(response, "text");
+      fetchMock.mockImplementationOnce((_url, init) => {
+        readBody.mockImplementationOnce(
+          () =>
+            new Promise((_resolve, reject) => {
+              init?.signal?.addEventListener("abort", () =>
+                reject(new DOMException("Aborted", "AbortError")),
+              );
+            }),
+        );
+        return Promise.resolve(response);
+      });
+      const controller = new AbortController();
+      const reason = new Error("Cancelled by the user.");
+      const settled = vi.fn();
+      const request = createClient()
+        .listProjects({ signal: controller.signal })
+        .catch(settled);
+      await vi.waitFor(() => expect(readBody).toHaveBeenCalled());
+
+      controller.abort(reason);
+      await request;
+
+      expect(settled.mock.calls).toEqual([[reason]]);
+      expect(settled.mock.calls[0][0]).toBe(reason);
+      expect(onReachability).not.toHaveBeenCalled();
+    },
+  );
 
   it("does not send a request that is already cancelled", async () => {
     await expect(

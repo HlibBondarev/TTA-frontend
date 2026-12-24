@@ -44,6 +44,17 @@ describe("describeErrorDetail", () => {
     expect(describeErrorDetail({ detail: [{}] })).toBe("invalid value");
   });
 
+  it.each([
+    { detail: [null] },
+    { detail: ["text"] },
+    { detail: [{ loc: null, msg: "Field required" }] },
+    { detail: [{ loc: ["body", null], msg: "Field required" }] },
+    { detail: [{ loc: ["body"], msg: 42 }] },
+    { detail: [{ loc: ["body"], msg: "Field required" }, null] },
+  ])("finds no message in the malformed list %j", (body) => {
+    expect(describeErrorDetail(body)).toBe("");
+  });
+
   it.each([undefined, null, "text", {}, { detail: 42 }])(
     "finds no message in %j",
     (body) => {
@@ -78,6 +89,19 @@ describe("createResponseError", () => {
       status,
       kind,
       message,
+    });
+  });
+
+  it.each<[number, StudioEngineErrorKind]>([
+    [401, "auth"],
+    [422, "validation"],
+  ])("keeps HTTP %d when the details are malformed", (status, kind) => {
+    expect(createResponseError(status, { detail: [null] })).toMatchObject({
+      status,
+      kind,
+      message: expect.stringContaining(
+        `The local engine answered with HTTP ${status}.`,
+      ),
     });
   });
 

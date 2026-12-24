@@ -23,13 +23,18 @@ const createClockIssue = (
 ): ProtocolValidationIssue =>
   createRowIssue(event, code, reason, { checksum: CHECKSUM });
 
+const isPeriodOfMatch = (periodNumber: number, lastPeriod: number): boolean =>
+  Number.isInteger(periodNumber) &&
+  periodNumber >= 1 &&
+  periodNumber <= lastPeriod;
+
 const describePeriodProblem = (
   event: ParsedProtocolEvent,
   previous: ParsedProtocolEvent | undefined,
   lastPeriod: number,
 ): string | null => {
   const { periodNumber } = event;
-  if (periodNumber < 1 || periodNumber > lastPeriod) {
+  if (!isPeriodOfMatch(periodNumber, lastPeriod)) {
     return `period ${periodNumber} is not a period of this match`;
   }
   return previous && periodNumber < previous.periodNumber

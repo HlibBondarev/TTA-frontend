@@ -6,16 +6,29 @@ export interface StudioConnection {
   isKeyRemembered: boolean;
 }
 
+/**
+ * Stored form of the key. Tabs share the address but not a session key, so every key names the
+ * engine it was saved for and is never offered to another one.
+ */
+type StoredApiKey = Pick<StudioConnection, "apiKey" | "baseUrl">;
+
 type StorageArea = "localStorage" | "sessionStorage";
 
 const LOCAL_ENGINE_URL = "http://127.0.0.1:8000";
 const ENGINE_URL_ITEM = "tta-match-studio-engine-url";
 const API_KEY_ITEM = "tta-match-studio-api-key";
-const HTTP_PROTOCOLS: ReadonlySet<string> = new Set(["http:", "https:"]);
+/** Hosts of this computer, as `URL.hostname` spells them. */
+const LOOPBACK_HOSTS: ReadonlySet<string> = new Set([
+  "localhost",
+  "127.0.0.1",
+  "[::1]",
+]);
 /** Browsers refuse other characters in a header value. */
 const HEADER_VALUE_PATTERN = /^[\x20-\x7E]*$/;
 
-export const INVALID_ENGINE_URL_MESSAGE = `Enter a full http:// or https:// address, for example ${LOCAL_ENGINE_URL}.`;
+export const INVALID_ENGINE_URL_MESSAGE =
+  "Enter a full address: http:// for a local loopback address (localhost, 127.0.0.1 or [::1]) " +
+  `or https:// for a remote one, for example ${LOCAL_ENGINE_URL}.`;
 export const INVALID_API_KEY_MESSAGE =
   "The API key may contain only Latin letters, digits and common symbols.";
 
@@ -60,13 +73,19 @@ const trimTrailingSlashes = (value: string): string => {
   return value.slice(0, end);
 };
 
+/** The API key must not cross a network unencrypted, so plain HTTP is only for this computer. */
+const isSafeForApiKey = ({ protocol, hostname }: URL): boolean =>
+  protocol === "https:" ||
+  (protocol === "http:" && LOOPBACK_HOSTS.has(hostname));
+
 /**
  * Validates an engine address and strips trailing slashes, query and hash.
- * Returns `null` unless it is an `http:` or `https:` URL without embedded credentials.
+ * Returns `null` unless it is an `https:` URL, or an `http:` URL of a loopback host, without
+ * embedded credentials.
  */
 export const normalizeEngineUrl = (value: string): string | null => {
   const url = parseUrl(value);
-  if (!url || !HTTP_PROTOCOLS.has(url.protocol)) return null;
+  if (!url || !isSafeForApiKey(url)) return null;
   if (url.username || url.password) return null;
   return trimTrailingSlashes(`${url.origin}${url.pathname}`);
 };
@@ -82,15 +101,43 @@ export const getDefaultEngineUrl = (): string => {
   return normalizeEngineUrl(configuredUrl) ?? LOCAL_ENGINE_URL;
 };
 
+const isStoredApiKey = (value: unknown): value is StoredApiKey => {
+  if (typeof value !== "object" || value === null) return false;
+  const { apiKey, baseUrl }: { apiKey?: unknown; baseUrl?: unknown } = value;
+  return typeof apiKey === "string" && typeof baseUrl === "string";
+};
+
+const parseStoredApiKey = (item: string): StoredApiKey | null => {
+  try {
+    const value: unknown = JSON.parse(item);
+    return isStoredApiKey(value) ? value : null;
+  } catch {
+    // The message of a parse error quotes the item, so it must not reach the log.
+    return null;
+  }
+};
+
+/** Returns the key of a storage area, or an empty one unless it was saved for this engine. */
+const readApiKey = (area: StorageArea, baseUrl: string): string => {
+  const stored = parseStoredApiKey(readItem(area, API_KEY_ITEM) ?? "");
+  return stored && normalizeEngineUrl(stored.baseUrl) === baseUrl
+    ? stored.apiKey
+    : "";
+};
+
+const serializeApiKey = ({ apiKey, baseUrl }: StoredApiKey): string =>
+  apiKey ? JSON.stringify({ apiKey, baseUrl }) : "";
+
+/** Loads the saved address with the key that belongs to it, if this browser has one. */
 export const loadStudioConnection = (): StudioConnection => {
   const storedUrl = readItem("localStorage", ENGINE_URL_ITEM);
   const baseUrl = normalizeEngineUrl(storedUrl ?? "") ?? getDefaultEngineUrl();
 
-  const sessionKey = readItem("sessionStorage", API_KEY_ITEM);
+  const sessionKey = readApiKey("sessionStorage", baseUrl);
   if (sessionKey) {
     return { baseUrl, apiKey: sessionKey, isKeyRemembered: false };
   }
-  const rememberedKey = readItem("localStorage", API_KEY_ITEM) ?? "";
+  const rememberedKey = readApiKey("localStorage", baseUrl);
   return {
     baseUrl,
     apiKey: rememberedKey,
@@ -98,7 +145,7 @@ export const loadStudioConnection = (): StudioConnection => {
   };
 };
 
-/** Removes the key from every storage of this browser. */
+/** Removes the key, together with the address it is bound to, from every storage of this browser. */
 export const clearStoredApiKey = (): void => {
   writeItem("sessionStorage", API_KEY_ITEM, "");
   writeItem("localStorage", API_KEY_ITEM, "");
@@ -112,6 +159,6 @@ export const saveStudioConnection = (connection: StudioConnection): void => {
   writeItem(
     connection.isKeyRemembered ? "localStorage" : "sessionStorage",
     API_KEY_ITEM,
-    connection.apiKey,
+    serializeApiKey(connection),
   );
 };

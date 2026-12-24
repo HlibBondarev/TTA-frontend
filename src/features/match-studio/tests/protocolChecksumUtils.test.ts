@@ -261,6 +261,25 @@ describe("protocol issues caused by a row", () => {
     );
   });
 
+  it.each([1.5, Number.NaN])(
+    "reports %d as a period that no match has",
+    (periodNumber) => {
+      const card = { ...PROTOCOL_ROWS[5], periodNumber, clock: null };
+
+      const protocol = revalidate([
+        ...PROTOCOL_ROWS.slice(0, 4),
+        card,
+        ...PROTOCOL_ROWS.slice(4),
+      ]);
+
+      expect(describeIssues(protocol)).toEqual([
+        `error clock_monotonic [4] Row 4: period ${periodNumber} is not a period of this match.`,
+      ]);
+      expect(protocol.validation.issues[0].code).toBe("PERIOD_SEQUENCE_INVALID");
+      expect(getRow(protocol, 4).needsReview).toBe(true);
+    },
+  );
+
   it("reports one misread score only once", () => {
     const protocol = revalidate(changeRows({ 0: { runningScore: "7-0" } }));
 
