@@ -117,14 +117,14 @@ const ProjectRow: React.FC<ProjectRowProps> = ({
 
 interface ProjectsTableProps {
   projects: readonly StudioProjectSummary[];
-  deletingId: string | null;
+  deletingIds: ReadonlySet<string>;
   onOpen: (projectId: string) => void;
   onDelete: (project: StudioProjectSummary) => void;
 }
 
 const ProjectsTable: React.FC<ProjectsTableProps> = ({
   projects,
-  deletingId,
+  deletingIds,
   onOpen,
   onDelete,
 }) => (
@@ -143,7 +143,7 @@ const ProjectsTable: React.FC<ProjectsTableProps> = ({
           <ProjectRow
             key={project.projectId}
             project={project}
-            isDeleting={deletingId === project.projectId}
+            isDeleting={deletingIds.has(project.projectId)}
             onOpen={() => onOpen(project.projectId)}
             onDelete={() => onDelete(project)}
           />
@@ -164,7 +164,7 @@ export const ProjectsHub: React.FC<ProjectsHubProps> = ({
   onOpenProject,
 }) => {
   const confirm = useStudioConfirm();
-  const { projects, deletingId, deleteError, deleteProject } =
+  const { projects, deletingIds, deleteError, deleteProject } =
     useStudioProjects(client);
   const [isCreatorOpen, setIsCreatorOpen] = useState(false);
 
@@ -224,7 +224,7 @@ export const ProjectsHub: React.FC<ProjectsHubProps> = ({
         {projects.data && projects.data.length > 0 && (
           <ProjectsTable
             projects={projects.data}
-            deletingId={deletingId}
+            deletingIds={deletingIds}
             onOpen={onOpenProject}
             onDelete={requestDelete}
           />

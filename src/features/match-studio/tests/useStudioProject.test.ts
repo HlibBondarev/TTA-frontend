@@ -1,6 +1,10 @@
 import { act, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { useStudioProject } from "../hooks/useStudioProject";
+import {
+  useStudioProject,
+  type StudioProjectAction,
+  type UseStudioProjectResult,
+} from "../hooks/useStudioProject";
 import { StudioEngineError } from "../services/studioEngineError";
 import type { StudioProject } from "../types/studioEngineTypes";
 import {
@@ -25,6 +29,27 @@ const createStitching = (progressPercent: number): StudioProject =>
   createProject({
     stitchState: createStitchState({ status: "processing", progressPercent }),
   });
+
+const ANALYZING = createProject({
+  stitchState: createStitchedState(),
+  analysisState: createAnalysisState({ status: "queued" }),
+});
+const NO_ANSWER = new StudioEngineError("No answer.", "timeout");
+const NO_CONNECTION = new StudioEngineError("Cannot reach it.", "network");
+
+type JobAction = Exclude<StudioProjectAction, "save">;
+
+const runJobAction = (
+  studio: UseStudioProjectResult,
+  action: JobAction,
+): Promise<void> =>
+  action === "startAnalysis"
+    ? studio.startAnalysis({
+        skipPass2: false,
+        homeCapColorHint: null,
+        period1HomeDefendedSide: null,
+      })
+    : studio[action]();
 
 const passTime = (milliseconds = 0) =>
   act(() => vi.advanceTimersByTimeAsync(milliseconds));
@@ -134,6 +159,56 @@ describe("useStudioProject: editing", () => {
       homeCaptainLineupId: HOME_CAPTAIN,
       guestCaptainLineupId: GUEST_CAPTAIN,
     });
+  });
+
+  it("stays unsaved while a save may still store a value that was taken back", async () => {
+    const { result } = await openProject();
+    const answer = holdNext(client.updateProject);
+    act(() => result.current.edit({ homeCaptainLineupId: HOME_CAPTAIN }));
+    act(() => void result.current.save());
+
+    act(() => result.current.edit({ homeCaptainLineupId: null }));
+    expect(result.current.project?.homeCaptainLineupId).toBeNull();
+    expect(result.current.isDirty).toBe(true);
+    await answer(createProject({ homeCaptainLineupId: HOME_CAPTAIN }));
+
+    expect(result.current).toMatchObject({
+      pendingAction: null,
+      isDirty: true,
+      project: { homeCaptainLineupId: null },
+    });
+  });
+
+  it("ignores a read that started while the save was running", async () => {
+    const { result } = await openProject();
+    const answerSave = holdNext(client.updateProject);
+    const answerRead = holdNext(client.getProject);
+    act(() => result.current.edit({ homeCaptainLineupId: HOME_CAPTAIN }));
+    act(() => void result.current.save());
+    act(() => result.current.reload());
+    expect(client.getProject).toHaveBeenCalledTimes(2);
+
+    await answerSave(createProject({ homeCaptainLineupId: HOME_CAPTAIN }));
+    await answerRead(createProject());
+
+    expect(result.current.project?.homeCaptainLineupId).toBe(HOME_CAPTAIN);
+    expect(result.current.isDirty).toBe(false);
+  });
+
+  it("finds out what a save without an answer has stored", async () => {
+    const { result } = await openProject();
+    client.updateProject.mockRejectedValueOnce(NO_ANSWER);
+    client.getProject.mockResolvedValue(
+      createProject({ homeCaptainLineupId: HOME_CAPTAIN }),
+    );
+    act(() => result.current.edit({ homeCaptainLineupId: HOME_CAPTAIN }));
+
+    await act(() => result.current.save());
+    await passTime();
+    expect(result.current.isDirty).toBe(false);
+
+    act(() => result.current.edit({ homeCaptainLineupId: null }));
+    expect(result.current.isDirty).toBe(true);
   });
 
   it("keeps the edits when a save fails", async () => {
@@ -333,6 +408,90 @@ describe("useStudioProject: jobs", () => {
         message: "The stitch has already ended.",
       },
     });
+  });
+
+  it.each<[JobAction, Error, StudioProject]>([
+    ["startStitch", NO_ANSWER, createStitching(0)],
+    ["startStitch", NO_CONNECTION, createStitching(0)],
+    ["startAnalysis", NO_ANSWER, ANALYZING],
+    ["startAnalysis", NO_CONNECTION, ANALYZING],
+    ["startAnalysis", new StudioEngineError("Failed.", "server", 500), ANALYZING],
+    ["startAnalysis", new Error("Unexpected."), ANALYZING],
+  ])(
+    "follows the job that %s has started although it failed with %s",
+    async (action, error, started) => {
+      const { result } = await openProject();
+      client[action].mockRejectedValueOnce(error);
+      client.getProject.mockResolvedValue(started);
+
+      await act(() => runJobAction(result.current, action));
+      await passTime();
+      expect(result.current).toMatchObject({
+        project: started,
+        syncError: null,
+        failure: { action, message: error.message },
+      });
+
+      await passTime(POLL_INTERVAL_MS);
+      expect(client.getProject).toHaveBeenCalledTimes(3);
+      expect(client[action]).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it.each<[JobAction, StudioProject]>([
+    ["startStitch", createStitching(0)],
+    ["startAnalysis", ANALYZING],
+  ])(
+    "offers a retry until the outcome of %s is known, but never repeats it",
+    async (action, started) => {
+      const { result } = await openProject();
+      client[action].mockRejectedValueOnce(NO_ANSWER);
+      client.getProject.mockRejectedValueOnce(NO_CONNECTION);
+
+      await act(() => runJobAction(result.current, action));
+      await passTime(POLL_INTERVAL_MS * 5);
+      expect(result.current).toMatchObject({
+        syncError: "Cannot reach it.",
+        failure: { action },
+      });
+
+      client.getProject.mockResolvedValue(started);
+      act(() => result.current.reload());
+      await passTime();
+
+      expect(result.current).toMatchObject({ project: started, syncError: null });
+      expect(client[action]).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it.each(["cancelStitch", "cancelAnalysis"] as const)(
+    "reads the project again when %s gets no answer",
+    async (action) => {
+      const { result } = await openProject(createStitching(10));
+      client[action].mockRejectedValueOnce(NO_ANSWER);
+      const cancelled = createProject({
+        stitchState: createStitchState({ status: "cancelled" }),
+      });
+      client.getProject.mockResolvedValue(cancelled);
+
+      await act(() => result.current[action]());
+      await passTime();
+
+      expect(result.current.project).toEqual(cancelled);
+    },
+  );
+
+  it("does not read the project again after a clear refusal", async () => {
+    const { result } = await openProject();
+    client.startAnalysis.mockRejectedValueOnce(
+      new StudioEngineError("No Gemini key.", "unavailable", 503),
+    );
+
+    await act(() => runJobAction(result.current, "startAnalysis"));
+    await passTime();
+
+    expect(result.current.failure?.message).toBe("No Gemini key.");
+    expect(client.getProject).toHaveBeenCalledTimes(1);
   });
 
   it("drops the last failure when another action starts", async () => {

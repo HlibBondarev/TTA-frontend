@@ -27,6 +27,8 @@ const connection = {
   apiKey: "test-key",
   isKeyRemembered: false,
 };
+const OTHER_URL = "http://127.0.0.1:9000";
+const KEY_CLEARED_NOTE = /The API key was cleared because the engine URL changed/;
 const handlers = { onSave: vi.fn(), onClearKey: vi.fn(), onClose: vi.fn() };
 
 let client: EngineClientMock;
@@ -163,6 +165,102 @@ describe("EngineSettingsDialog", () => {
       screen.getByRole("button", { name: "Test Connection" }),
     ).toBeEnabled();
   });
+
+  it("shows an engine without a working Studio API as a failure", async () => {
+    client.listProjects.mockRejectedValue(
+      new StudioEngineError("The Studio API is off.", "unavailable", 503),
+    );
+    renderDialog();
+
+    await clickButtonAndSettle("Test Connection");
+
+    expect(screen.getByRole("alert")).toHaveTextContent("The Studio API is off.");
+  });
+
+  it("never sends the key of one engine to another one", async () => {
+    renderDialog({ connection: { ...connection, isKeyRemembered: true } });
+
+    changeField("Engine URL", OTHER_URL);
+    expect(screen.getByLabelText("API Key")).toHaveValue("");
+    expect(screen.getByLabelText("Remember on this device")).not.toBeChecked();
+    expect(screen.getByText(KEY_CLEARED_NOTE)).toBeInTheDocument();
+    await clickButtonAndSettle("Test Connection");
+    clickButton("Save Settings");
+
+    expect(createStudioEngineClient).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ baseUrl: OTHER_URL, apiKey: "" }),
+    );
+    expect(handlers.onSave).toHaveBeenCalledExactlyOnceWith({
+      baseUrl: OTHER_URL,
+      apiKey: "",
+      isKeyRemembered: false,
+    });
+  });
+
+  it("accepts a new key for the new address", () => {
+    renderDialog();
+    changeField("Engine URL", OTHER_URL);
+
+    changeField("API Key", "new-key");
+    expect(screen.queryByText(KEY_CLEARED_NOTE)).not.toBeInTheDocument();
+    clickButton("Save Settings");
+
+    expect(handlers.onSave).toHaveBeenCalledExactlyOnceWith({
+      baseUrl: OTHER_URL,
+      apiKey: "new-key",
+      isKeyRemembered: false,
+    });
+  });
+
+  it("clears a key that was entered before the address changed again", () => {
+    renderDialog();
+    changeField("Engine URL", OTHER_URL);
+    changeField("API Key", "new-key");
+
+    changeField("Engine URL", connection.baseUrl);
+
+    expect(screen.getByLabelText("API Key")).toHaveValue("");
+    expect(screen.getByText(KEY_CLEARED_NOTE)).toBeInTheDocument();
+  });
+
+  it("keeps the key while the address still means the same engine", () => {
+    renderDialog();
+
+    changeField("Engine URL", ` ${connection.baseUrl}/ `);
+
+    expect(screen.getByLabelText("API Key")).toHaveValue(connection.apiKey);
+    expect(screen.queryByText(KEY_CLEARED_NOTE)).not.toBeInTheDocument();
+  });
+
+  it("does not mention a key when none was entered", () => {
+    renderDialog({ connection: { ...connection, apiKey: "" } });
+
+    changeField("Engine URL", OTHER_URL);
+
+    expect(screen.queryByText(KEY_CLEARED_NOTE)).not.toBeInTheDocument();
+  });
+
+  it.each([
+    ["drops the stored key", connection.apiKey, ""],
+    ["keeps an entered key", "new-key", "new-key"],
+  ])(
+    "%s when another tab removes it meanwhile",
+    (_name, enteredKey, expected) => {
+      const { rerender } = renderDialog();
+      changeField("API Key", enteredKey);
+
+      rerender(
+        <EngineSettingsDialog
+          isOpen
+          connection={{ ...connection, apiKey: "" }}
+          isUrlLocked={false}
+          {...handlers}
+        />,
+      );
+
+      expect(screen.getByLabelText("API Key")).toHaveValue(expected);
+    },
+  );
 
   it("clears the key at once", () => {
     renderDialog({ connection: { ...connection, isKeyRemembered: true } });

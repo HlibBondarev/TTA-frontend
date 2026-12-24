@@ -4,6 +4,7 @@ import { ProjectsHub } from "../components/ProjectsHub";
 import { StudioConfirmProvider } from "../components/StudioConfirmProvider";
 import { sportService } from "../../../services/sportService";
 import { tournamentService } from "../../../services/tournamentService";
+import { formatMatchSchedule } from "../../tournaments/utils/tournamentHelpers";
 import type { StudioProjectSummary } from "../types/studioEngineTypes";
 import {
   createEngineClientMock,
@@ -63,7 +64,9 @@ describe("ProjectsHub", () => {
     const row = getProjectRow();
     expect(row.getByText("Match #17")).toBeInTheDocument();
     expect(row.getByText("Sample Cup")).toBeInTheDocument();
-    expect(row.getByText(/Dec 5, 2026/)).toBeInTheDocument();
+    expect(
+      row.getByText(formatMatchSchedule(createSummary().scheduledAt)),
+    ).toBeInTheDocument();
     expect(row.getByText("Dual-Team")).toBeInTheDocument();
     expect(row.getByRole("cell", { name: "3" })).toBeInTheDocument();
     expect(row.getByText("No protocol")).toBeInTheDocument();
@@ -162,6 +165,33 @@ describe("ProjectsHub", () => {
     );
     expect(screen.getByText("Lions vs Sharks")).toBeInTheDocument();
     expect(client.listProjects).toHaveBeenCalledTimes(2);
+  });
+
+  it("locks every project until its own deletion is settled", async () => {
+    const rejections: ((err: Error) => void)[] = [];
+    client.deleteProject.mockImplementation(
+      () => new Promise((_resolve, reject) => rejections.push(reject)),
+    );
+    await renderHub([
+      createSummary(),
+      createSummary({ projectId: "second", homeTeamName: "Bears" }),
+    ]);
+    const getOpenButton = (team: string) =>
+      screen.getByRole("button", { name: `Open ${team} vs Sharks` });
+
+    for (const team of ["Lions", "Bears"]) {
+      clickButton(`Delete ${team} vs Sharks`);
+      await clickButtonAndSettle("Delete Project");
+    }
+    expect(getOpenButton("Lions")).toBeDisabled();
+    expect(getOpenButton("Bears")).toBeDisabled();
+
+    await act(async () => rejections[0](new Error("Still running.")));
+    expect(getOpenButton("Lions")).toBeEnabled();
+    expect(getOpenButton("Bears")).toBeDisabled();
+
+    await act(async () => rejections[1](new Error("Still running.")));
+    expect(getOpenButton("Bears")).toBeEnabled();
   });
 
   it("opens and closes the project creator", async () => {

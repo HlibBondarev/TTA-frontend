@@ -57,7 +57,9 @@ export const checkStudioEngine = async (
     return { reachability: "connected", message };
   } catch (err) {
     return {
-      reachability: getReachability(err) ?? "disconnected",
+      // Only a listed project proves that the key and the Studio API work.
+      reachability:
+        getReachability(err) === "auth_error" ? "auth_error" : "disconnected",
       message: getErrorMessage(err, CHECK_FAILED_MESSAGE),
     };
   }

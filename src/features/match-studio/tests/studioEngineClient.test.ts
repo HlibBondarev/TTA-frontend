@@ -190,9 +190,13 @@ describe("studio engine requests", () => {
 
 describe("studio engine failures", () => {
   it.each([
-    [401, "Invalid or missing X-Internal-Api-Key.", "auth", "auth_error"],
-    [409, "The project is being stitched.", "conflict", "connected"],
-    [503, "GEMINI_API_KEY is not configured.", "unavailable", "connected"],
+    [401, "Invalid or missing X-Internal-Api-Key.", "auth", ["auth_error"]],
+    [409, "The project is being stitched.", "conflict", ["connected"]],
+    [422, "The path must not be blank.", "validation", ["connected"]],
+    // These do not prove that the Studio API works and accepts the key.
+    [404, "Not Found", "not_found", []],
+    [500, "Internal Server Error", "server", []],
+    [503, "GEMINI_API_KEY is not configured.", "unavailable", []],
   ])(
     "reports HTTP %d with the message of the engine",
     async (status, detail, kind, reachability) => {
@@ -204,7 +208,7 @@ describe("studio engine failures", () => {
         message: expect.stringContaining(detail),
       });
 
-      expect(onReachability).toHaveBeenCalledExactlyOnceWith(reachability);
+      expect(onReachability.mock.calls.flat()).toEqual(reachability);
     },
   );
 

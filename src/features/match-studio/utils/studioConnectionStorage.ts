@@ -151,6 +151,14 @@ export const clearStoredApiKey = (): void => {
   writeItem("localStorage", API_KEY_ITEM, "");
 };
 
+/**
+ * Tells whether another tab has removed the remembered key. The storage itself decides, because
+ * saving a key again also removes the old one first.
+ */
+export const isRememberedKeyRemoved = ({ key }: StorageEvent): boolean =>
+  (key === null || key === API_KEY_ITEM) &&
+  readItem("localStorage", API_KEY_ITEM) === null;
+
 /** Saves the address for good, and the key in the storage that the user has chosen. */
 export const saveStudioConnection = (connection: StudioConnection): void => {
   writeItem("localStorage", ENGINE_URL_ITEM, connection.baseUrl);

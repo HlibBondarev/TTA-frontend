@@ -17,6 +17,8 @@ import { FIELD_CLASS, StudioButton, StudioNotice } from "./StudioControls";
 
 const TITLE_ID = "studio-engine-settings-title";
 const LABEL_CLASS = "block text-[11px] font-semibold text-gray-400";
+const KEY_DROPPED_MESSAGE =
+  "The API key was cleared because the engine URL changed. Enter the key of the engine at the new address.";
 
 export interface EngineSettingsDialogProps {
   isOpen: boolean;
@@ -43,6 +45,20 @@ const EngineSettingsForm: React.FC<
   Omit<EngineSettingsDialogProps, "isOpen">
 > = ({ connection, isUrlLocked, onSave, onClearKey, onClose }) => {
   const [draft, setDraft] = useState(connection);
+  // Engine that the entered key belongs to; the key is never sent to another one.
+  const [keyUrl, setKeyUrl] = useState(() =>
+    normalizeEngineUrl(connection.baseUrl),
+  );
+  const [isKeyDropped, setIsKeyDropped] = useState(false);
+  const [storedKey, setStoredKey] = useState(connection.apiKey);
+  if (storedKey !== connection.apiKey) {
+    // Another tab has cleared the key, so an unchanged copy in the form must go as well.
+    setStoredKey(connection.apiKey);
+    if (draft.apiKey === storedKey) {
+      const { apiKey, isKeyRemembered } = connection;
+      setDraft((current) => ({ ...current, apiKey, isKeyRemembered }));
+    }
+  }
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [checkResult, setCheckResult] = useState<EngineCheckResult | null>(
     null,
@@ -61,6 +77,21 @@ const EngineSettingsForm: React.FC<
     setCheckResult(null);
     setErrorMessage(null);
     setDraft((current) => ({ ...current, ...changes }));
+  };
+
+  const changeUrl = (baseUrl: string) => {
+    if (draft.apiKey && normalizeEngineUrl(baseUrl) !== keyUrl) {
+      change({ baseUrl, apiKey: "", isKeyRemembered: false });
+      setIsKeyDropped(true);
+    } else {
+      change({ baseUrl });
+    }
+  };
+
+  const changeKey = (apiKey: string) => {
+    change({ apiKey });
+    setKeyUrl(normalizeEngineUrl(draft.baseUrl));
+    setIsKeyDropped(false);
   };
 
   /** Runs an action with the entered settings, or explains what is wrong with them. */
@@ -91,6 +122,7 @@ const EngineSettingsForm: React.FC<
 
   const clearKey = () => {
     change({ apiKey: "", isKeyRemembered: false });
+    setIsKeyDropped(false);
     onClearKey();
   };
 
@@ -116,7 +148,7 @@ const EngineSettingsForm: React.FC<
           spellCheck={false}
           value={draft.baseUrl}
           disabled={isUrlLocked}
-          onChange={(event) => change({ baseUrl: event.target.value })}
+          onChange={(event) => changeUrl(event.target.value)}
           className={FIELD_CLASS}
         />
         {isUrlLocked && (
@@ -136,7 +168,7 @@ const EngineSettingsForm: React.FC<
             type="password"
             autoComplete="off"
             value={draft.apiKey}
-            onChange={(event) => change({ apiKey: event.target.value })}
+            onChange={(event) => changeKey(event.target.value)}
             className={FIELD_CLASS}
           />
           <StudioButton
@@ -148,6 +180,9 @@ const EngineSettingsForm: React.FC<
             Clear Key
           </StudioButton>
         </div>
+        {isKeyDropped && (
+          <StudioNotice tone="warning">{KEY_DROPPED_MESSAGE}</StudioNotice>
+        )}
         <p className="text-[11px] text-gray-500">
           The INTERNAL_API_KEY of the local service. It stays in this browser and
           is sent only to the address above.

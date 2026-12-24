@@ -9,6 +9,7 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ProjectWorkspace } from "../components/ProjectWorkspace";
 import { StudioConfirmProvider } from "../components/StudioConfirmProvider";
+import { formatMatchSchedule } from "../../tournaments/utils/tournamentHelpers";
 import type { StudioProject } from "../types/studioEngineTypes";
 import {
   createAnalysisState,
@@ -71,8 +72,12 @@ describe("ProjectWorkspace", () => {
       PROJECT_ID,
       expect.anything(),
     );
+    // The schedule is shown in the time zone of the computer.
+    const { scheduledAt } = createProject().studioSnapshot.match;
     expect(
-      screen.getByText(/^Sample Cup · Match #17 · Dec 5, 2026.* · Dual-Team$/),
+      screen.getByText(
+        `Sample Cup · Match #17 · ${formatMatchSchedule(scheduledAt)} · Dual-Team`,
+      ),
     ).toBeInTheDocument();
     expect(
       screen.getByRole("region", { name: "Period Clips" }),

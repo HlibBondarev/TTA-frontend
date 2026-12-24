@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import { KeyPlayersPanel } from "../components/KeyPlayersPanel";
 import type { StudioProject } from "../types/studioEngineTypes";
 import {
+  createClip,
   createProject,
   createSnapshot,
   getLineupId,
@@ -106,6 +107,41 @@ describe("KeyPlayersPanel", () => {
           guestGoalkeeperLineupId: null,
         },
       },
+    });
+  });
+
+  describe("with a clip of the shootout", () => {
+    const { sportConfiguration } = createSnapshot();
+    const project = createProject({
+      studioSnapshot: createSnapshot({
+        sportConfiguration: { ...sportConfiguration, periodsCount: 4 },
+      }),
+      periodClips: [createClip(1, 0), createClip(5, 0)],
+    });
+
+    it("offers the goalkeepers of period 5 as well", () => {
+      renderPanel(project);
+      expect(
+        screen
+          .getAllByRole("group", { name: /^Period/ })
+          .map((group) => group.querySelector("legend")?.textContent),
+      ).toEqual(["Period 1", "Period 2", "Period 3", "Period 4", "Period 5"]);
+
+      clickButton("Use Suggested Goalkeepers");
+
+      expect(getGoalkeeperSelect(5, "Home")).toHaveValue(
+        getLineupId("home", 1),
+      );
+    });
+
+    it("copies the choice of period 1 to period 5", () => {
+      renderPanel(project);
+      const substitute = getLineupId("home", 4);
+      changeSelect(getGoalkeeperSelect(1, "Home"), substitute);
+
+      clickButton("Copy Period 1 to all periods");
+
+      expect(getGoalkeeperSelect(5, "Home")).toHaveValue(substitute);
     });
   });
 

@@ -1,19 +1,17 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef } from "react";
 import {
   createStudioEngineClient,
   type EngineReachability,
   type StudioEngineClient,
 } from "../services/studioEngineClient";
-import {
-  checkStudioEngine,
-  type EngineCheckResult,
-} from "../services/studioEngineCheck";
+import { checkStudioEngine } from "../services/studioEngineCheck";
 import {
   clearStoredApiKey,
-  loadStudioConnection,
+  isRememberedKeyRemoved,
   saveStudioConnection,
   type StudioConnection,
 } from "../utils/studioConnectionStorage";
+import { useConnectionReport } from "./useConnectionReport";
 
 const PING_INTERVAL_MS = 15000;
 const CHECKING_MESSAGE = "Checking the connection to the local engine.";
@@ -29,21 +27,20 @@ export interface UseStudioConnectionResult {
   clearApiKey: () => void;
 }
 
-interface ConnectionReport extends EngineCheckResult {
-  connection: StudioConnection;
-}
+const withoutApiKey = (connection: StudioConnection): StudioConnection => ({
+  ...connection,
+  apiKey: "",
+  isKeyRemembered: false,
+});
 
 /**
  * Holds the connection to the local engine and watches it: a light ping runs in the background and
  * every authenticated request reports its outcome as well.
  */
 export function useStudioConnection(): UseStudioConnectionResult {
-  const [connection, setConnection] = useState(loadStudioConnection);
-  const [report, setReport] = useState<ConnectionReport | null>(null);
-
-  // A report about earlier settings says nothing about the current ones.
-  const current = report?.connection === connection ? report : null;
-  const status = current?.reachability ?? "checking";
+  const { connection, report, changeConnection, reportRequest, beginCheck } =
+    useConnectionReport();
+  const status = report?.reachability ?? "checking";
   const statusRef = useRef<EngineConnectionStatus>(status);
   useEffect(() => {
     statusRef.current = status;
@@ -52,14 +49,9 @@ export function useStudioConnection(): UseStudioConnectionResult {
   const client = useMemo(
     () =>
       createStudioEngineClient(connection, (reachability) =>
-        setReport((previous) =>
-          previous?.connection === connection &&
-          previous.reachability === reachability
-            ? previous
-            : { connection, reachability, message: "" },
-        ),
+        reportRequest(connection, reachability),
       ),
-    [connection],
+    [connection, reportRequest],
   );
 
   useEffect(() => {
@@ -68,13 +60,15 @@ export function useStudioConnection(): UseStudioConnectionResult {
     let timer: ReturnType<typeof setTimeout> | undefined;
 
     const ping = async () => {
+      const isKeyAccepted = statusRef.current === "connected";
+      const finishCheck = beginCheck(connection, isKeyAccepted);
       const result = await checkStudioEngine(client, {
         hasApiKey: connection.apiKey !== "",
-        isKeyAccepted: statusRef.current === "connected",
+        isKeyAccepted,
         signal,
       });
       if (signal.aborted) return;
-      setReport({ connection, ...result });
+      finishCheck(result);
       timer = setTimeout(() => void ping(), PING_INTERVAL_MS);
     };
 
@@ -83,27 +77,38 @@ export function useStudioConnection(): UseStudioConnectionResult {
       controller.abort();
       clearTimeout(timer);
     };
-  }, [client, connection]);
+  }, [client, connection, beginCheck]);
 
-  const saveConnection = useCallback((next: StudioConnection) => {
-    saveStudioConnection(next);
-    setConnection(next);
-  }, []);
+  const saveConnection = useCallback(
+    (next: StudioConnection) => {
+      saveStudioConnection(next);
+      changeConnection(() => next);
+    },
+    [changeConnection],
+  );
 
   const clearApiKey = useCallback(() => {
     clearStoredApiKey();
-    setConnection((previous) => ({
-      ...previous,
-      apiKey: "",
-      isKeyRemembered: false,
-    }));
-  }, []);
+    changeConnection(withoutApiKey);
+  }, [changeConnection]);
+
+  // Clearing a remembered key in one tab withdraws it from the others as well.
+  useEffect(() => {
+    const handleStorage = (event: StorageEvent) => {
+      if (!isRememberedKeyRemoved(event)) return;
+      changeConnection((active) =>
+        active.isKeyRemembered ? withoutApiKey(active) : active,
+      );
+    };
+    globalThis.addEventListener("storage", handleStorage);
+    return () => globalThis.removeEventListener("storage", handleStorage);
+  }, [changeConnection]);
 
   return {
     connection,
     client,
     status,
-    statusMessage: current ? current.message : CHECKING_MESSAGE,
+    statusMessage: report ? report.message : CHECKING_MESSAGE,
     saveConnection,
     clearApiKey,
   };

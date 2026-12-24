@@ -31,6 +31,8 @@ import { StudioButton, StudioPanel } from "./StudioControls";
 interface ProtocolReviewProps {
   protocol: ProtocolParseResponse;
   snapshot: StudioSnapshot;
+  /** Whether a running scan is about to replace the protocol with all corrections. */
+  isLocked: boolean;
   onChange: (protocol: ProtocolParseResponse) => void;
 }
 
@@ -38,6 +40,7 @@ interface ProtocolReviewProps {
 const ProtocolReview: React.FC<ProtocolReviewProps> = ({
   protocol,
   snapshot,
+  isLocked,
   onChange,
 }) => {
   const reviewRef = useRef<HTMLDivElement>(null);
@@ -61,6 +64,7 @@ const ProtocolReview: React.FC<ProtocolReviewProps> = ({
       <CapColorBanner
         mapping={protocol.capColorMapping}
         snapshot={snapshot}
+        isLocked={isLocked}
         onSwap={() => onChange(swapCapColors(protocol, snapshot))}
         onConfirm={() => onChange(confirmCapColors(protocol, snapshot))}
       />
@@ -84,6 +88,7 @@ const ProtocolReview: React.FC<ProtocolReviewProps> = ({
         events={events}
         snapshot={snapshot}
         highlightedRows={new Set(selectedIssue?.rowIndexes)}
+        isLocked={isLocked}
         onChangeRow={(rowIndex, changes) =>
           onChange(updateProtocolRow(protocol, snapshot, rowIndex, changes))
         }
@@ -162,6 +167,7 @@ export const ProtocolPanel: React.FC<ProtocolPanelProps> = ({
         <ProtocolReview
           protocol={protocol}
           snapshot={snapshot}
+          isLocked={scanner.isScanning}
           onChange={onChange}
         />
       ) : (

@@ -17,6 +17,7 @@ import {
   suggestGoalkeeper,
   TEAM_SIDES,
 } from "../utils/lineupUtils";
+import { getClipPeriods } from "../utils/periodClipUtils";
 import type { StudioProjectEdits } from "../utils/projectEditUtils";
 import {
   StudioButton,
@@ -76,15 +77,15 @@ export interface KeyPlayersPanelProps {
   onEdit: (changes: StudioProjectEdits) => void;
 }
 
-/** Goalkeepers who start each period, and the captains. */
+/** Goalkeepers who start each period, including a shootout that has a clip, and the captains. */
 export const KeyPlayersPanel: React.FC<KeyPlayersPanelProps> = ({
   project,
   onEdit,
 }) => {
   const { studioSnapshot: snapshot, goalkeepersByPeriod } = project;
-  const periods = Array.from(
-    { length: snapshot.sportConfiguration.periodsCount },
-    (_, index) => index + 1,
+  const periods = getClipPeriods(
+    snapshot.sportConfiguration.periodsCount,
+    project.periodClips,
   );
   const suggestions = describeSuggestions(
     snapshot,

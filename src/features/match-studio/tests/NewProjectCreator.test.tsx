@@ -4,6 +4,7 @@ import { NewProjectCreator } from "../components/NewProjectCreator";
 import { sportService } from "../../../services/sportService";
 import { studioBackendService } from "../../../services/studioBackendService";
 import { tournamentService } from "../../../services/tournamentService";
+import { formatMatchSchedule } from "../../tournaments/utils/tournamentHelpers";
 import type { MatchStudioSnapshotResponse } from "../types/studioEngineTypes";
 import {
   createEngineClientMock,
@@ -27,6 +28,7 @@ vi.mock("../../../services/studioBackendService", () => ({
   studioBackendService: { getStudioSnapshot: vi.fn() },
 }));
 
+const SCHEDULED_AT = "2026-12-05T10:00:00Z";
 const player = { id: "player-1", number: 1 };
 const teams = { home: { name: "Lions" }, guest: { name: "Sharks" } };
 const dualSnapshot: MatchStudioSnapshotResponse = {
@@ -104,7 +106,7 @@ beforeEach(() => {
       matchNumber: "17",
       homeTeamName: "Lions",
       guestTeamName: "Sharks",
-      scheduledAt: "2026-12-05T10:00:00Z",
+      scheduledAt: SCHEDULED_AT,
     },
   ]);
 });
@@ -127,7 +129,7 @@ describe("NewProjectCreator", () => {
     );
     expect(
       screen.getByRole("option", {
-        name: /^Match #17 · Lions vs Sharks · Dec 5, 2026/,
+        name: `Match #17 · Lions vs Sharks · ${formatMatchSchedule(SCHEDULED_AT)}`,
       }),
     ).toBeInTheDocument();
     expect(getCreateButton()).toBeDisabled();

@@ -35,6 +35,7 @@ const getTeamName = (
 export interface CapColorBannerProps {
   mapping: ProtocolCapColorMapping;
   snapshot: StudioSnapshot;
+  isLocked: boolean;
   onSwap: () => void;
   onConfirm: () => void;
 }
@@ -43,6 +44,7 @@ export interface CapColorBannerProps {
 export const CapColorBanner: React.FC<CapColorBannerProps> = ({
   mapping,
   snapshot,
+  isLocked,
   onSwap,
   onConfirm,
 }) => {
@@ -56,9 +58,13 @@ export const CapColorBanner: React.FC<CapColorBannerProps> = ({
       actions={
         <>
           {isAssumed && (
-            <StudioButton onClick={onConfirm}>Confirm Colors</StudioButton>
+            <StudioButton disabled={isLocked} onClick={onConfirm}>
+              Confirm Colors
+            </StudioButton>
           )}
-          <StudioButton onClick={onSwap}>Swap White / Blue</StudioButton>
+          <StudioButton disabled={isLocked} onClick={onSwap}>
+            Swap White / Blue
+          </StudioButton>
         </>
       }
     >

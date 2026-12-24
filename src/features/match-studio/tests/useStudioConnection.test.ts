@@ -10,8 +10,10 @@ import {
   loadStudioConnection,
   saveStudioConnection,
 } from "../utils/studioConnectionStorage";
+import type { StudioHealthResponse } from "../types/studioEngineTypes";
 import {
   createEngineClientMock,
+  createHealth,
   type EngineClientMock,
 } from "./fixtures/studioFixtures";
 
@@ -38,11 +40,23 @@ let client: EngineClientMock;
 const passTime = (milliseconds = 0) =>
   act(() => vi.advanceTimersByTimeAsync(milliseconds));
 
-const reportReachability = (reachability: EngineReachability): void => {
+/** Lets the newest client report the outcome of a request of another component. */
+const getReporter = () => {
   const onReachability = vi
     .mocked(createStudioEngineClient)
     .mock.calls.at(-1)?.[1];
-  act(() => onReachability?.(reachability));
+  return (reachability: EngineReachability): void =>
+    act(() => onReachability?.(reachability));
+};
+
+const reportReachability = (reachability: EngineReachability): void =>
+  getReporter()(reachability);
+
+/** What a tab notices when another one has changed the shared storage. */
+const announceStorageChange = (key: string | null): void => {
+  act(() => {
+    globalThis.dispatchEvent(new StorageEvent("storage", { key }));
+  });
 };
 
 beforeEach(() => {
@@ -170,6 +184,85 @@ describe("useStudioConnection", () => {
     await passTime();
     expect(result.current.status).toBe("connected");
   });
+
+  it("ignores a late report about the previous settings", async () => {
+    const { result } = renderHook(() => useStudioConnection());
+    await passTime();
+    const reportOldSettings = getReporter();
+    act(() =>
+      result.current.saveConnection({ ...STORED_CONNECTION, apiKey: "new-key" }),
+    );
+    await passTime();
+
+    reportOldSettings("auth_error");
+
+    expect(result.current).toMatchObject({
+      status: "connected",
+      statusMessage: "Connected to engine 0.1.0.",
+    });
+  });
+
+  it("keeps a refused key that a running health check does not know about", async () => {
+    const { result } = renderHook(() => useStudioConnection());
+    await passTime();
+    const answers: ((health: StudioHealthResponse) => void)[] = [];
+    client.getHealth.mockImplementationOnce(
+      () => new Promise((resolve) => answers.push(resolve)),
+    );
+    await passTime(PING_INTERVAL_MS);
+    expect(answers).toHaveLength(1);
+
+    reportReachability("auth_error");
+    await act(async () => answers[0](createHealth()));
+    expect(result.current.status).toBe("auth_error");
+    expect(client.listProjects).toHaveBeenCalledTimes(1);
+
+    // The next check asks the engine about the key again.
+    await passTime(PING_INTERVAL_MS);
+    expect(client.listProjects).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(["tta-match-studio-api-key", null])(
+    "forgets a remembered key that another tab has removed (event key %j)",
+    async (eventKey) => {
+      saveStudioConnection({ ...STORED_CONNECTION, isKeyRemembered: true });
+      const { result } = renderHook(() => useStudioConnection());
+      await passTime();
+      expect(result.current.connection.apiKey).toBe(TEST_KEY);
+
+      localStorage.removeItem(KEY_ITEM);
+      announceStorageChange(eventKey);
+      await passTime();
+
+      expect(result.current).toMatchObject({
+        status: "auth_error",
+        connection: { ...STORED_CONNECTION, apiKey: "" },
+      });
+    },
+  );
+
+  it("keeps the key of this tab when another tab removes a remembered one", async () => {
+    const { result } = renderHook(() => useStudioConnection());
+    await passTime();
+
+    announceStorageChange(KEY_ITEM);
+
+    expect(result.current.connection).toEqual(STORED_CONNECTION);
+  });
+
+  it.each([KEY_ITEM, URL_ITEM])(
+    "keeps a remembered key that is still stored after a change of %s",
+    async (eventKey) => {
+      const remembered = { ...STORED_CONNECTION, isKeyRemembered: true };
+      saveStudioConnection(remembered);
+      const { result } = renderHook(() => useStudioConnection());
+      await passTime();
+
+      announceStorageChange(eventKey);
+
+      expect(result.current.connection).toEqual(remembered);
+    },
+  );
 
   it("ignores a check of the previous settings", async () => {
     const answers: (() => void)[] = [];

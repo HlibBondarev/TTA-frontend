@@ -1,7 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { getErrorMessage } from "../../tournaments/utils/tournamentHelpers";
 import type { StudioEngineClient } from "../services/studioEngineClient";
-import { StudioEngineError } from "../services/studioEngineError";
+import {
+  StudioEngineError,
+  type StudioEngineErrorKind,
+} from "../services/studioEngineError";
 import type {
   StudioAnalyzeRequest,
   StudioProject,
@@ -32,6 +35,7 @@ export interface StudioActionFailure {
 export interface UseStudioProjectResult {
   /** The saved project with the unsaved edits on top; `null` until it is loaded. */
   project: StudioProject | null;
+  /** Whether there are unsaved edits, or a save whose outcome is still open. */
   isDirty: boolean;
   /** Why the last attempt to read the project failed; polling goes on. */
   syncError: string | null;
@@ -50,8 +54,20 @@ const hasActiveJob = (project: StudioProject | null): boolean =>
   project !== null &&
   (isJobActive(project.stitchState) || isJobActive(project.analysisState));
 
-const isConflict = (err: unknown): boolean =>
-  err instanceof StudioEngineError && err.kind === "conflict";
+/** Failures after which the engine may hold another state than the one shown. */
+const UNCERTAIN_KINDS: ReadonlySet<StudioEngineErrorKind> = new Set([
+  "conflict",
+  "network",
+  "timeout",
+  "server",
+]);
+
+/**
+ * Tells whether the project must be read again: either its state has changed, e.g. a job has just
+ * ended, or the answer got lost although the engine may have accepted the action.
+ */
+const isOutcomeUncertain = (err: unknown): boolean =>
+  !(err instanceof StudioEngineError) || UNCERTAIN_KINDS.has(err.kind);
 
 /**
  * Keeps an open project in step with the local engine. While a stitch or an analysis is active the
@@ -70,7 +86,7 @@ export function useStudioProject(
   const [pendingAction, setPendingAction] =
     useState<StudioProjectAction | null>(null);
   const [failure, setFailure] = useState<StudioActionFailure | null>(null);
-  // Every action makes the reads that started before it outdated.
+  // Every action makes the reads that started before or during it outdated.
   const versionRef = useRef(0);
 
   const readProject = useCallback(
@@ -143,12 +159,14 @@ export function useStudioProject(
     setPendingAction(action);
     setFailure(null);
     try {
-      setSavedProject(await perform());
+      const nextProject = await perform();
+      versionRef.current += 1;
+      setSavedProject(nextProject);
       setSyncError(null);
     } catch (err) {
       setFailure({ action, message: getErrorMessage(err, ACTION_ERROR) });
-      // The project is in another state than shown, e.g. its job has just ended.
-      if (isConflict(err)) reload();
+      // Only the project is read again; the action itself may cost money and is never repeated.
+      if (isOutcomeUncertain(err)) reload();
     } finally {
       setPendingAction(null);
     }
@@ -156,7 +174,8 @@ export function useStudioProject(
 
   return {
     project,
-    isDirty: Object.keys(changedFields).length > 0,
+    // A running save may still store a value that the user has already taken back.
+    isDirty: pendingAction === "save" || Object.keys(changedFields).length > 0,
     syncError,
     pendingAction,
     failure,

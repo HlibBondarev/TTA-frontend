@@ -228,6 +228,8 @@ export interface ProtocolEventsTableProps {
   events: readonly ParsedProtocolEvent[];
   snapshot: StudioSnapshot;
   highlightedRows: ReadonlySet<number>;
+  /** Disables every control of the table, e.g. while a new scan is about to replace it. */
+  isLocked: boolean;
   onChangeRow: (rowIndex: number, changes: RowChange) => void;
   onInsertRow: (position: number) => void;
   onDeleteRow: (rowIndex: number) => void;
@@ -238,13 +240,15 @@ export const ProtocolEventsTable: React.FC<ProtocolEventsTableProps> = ({
   events,
   snapshot,
   highlightedRows,
+  isLocked,
   onChangeRow,
   onInsertRow,
   onDeleteRow,
 }) => {
   const players = indexPlayers(snapshot);
   return (
-    <div className="space-y-2">
+    <fieldset disabled={isLocked} className="min-w-0 space-y-2">
+      <legend className="sr-only">Protocol corrections</legend>
       <div className="max-h-[70vh] overflow-auto rounded-xl border border-gray-800">
         <table className="w-full border-collapse">
           <caption className="sr-only">Chronological protocol table</caption>
@@ -274,6 +278,6 @@ export const ProtocolEventsTable: React.FC<ProtocolEventsTableProps> = ({
       <StudioButton onClick={() => onInsertRow(events.length)}>
         Add Row
       </StudioButton>
-    </div>
+    </fieldset>
   );
 };

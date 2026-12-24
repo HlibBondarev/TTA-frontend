@@ -216,6 +216,49 @@ describe("ProtocolPanel: scan", () => {
     expect(screen.getByRole("button", { name: "Clear Protocol" })).toBeDisabled();
   });
 
+  it("locks the corrections that a running scan would replace", async () => {
+    const answer = holdScan();
+    renderPanel(
+      createProtocol({
+        capColorMapping: {
+          homeCapColor: "white",
+          guestCapColor: "blue",
+          source: "default_home_white",
+          confidence: 0,
+        },
+        events: createChangedProtocol({
+          3: { actionCode: "UNKNOWN", runningScore: null },
+        }).events,
+      }),
+    );
+    const getCorrections = () => [
+      ...["Confirm Colors", "Swap White / Blue", "Add Row"].map((name) =>
+        screen.getByRole("button", { name }),
+      ),
+      ...within(screen.getByRole("table", { name: /Chronological/ }))
+        .getAllByRole("button"),
+      ...["Period", "Clock", "Cap color", "Cap number", "Action"].map((name) =>
+        screen.getByLabelText(`${name} of row 0`),
+      ),
+      screen.getByLabelText("Running score of row 0"),
+      screen.getByRole("button", { name: "Apply НР to row 3" }),
+    ];
+    for (const control of getCorrections()) expect(control).toBeEnabled();
+    chooseFiles("Protocol image file", [image]);
+    clickButton("Scan Paper Protocol");
+    await clickButtonAndSettle("Scan Again");
+    await waitFor(() => expect(client.parseProtocol).toHaveBeenCalled());
+
+    for (const control of getCorrections()) expect(control).toBeDisabled();
+    expect(screen.getByRole("button", { name: /^Clock Order/ })).toBeEnabled();
+    await answer();
+
+    expect(screen.getByLabelText("Clock of row 0")).toBeEnabled();
+    expect(
+      screen.getByRole("button", { name: "Swap White / Blue" }),
+    ).toBeEnabled();
+  });
+
   it("clears the protocol only after a confirmation", () => {
     renderPanel(createProtocol());
 

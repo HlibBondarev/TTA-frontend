@@ -16,6 +16,7 @@ import {
   createTimeoutError,
   createUnexpectedAnswerError,
   StudioEngineError,
+  type StudioEngineErrorKind,
 } from "./studioEngineError";
 
 const API_KEY_HEADER = "X-Internal-Api-Key";
@@ -125,13 +126,24 @@ const readAnswer = async (
   }
 };
 
-/** Tells what a failed request says about the connection; `null` when it says nothing. */
-export const getReachability = (err: unknown): EngineReachability | null => {
-  if (!(err instanceof StudioEngineError)) return null;
-  if (err.kind === "timeout") return null;
-  if (err.kind === "network") return "disconnected";
-  return err.kind === "auth" ? "auth_error" : "connected";
+/**
+ * A conflict or a validation error comes from the Studio API after it has accepted the key. A 404,
+ * 500 or 503 may as well come from an engine whose Studio API does not work.
+ */
+const REACHABILITY_BY_KIND: Readonly<
+  Partial<Record<StudioEngineErrorKind, EngineReachability>>
+> = {
+  auth: "auth_error",
+  network: "disconnected",
+  conflict: "connected",
+  validation: "connected",
 };
+
+/** Tells what a failed request says about the connection; `null` when it says nothing. */
+export const getReachability = (err: unknown): EngineReachability | null =>
+  err instanceof StudioEngineError
+    ? (REACHABILITY_BY_KIND[err.kind] ?? null)
+    : null;
 
 /** Sends one request; it ends with the caller's signal or after its own timeout. */
 const sendRequest = async (
@@ -182,8 +194,8 @@ const sendRequest = async (
  * caller aborts rejects with the abort reason instead. The API key is only ever sent as a header.
  *
  * @param connection - Address and API key of the service.
- * @param onReachability - Called after every authenticated request with what it says about the
- *   connection.
+ * @param onReachability - Called after an authenticated request with what it says about the
+ *   connection, if it says anything.
  */
 export const createStudioEngineClient = (
   connection: Pick<StudioConnection, "baseUrl" | "apiKey">,
