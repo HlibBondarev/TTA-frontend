@@ -100,11 +100,13 @@ export const StudioVideoPlayer: React.FC<StudioVideoPlayerProps> = ({
           >
             Skip Dead Time (3s buffer)
           </StudioButton>
-          <StudioBadge tone={deadInterval ? "warning" : "success"}>
-            {deadInterval
-              ? `Dead time until ${formatDuration(deadInterval.endSec)}`
-              : "In play"}
-          </StudioBadge>
+          <output>
+            <StudioBadge tone={deadInterval ? "warning" : "success"}>
+              {deadInterval
+                ? `Dead time until ${formatDuration(deadInterval.endSec)}`
+                : "In play"}
+            </StudioBadge>
+          </output>
         </div>
       </div>
       <p className="text-[11px] text-gray-500">

@@ -19,7 +19,15 @@ export const StartingLineupPicker: React.FC<StartingLineupPickerProps> = ({
   const { initialIds, previousIds, previousPeriodNumber } = suggestion;
   // Until somebody is chosen, the goalkeeper follows the one of the project.
   const [chosenIds, setChosenIds] = useState<readonly string[] | null>(null);
-  const lineupIds = chosenIds ?? initialIds;
+  // A new analysis may disqualify somebody who is chosen already.
+  const eligibleIds = new Set(
+    players
+      .filter((player) => player.status.kind !== "DISQUALIFIED")
+      .map((player) => player.lineupId),
+  );
+  const lineupIds = (chosenIds ?? initialIds).filter((lineupId) =>
+    eligibleIds.has(lineupId),
+  );
   const isFull = lineupIds.length >= activeLimit;
 
   const toggle = (lineupId: string) =>
@@ -52,7 +60,7 @@ export const StartingLineupPicker: React.FC<StartingLineupPickerProps> = ({
       <div className="grid grid-cols-1 gap-1 xl:grid-cols-2">
         {players.map((player) => {
           const isChosen = lineupIds.includes(player.lineupId);
-          const isDisqualified = player.status.kind === "DISQUALIFIED";
+          const isEligible = eligibleIds.has(player.lineupId);
           return (
             <CapPill
               key={player.lineupId}
@@ -60,7 +68,7 @@ export const StartingLineupPicker: React.FC<StartingLineupPickerProps> = ({
               capColor={capColor}
               hint={isChosen ? "Leave out" : "Choose"}
               isSelected={isChosen}
-              isDisabled={!isChosen && (isFull || isDisqualified)}
+              isDisabled={!isChosen && (isFull || !isEligible)}
               onClick={() => toggle(player.lineupId)}
             />
           );

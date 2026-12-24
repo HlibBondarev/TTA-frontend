@@ -153,6 +153,16 @@ const withKeepers = (first: number, second: number) =>
     home(second),
   );
 
+/** A match in which cap 9 of the home team is a goalkeeper by position, like cap 1. */
+const createTwoKeeperSnapshot = () => {
+  const snapshot = createAnalyzedProject().studioSnapshot;
+  const [keeper] = snapshot.homeLineup;
+  const homeLineup = snapshot.homeLineup.map((player) =>
+    player.number === 9 ? { ...player, positionId: keeper.positionId } : player,
+  );
+  return { ...snapshot, homeLineup };
+};
+
 describe("suggestStarters", () => {
   it("starts with the goalkeeper of the period", () => {
     const project = createAnalyzedProject({
@@ -205,15 +215,8 @@ describe("suggestStarters", () => {
   });
 
   it("puts the goalkeeper of the period in place of the last one", () => {
-    const snapshot = createAnalyzedProject().studioSnapshot;
-    const [keeper] = snapshot.homeLineup;
-    const homeLineup = snapshot.homeLineup.map((player) =>
-      player.number === 9
-        ? { ...player, positionId: keeper.positionId }
-        : player,
-    );
     const project = createAnalyzedProject({
-      studioSnapshot: { ...snapshot, homeLineup },
+      studioSnapshot: createTwoKeeperSnapshot(),
       goalkeepersByPeriod: withKeepers(1, 9),
       presences: createStartingPresences("home"),
     });
@@ -221,6 +224,44 @@ describe("suggestStarters", () => {
     const { suggestion } = createBoard(project, 620, { period: 2 });
 
     expect(suggestion.previousIds).toEqual([9, 2, 3, 4, 5, 6, 7].map(home));
+  });
+
+  it("puts the goalkeeper in place of a field player who was the last one", () => {
+    const project = createAnalyzedProject({
+      goalkeepersByPeriod: withKeepers(9, 1),
+      presences: createStartingPresences("home", [9, 2, 3, 4, 5, 6, 7]),
+    });
+
+    const { suggestion } = createBoard(project, 620, { period: 2 });
+
+    expect(suggestion.previousIds).toEqual([1, 2, 3, 4, 5, 6, 7].map(home));
+  });
+
+  it("keeps a second goalkeeper who played in the field", () => {
+    const project = createAnalyzedProject({
+      goalkeepersByPeriod: withKeepers(9, 10),
+      presences: createStartingPresences("home", [9, 1, 3, 4, 5, 6, 7]),
+    });
+
+    const { suggestion } = createBoard(project, 620, { period: 2 });
+
+    expect(suggestion.previousIds).toEqual([10, 1, 3, 4, 5, 6, 7].map(home));
+  });
+
+  it("replaces the substitute if the chosen goalkeeper had left before", () => {
+    const project = createAnalyzedProject({
+      studioSnapshot: createTwoKeeperSnapshot(),
+      goalkeepersByPeriod: withKeepers(1, 1),
+      presences: [
+        createPresence("home", 1, 10, 400),
+        createPresence("home", 9, 400, 580),
+        ...createStartingPresences("home", [2, 3, 4, 5, 6, 7]),
+      ],
+    });
+
+    const { suggestion } = createBoard(project, 620, { period: 2 });
+
+    expect(suggestion.previousIds).toEqual([1, 2, 3, 4, 5, 6, 7].map(home));
   });
 
   it("does not drop anybody to make room for the goalkeeper", () => {

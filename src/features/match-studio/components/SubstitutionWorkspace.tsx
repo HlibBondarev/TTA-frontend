@@ -25,6 +25,13 @@ export interface SubstitutionWorkspaceProps {
   onEdit: (changes: StudioProjectEdits) => void;
 }
 
+/** Columns for the video and the boards beside it, by the number of boards. */
+const GRID_COLUMNS: readonly string[] = [
+  "grid-cols-1",
+  "grid-cols-[minmax(0,1fr)_minmax(0,3.4fr)]",
+  "grid-cols-[minmax(0,1fr)_minmax(0,2.4fr)_minmax(0,1fr)]",
+];
+
 /**
  * Review video between the boards of the teams, with the substitutions and the warnings below.
  *
@@ -65,13 +72,7 @@ export const SubstitutionWorkspace: React.FC<SubstitutionWorkspaceProps> = ({
 
   return (
     <div ref={containerRef} className="space-y-4">
-      <div
-        className={`grid items-start gap-4 ${
-          boards.length > 1
-            ? "grid-cols-[minmax(0,1fr)_minmax(0,2.4fr)_minmax(0,1fr)]"
-            : "grid-cols-[minmax(0,1fr)_minmax(0,3.4fr)]"
-        }`}
-      >
+      <div className={`grid items-start gap-4 ${GRID_COLUMNS[boards.length]}`}>
         {firstBoard}
         <div className="space-y-3">
           <StudioVideoPlayer

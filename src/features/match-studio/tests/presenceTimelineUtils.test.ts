@@ -384,6 +384,57 @@ describe("players in the water", () => {
     expect(describeLog(moved)).toEqual(["200: 1 > 8"]);
   });
 
+  it.each([
+    ["reach over the borders by 15 seconds", 85, 595, 85, 595],
+    ["reach over them by more", 84.9, 595.1, 100, 580],
+    ["begin later and end earlier", 100.1, 579.9, 100, 580],
+  ])(
+    "covers at least the period when the presences %s",
+    (_case, timeInSec, timeOutSec, startSec, endSec) => {
+      const scope = createScope(
+        [createPresence("home", 1, timeInSec, timeOutSec)],
+        {
+          period: {
+            periodNumber: 1,
+            shownFromSec: 0,
+            startSec: 100,
+            endSec: 580,
+          },
+        },
+      );
+
+      expect(getCoveredRange(scope)).toEqual({ startSec, endSec });
+    },
+  );
+
+  it("does not end the period when the last player leaves shortly before its end", () => {
+    const left = applyAll(
+      createScope(createStartingPresences("home", [1])),
+      out(1, 570),
+    );
+
+    expect(getCoveredRange(left)).toEqual({ startSec: 10, endSec: 580 });
+    expect(getLineupAt(left, 569)).toEqual([id(1)]);
+    expect(getLineupAt(left, 575)).toEqual([]);
+    expect(getPeriodEndingLineup(left, () => false)).toEqual([]);
+    expect(describeLog(left)).toEqual(["570: 1 > -"]);
+    expect(describeTimes(applyAll(left, comeIn(1, 575)).presences)).toEqual([
+      "1: 10-570",
+      "1: 575-580",
+    ]);
+    expect(describeTimes(applyAll(left, remove(0)).presences)).toEqual([
+      "1: 10-580",
+    ]);
+  });
+
+  it("does not begin the period later when the first player comes in after its start", () => {
+    const late = applyAll(createScope([]), comeIn(1, 20));
+
+    expect(getCoveredRange(late)).toEqual({ startSec: 10, endSec: 580 });
+    expect(getLineupAt(late, 15)).toEqual([]);
+    expect(describeLog(late)).toEqual(["20: - > 1"]);
+  });
+
   it("shows a player who only comes in during the period", () => {
     const late = createScope([createPresence("home", 1, 100, 500)]);
 

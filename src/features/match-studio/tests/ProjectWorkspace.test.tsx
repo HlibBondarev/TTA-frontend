@@ -415,6 +415,34 @@ describe("ProjectWorkspace: substitutions", () => {
     expect(screen.getByText("Unsaved changes")).toBeInTheDocument();
   });
 
+  it("stays unsaved when players were taken back before a re-attribution got lost", async () => {
+    await openSubstitutions();
+    let loseAnswer: (err: Error) => void = () => {};
+    client.reattribute.mockImplementation(
+      () =>
+        new Promise((_resolve, reject) => {
+          loseAnswer = reject;
+        }),
+    );
+    client.getProject.mockRejectedValue(
+      new StudioEngineError("Cannot reach the engine.", "network"),
+    );
+    await act(async () => clickText(REATTRIBUTE));
+    clickText("Undo Last Change");
+    expect(screen.queryByLabelText("Lions #4 → #8")).not.toBeInTheDocument();
+
+    await act(async () =>
+      loseAnswer(new StudioEngineError("No answer.", "timeout")),
+    );
+
+    // The engine may have saved the substitution before its answer got lost.
+    expect(screen.getByText("Cannot reach the engine.")).toBeInTheDocument();
+    expect(screen.getByText("Unsaved changes")).toBeInTheDocument();
+    expect(screen.getByText("Save Project")).toBeEnabled();
+    expect(onUnsavedWorkChange).toHaveBeenLastCalledWith(true);
+    expect(client.reattribute).toHaveBeenCalledTimes(1);
+  });
+
   it("keeps the position of the video while another step is shown", async () => {
     await openSubstitutions();
     await startPlaying();

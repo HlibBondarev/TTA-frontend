@@ -42,15 +42,15 @@ export const dropSavedEdits = (
 ): StudioProjectEdits =>
   filterEdits(edits, (field) => edits[field] !== saved[field]);
 
-/** Everything about the players that a re-attribution saves and then works with. */
-export const getPlayerFields = ({
-  presences,
-  goalkeepersByPeriod,
-  homeCaptainLineupId,
-  guestCaptainLineupId,
-}: StudioProject): Omit<StudioReattributeRequest, "rescanUnresolvedCrops"> => ({
-  presences,
-  goalkeepersByPeriod,
-  homeCaptainLineupId,
-  guestCaptainLineupId,
-});
+const PLAYER_FIELDS: ReadonlySet<EditableField> = new Set([
+  "presences",
+  "goalkeepersByPeriod",
+  "homeCaptainLineupId",
+  "guestCaptainLineupId",
+]);
+
+/** Changes of the players; a re-attribution saves them and keeps every field that is not sent. */
+export const getChangedPlayerFields = (
+  changes: StudioProjectEdits,
+): Omit<StudioReattributeRequest, "rescanUnresolvedCrops"> =>
+  filterEdits(changes, (field) => PLAYER_FIELDS.has(field));

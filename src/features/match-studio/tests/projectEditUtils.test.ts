@@ -3,7 +3,8 @@ import { isDeepEqual } from "../utils/deepEqual";
 import {
   dropSavedEdits,
   getChangedFields,
-  getPlayerFields,
+  getChangedPlayerFields,
+  type StudioProjectEdits,
 } from "../utils/projectEditUtils";
 import { createStartingPresences } from "./fixtures/draftFixtures";
 import {
@@ -64,25 +65,33 @@ describe("getChangedFields", () => {
   });
 });
 
-describe("getPlayerFields", () => {
-  it("contains everything that a re-attribution saves", () => {
-    const project = createProject({
-      presences: createStartingPresences("home"),
-      goalkeepersByPeriod: {
-        "1": {
-          homeGoalkeeperLineupId: getLineupId("home", 1),
-          guestGoalkeeperLineupId: null,
-        },
+describe("getChangedPlayerFields", () => {
+  const players: StudioProjectEdits = {
+    presences: createStartingPresences("home"),
+    goalkeepersByPeriod: {
+      "1": {
+        homeGoalkeeperLineupId: getLineupId("home", 1),
+        guestGoalkeeperLineupId: null,
       },
-      homeCaptainLineupId: getLineupId("home", 4),
-    });
+    },
+    homeCaptainLineupId: getLineupId("home", 4),
+    guestCaptainLineupId: null,
+  };
 
-    expect(getPlayerFields(project)).toEqual({
-      presences: project.presences,
-      goalkeepersByPeriod: project.goalkeepersByPeriod,
-      homeCaptainLineupId: project.homeCaptainLineupId,
-      guestCaptainLineupId: null,
-    });
+  it.each<[string, StudioProjectEdits, StudioProjectEdits]>([
+    [
+      "only the presences when no other player field has changed",
+      { presences: players.presences },
+      { presences: players.presences },
+    ],
+    [
+      "every player field that has changed, also a cleared one",
+      { ...players, periodClips: [], protocol: null },
+      players,
+    ],
+    ["nothing when the players are the same", { periodClips: [] }, {}],
+  ])("contains %s", (_case, changes, expected) => {
+    expect(getChangedPlayerFields(changes)).toStrictEqual(expected);
   });
 });
 

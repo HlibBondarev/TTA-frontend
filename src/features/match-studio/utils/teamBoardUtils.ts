@@ -166,9 +166,20 @@ export const suggestStarters = (
     { ...scope, period: previous },
     isDisqualified,
   );
+  const previousKeeperId = getGoalkeeper(
+    goalkeepersByPeriod,
+    previous.periodNumber,
+    side,
+  );
+  // The one chosen for that period may be a field player. If that one had left or nobody was chosen,
+  // any goalkeeper counts.
+  const isLastKeeper = (lineupId: string) =>
+    previousKeeperId && ending.includes(previousKeeperId)
+      ? lineupId === previousKeeperId
+      : keeperIds.has(lineupId);
   // The goalkeeper of this period takes the place of the one who ended the previous period.
   const others = ending.filter(
-    (lineupId) => !keeperIds.has(lineupId) && !initialIds.includes(lineupId),
+    (lineupId) => !isLastKeeper(lineupId) && !initialIds.includes(lineupId),
   );
   const isReplaced =
     ending.length > 0 && initialIds.length > 0 && others.length < activeLimit;

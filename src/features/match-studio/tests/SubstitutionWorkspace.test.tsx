@@ -91,6 +91,9 @@ const renderWorkspace = async (
   return {
     setActive: (isActive: boolean) =>
       rerender(<OpenWorkspace {...props} isActive={isActive} />),
+    /** Shows the draft of a new analysis. */
+    setDraft: (changes: Partial<StudioAnalysisDraft>) =>
+      rerender(<OpenWorkspace {...props} draft={createDraft(changes)} />),
   };
 };
 
@@ -224,6 +227,42 @@ describe("starting lineup of a period", () => {
       [620, 1190],
     ]);
     expect(getIntervals(8)).toEqual([[620, 1190]]);
+  });
+
+  it("copies the last lineup with the goalkeeper of the new period", async () => {
+    await renderWorkspace({
+      goalkeepersByPeriod: setGoalkeeper(
+        setGoalkeeper({}, 1, "home", getLineupId("home", 9)),
+        2,
+        "home",
+        getLineupId("home", 1),
+      ),
+      presences: createStartingPresences("home", [9, 2, 3, 4, 5, 6, 7]),
+    });
+    scrubTo(630);
+
+    clickOnBoard("Copy P1 ending 7");
+
+    expect(getTeam().getByText("Chosen 7/7")).toBeInTheDocument();
+    expect(getCap(1)).toHaveAttribute("aria-pressed", "true");
+    expect(getCap(9)).toHaveAttribute("aria-pressed", "false");
+  });
+
+  it("leaves out a chosen player whom a new analysis disqualifies", async () => {
+    const { setDraft } = await renderWorkspace();
+    scrubTo(630);
+    clickCaps(1, 4, 8);
+    expect(getTeam().getByText("Chosen 3/7")).toBeInTheDocument();
+
+    setDraft({ events: [createDraftEvent(IDS.redCard, "home", 4, 300)] });
+
+    expect(getTeam().getByText("Chosen 2/7")).toBeInTheDocument();
+    expect(getCap(4)).toHaveAttribute("aria-pressed", "false");
+    expect(getCap(4)).toBeDisabled();
+    clickOnBoard(SET_STARTERS);
+    expect(
+      getEditedPresences().map(({ matchLineupId }) => matchLineupId),
+    ).toEqual([getLineupId("home", 1), getLineupId("home", 8)]);
   });
 
   it("can be entered again", async () => {
@@ -574,13 +613,14 @@ describe("review video", () => {
   it("skips dead time, but not after a jump into it", async () => {
     await renderWorkspace(withStarters());
     await startPlaying();
-    expect(screen.getByText("In play")).toBeInTheDocument();
+    // The same live region has to announce every change.
+    const status = screen.getByText("In play").closest("output");
     playTo(100.2);
     expect(getVideo().currentTime).toBe(157);
 
     clickText("Timeout 5:57");
     expect(getVideo().currentTime).toBe(357);
-    expect(screen.getByText("Dead time until 6:00")).toBeInTheDocument();
+    expect(status).toHaveTextContent(/^Dead time until 6:00$/);
     clickText("−5s");
     clickText("−5s");
     playTo(348);
@@ -691,5 +731,32 @@ describe("review video", () => {
     expect(
       screen.queryByRole("region", { name: "Lions" }),
     ).not.toBeInTheDocument();
+  });
+
+  it.each<
+    [string, Partial<StudioProject>, Partial<StudioAnalysisDraft>, string]
+  >([
+    [
+      "all the space without a board",
+      { stitchState: createStitchedState({ segmentMap: null }) },
+      { timeAnchors: [] },
+      "grid-cols-1",
+    ],
+    [
+      "the space beside one board",
+      { mode: "single_team", singleTeamSide: "home" },
+      {},
+      "grid-cols-[minmax(0,1fr)_minmax(0,3.4fr)]",
+    ],
+    [
+      "the space between two boards",
+      {},
+      {},
+      "grid-cols-[minmax(0,1fr)_minmax(0,2.4fr)_minmax(0,1fr)]",
+    ],
+  ])("takes %s", async (_case, project, draft, columns) => {
+    await renderWorkspace(project, draft);
+
+    expect(getVideo().closest(".grid")).toHaveClass(columns);
   });
 });

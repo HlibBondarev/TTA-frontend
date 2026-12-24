@@ -17,8 +17,8 @@ import {
 /** Far above the rounding of a timestamp, so that no presence can become empty. */
 export const MIN_PRESENCE_SEC = 0.1;
 /**
- * A new analysis may place the borders of a period slightly differently. Presences that begin or
- * end this close to a border still belong to it.
+ * A new analysis may place the borders of a period slightly differently. Presences that reach over
+ * a border by no more than this still belong to the period.
  */
 const BORDER_TOLERANCE_SEC = 15;
 const MANUAL_SOURCE = "manual_studio";
@@ -65,22 +65,24 @@ const isInScope = (
 export const getTeamPresences = (scope: PresenceScope): StudioPresence[] =>
   scope.presences.filter((presence) => isInScope(scope, presence));
 
-const chooseBorder = (ownSec: number, anchorSec: number): number =>
-  Math.abs(ownSec - anchorSec) <= BORDER_TOLERANCE_SEC ? ownSec : anchorSec;
-
-/** Part of the video that the presences of the team cover, or can cover if there are none. */
+/**
+ * Part of the video that the presences of the team can cover: the period, and a little more if they
+ * reach over its borders. It is never shorter, as the last player may leave before the period ends.
+ */
 export const getCoveredRange = (scope: PresenceScope): TimeRange => {
   const { startSec, endSec } = scope.period;
   const team = getTeamPresences(scope);
+  const firstSec = Math.min(
+    startSec,
+    ...team.map((presence) => presence.timeInVideoSec),
+  );
+  const lastSec = Math.max(
+    endSec,
+    ...team.map((presence) => presence.timeOutVideoSec),
+  );
   return {
-    startSec: chooseBorder(
-      Math.min(...team.map((presence) => presence.timeInVideoSec)),
-      startSec,
-    ),
-    endSec: chooseBorder(
-      Math.max(...team.map((presence) => presence.timeOutVideoSec)),
-      endSec,
-    ),
+    startSec: startSec - firstSec <= BORDER_TOLERANCE_SEC ? firstSec : startSec,
+    endSec: lastSec - endSec <= BORDER_TOLERANCE_SEC ? lastSec : endSec,
   };
 };
 
