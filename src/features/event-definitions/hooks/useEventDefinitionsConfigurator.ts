@@ -60,6 +60,7 @@ interface CustomDefinitionFallbackInput {
   isPositive: boolean;
   isShot: boolean;
   score: number;
+  isTeamEvent: boolean;
 }
 
 const buildCustomDefinitionDraft = (
@@ -83,6 +84,7 @@ const buildCustomDefinitionDraft = (
     ...(createdResponse?.penaltyDurationSeconds !== undefined
       ? { penaltyDurationSeconds: createdResponse.penaltyDurationSeconds }
       : {}),
+    isTeamEvent: createdResponse?.isTeamEvent ?? fallback.isTeamEvent,
     isCustom: true,
     isEnabled: true,
     sortOrder: 0,
@@ -111,6 +113,7 @@ const persistCustomDefinitionToDexie = async (
       ...(draft.penaltyDurationSeconds !== undefined
         ? { penaltyDurationSeconds: draft.penaltyDurationSeconds }
         : {}),
+      isTeamEvent: Boolean(draft.isTeamEvent),
       isCustom: true,
       ownerId: ownerId ?? null,
     };
@@ -163,6 +166,7 @@ export function useEventDefinitionsConfigurator({
   const [newName, setNewName] = useState("");
   const [newShortName, setNewShortName] = useState("");
   const [newIsShot, setNewIsShot] = useState(false);
+  const [newIsTeamEvent, setNewIsTeamEvent] = useState(false);
   const [newScore, setNewScore] = useState(0);
 
   const onChangeRef = useRef(onChange);
@@ -176,6 +180,7 @@ export function useEventDefinitionsConfigurator({
     setNewName("");
     setNewShortName("");
     setNewIsShot(false);
+    setNewIsTeamEvent(false);
     setNewScore(0);
     setModalError(null);
   }, []);
@@ -224,6 +229,9 @@ export function useEventDefinitionsConfigurator({
             : {}),
           ...(def.penaltyDurationSeconds !== undefined
             ? { penaltyDurationSeconds: def.penaltyDurationSeconds }
+            : {}),
+          ...(def.isTeamEvent !== undefined
+            ? { isTeamEvent: def.isTeamEvent }
             : {}),
           isCustom: def.isCustom,
           isEnabled: def.isEnabled ?? true,
@@ -546,6 +554,7 @@ export function useEventDefinitionsConfigurator({
           isPositive,
           isShot: newIsShot,
           score: newScore,
+          isTeamEvent: newIsTeamEvent,
         },
       );
 
@@ -559,6 +568,7 @@ export function useEventDefinitionsConfigurator({
         isPositive,
         isShot: newIsShot,
         score: newScore,
+        isTeamEvent: newIsTeamEvent,
       });
 
       await persistCustomDefinitionToDexie(draftItem, sportId, currentUserId);
@@ -686,6 +696,7 @@ export function useEventDefinitionsConfigurator({
     newName,
     newShortName,
     newIsShot,
+    newIsTeamEvent,
     newScore,
     isLocked,
     activeCategoryDefs,
@@ -700,6 +711,7 @@ export function useEventDefinitionsConfigurator({
     setNewName,
     setNewShortName,
     setNewIsShot,
+    setNewIsTeamEvent,
     setNewScore,
     setCreating,
     handleToggleEnabled,

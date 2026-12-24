@@ -40,6 +40,7 @@ export const EventDefinitionsConfigurator: React.FC<
     newName,
     newShortName,
     newIsShot,
+    newIsTeamEvent,
     newScore,
     isLocked,
     activeCategoryDefs,
@@ -52,6 +53,7 @@ export const EventDefinitionsConfigurator: React.FC<
     setNewName,
     setNewShortName,
     setNewIsShot,
+    setNewIsTeamEvent,
     setNewScore,
     setCreating,
     handleToggleEnabled,
@@ -262,6 +264,11 @@ export const EventDefinitionsConfigurator: React.FC<
                         {def.isShot && (
                           <span className="text-[9px] px-1 py-0.2 rounded bg-amber-950 border border-amber-800 text-amber-300">
                             Shot
+                          </span>
+                        )}
+                        {def.isTeamEvent && (
+                          <span className="text-[9px] px-1 py-0.2 rounded bg-sky-950 border border-sky-800 text-sky-300">
+                            Team
                           </span>
                         )}
                         {def.isCustom && (
@@ -492,6 +499,22 @@ export const EventDefinitionsConfigurator: React.FC<
                 className="text-xs text-amber-300 cursor-pointer"
               >
                 Shot action (Goal target map enabled)
+              </label>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <input
+                type="checkbox"
+                id="isTeamEventCheck"
+                checked={newIsTeamEvent}
+                onChange={(e) => setNewIsTeamEvent(e.target.checked)}
+                className="w-4 h-4 rounded border-gray-700 bg-gray-800 text-blue-600 focus:ring-0 cursor-pointer"
+              />
+              <label
+                htmlFor="isTeamEventCheck"
+                className="text-xs text-sky-300 cursor-pointer"
+              >
+                Team event (excluded from individual player stats)
               </label>
             </div>
 

@@ -974,6 +974,126 @@
         }
       }
     },
+    "/api/Matches/{matchId}/studio-snapshot": {
+      "get": {
+        "tags": [
+          "Matches"
+        ],
+        "parameters": [
+          {
+            "name": "matchId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "$ref": "#/components/schemas/MatchStudioSnapshotResponse"
+                }
+              },
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MatchStudioSnapshotResponse"
+                }
+              },
+              "text/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MatchStudioSnapshotResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              },
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              },
+              "text/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              },
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              },
+              "text/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              },
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              },
+              "text/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              },
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              },
+              "text/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/Matches/{matchId}/lineups/{playerRosterId}": {
       "post": {
         "tags": [
@@ -2247,6 +2367,165 @@
               "text/json": {
                 "schema": {
                   "$ref": "#/components/schemas/MatchSyncBatchResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationProblemDetails"
+                }
+              },
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationProblemDetails"
+                }
+              },
+              "text/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationProblemDetails"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              },
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              },
+              "text/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              },
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              },
+              "text/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              },
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              },
+              "text/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              },
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              },
+              "text/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/Matches/{matchId}/studio-publish": {
+      "post": {
+        "tags": [
+          "Matches"
+        ],
+        "parameters": [
+          {
+            "name": "matchId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PublishMatchStudioRequest"
+              }
+            },
+            "text/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PublishMatchStudioRequest"
+              }
+            },
+            "application/*+json": {
+              "schema": {
+                "$ref": "#/components/schemas/PublishMatchStudioRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "$ref": "#/components/schemas/PublishMatchStudioResponse"
+                }
+              },
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PublishMatchStudioResponse"
+                }
+              },
+              "text/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PublishMatchStudioResponse"
                 }
               }
             }
@@ -7235,6 +7514,9 @@
             "type": "integer",
             "format": "int32",
             "nullable": true
+          },
+          "isTeamEvent": {
+            "type": "boolean"
           }
         },
         "additionalProperties": false
@@ -7284,6 +7566,19 @@
             "type": "number",
             "format": "double",
             "nullable": true
+          },
+          "videoTimeSec": {
+            "type": "number",
+            "format": "double",
+            "nullable": true
+          },
+          "normalizedMatchTime": {
+            "type": "string",
+            "format": "date-span",
+            "nullable": true
+          },
+          "isNormalizedTimeLocked": {
+            "type": "boolean"
           }
         },
         "additionalProperties": false
@@ -7310,6 +7605,16 @@
           "timeOut": {
             "type": "string",
             "format": "date-time",
+            "nullable": true
+          },
+          "timeInVideoSec": {
+            "type": "number",
+            "format": "double",
+            "nullable": true
+          },
+          "timeOutVideoSec": {
+            "type": "number",
+            "format": "double",
             "nullable": true
           }
         },
@@ -7400,6 +7705,11 @@
           "timestamp": {
             "type": "string",
             "format": "date-time"
+          },
+          "videoTimeSec": {
+            "type": "number",
+            "format": "double",
+            "nullable": true
           }
         },
         "additionalProperties": false
@@ -7492,6 +7802,9 @@
             "type": "integer",
             "format": "int32",
             "nullable": true
+          },
+          "isTeamEvent": {
+            "type": "boolean"
           },
           "isCustom": {
             "type": "boolean"
@@ -7602,6 +7915,14 @@
           "teamName": {
             "type": "string",
             "nullable": true
+          },
+          "isNormalizedTimeLocked": {
+            "type": "boolean"
+          },
+          "videoTimeSec": {
+            "type": "number",
+            "format": "double",
+            "nullable": true
           }
         },
         "additionalProperties": false
@@ -7629,6 +7950,11 @@
             "items": {
               "$ref": "#/components/schemas/PlayerPresenceItemDto"
             },
+            "nullable": true
+          },
+          "timeInVideoSec": {
+            "type": "number",
+            "format": "double",
             "nullable": true
           }
         },
@@ -7667,6 +7993,9 @@
             "type": "integer",
             "format": "int32",
             "nullable": true
+          },
+          "isTeamEvent": {
+            "type": "boolean"
           }
         },
         "additionalProperties": false
@@ -7749,6 +8078,10 @@
           "guestScore": {
             "type": "integer",
             "format": "int32",
+            "nullable": true
+          },
+          "reviewVideoUrl": {
+            "type": "string",
             "nullable": true
           }
         },
@@ -7936,6 +8269,57 @@
         },
         "additionalProperties": false
       },
+      "MatchStudioSnapshotResponse": {
+        "type": "object",
+        "properties": {
+          "match": {
+            "$ref": "#/components/schemas/MatchAnalysisMatchResponse"
+          },
+          "teams": {
+            "$ref": "#/components/schemas/MatchStudioTeamsResponse"
+          },
+          "sport": {
+            "$ref": "#/components/schemas/MatchAnalysisSportResponse"
+          },
+          "sportConfiguration": {
+            "$ref": "#/components/schemas/MatchAnalysisSportConfigurationResponse"
+          },
+          "homeLineup": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MatchAnalysisLineupPlayerResponse"
+            },
+            "nullable": true
+          },
+          "guestLineup": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MatchAnalysisLineupPlayerResponse"
+            },
+            "nullable": true
+          },
+          "eventDefinitions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MatchAnalysisEventDefinitionResponse"
+            },
+            "nullable": true
+          }
+        },
+        "additionalProperties": false
+      },
+      "MatchStudioTeamsResponse": {
+        "type": "object",
+        "properties": {
+          "home": {
+            "$ref": "#/components/schemas/MatchAnalysisTeamResponse"
+          },
+          "guest": {
+            "$ref": "#/components/schemas/MatchAnalysisTeamResponse"
+          }
+        },
+        "additionalProperties": false
+      },
       "MatchSyncBatchRequest": {
         "type": "object",
         "properties": {
@@ -8063,6 +8447,10 @@
             "type": "string",
             "format": "uuid",
             "nullable": true
+          },
+          "reviewVideoUrl": {
+            "type": "string",
+            "nullable": true
           }
         },
         "additionalProperties": false
@@ -8109,6 +8497,14 @@
             "nullable": true
           },
           "shotLocationY": {
+            "type": "number",
+            "format": "double",
+            "nullable": true
+          },
+          "isNormalizedTimeLocked": {
+            "type": "boolean"
+          },
+          "videoTimeSec": {
             "type": "number",
             "format": "double",
             "nullable": true
@@ -8178,6 +8574,16 @@
             "type": "string",
             "format": "date-time",
             "nullable": true
+          },
+          "timeInVideoSec": {
+            "type": "number",
+            "format": "double",
+            "nullable": true
+          },
+          "timeOutVideoSec": {
+            "type": "number",
+            "format": "double",
+            "nullable": true
           }
         },
         "additionalProperties": false
@@ -8227,6 +8633,127 @@
         },
         "additionalProperties": { }
       },
+      "PublishMatchStudioRequest": {
+        "type": "object",
+        "properties": {
+          "teamIds": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "nullable": true
+          },
+          "events": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CreateGameEventRequest"
+            },
+            "nullable": true
+          },
+          "anchors": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CreateTimeAnchorRequest"
+            },
+            "nullable": true
+          },
+          "presences": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CreatePlayerPresenceRequest"
+            },
+            "nullable": true
+          },
+          "homeScore": {
+            "type": "integer",
+            "format": "int32",
+            "nullable": true
+          },
+          "guestScore": {
+            "type": "integer",
+            "format": "int32",
+            "nullable": true
+          },
+          "temperature": {
+            "type": "number",
+            "format": "double",
+            "nullable": true
+          },
+          "reviewVideoUrl": {
+            "type": "string",
+            "nullable": true
+          },
+          "normalizeTime": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      },
+      "PublishMatchStudioResponse": {
+        "type": "object",
+        "properties": {
+          "matchId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "publishedTeamIds": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "nullable": true
+          },
+          "normalizedTeamIds": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "nullable": true
+          },
+          "syncedEventIds": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "nullable": true
+          },
+          "syncedAnchorIds": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "nullable": true
+          },
+          "syncedPresenceIds": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "nullable": true
+          },
+          "homeScore": {
+            "type": "integer",
+            "format": "int32",
+            "nullable": true
+          },
+          "guestScore": {
+            "type": "integer",
+            "format": "int32",
+            "nullable": true
+          },
+          "reviewVideoUrl": {
+            "type": "string",
+            "nullable": true
+          }
+        },
+        "additionalProperties": false
+      },
       "QuickMatchResponse": {
         "type": "object",
         "properties": {
@@ -8271,6 +8798,10 @@
           "temperature": {
             "type": "number",
             "format": "double",
+            "nullable": true
+          },
+          "reviewVideoUrl": {
+            "type": "string",
             "nullable": true
           }
         },
@@ -8456,6 +8987,11 @@
           "substitutionTime": {
             "type": "string",
             "format": "date-time"
+          },
+          "substitutionVideoSec": {
+            "type": "number",
+            "format": "double",
+            "nullable": true
           }
         },
         "additionalProperties": false
@@ -8655,6 +9191,11 @@
           "timeOut": {
             "type": "string",
             "format": "date-time"
+          },
+          "timeOutVideoSec": {
+            "type": "number",
+            "format": "double",
+            "nullable": true
           }
         },
         "additionalProperties": false
@@ -8684,6 +9225,11 @@
           "timestamp": {
             "type": "string",
             "format": "date-time"
+          },
+          "videoTimeSec": {
+            "type": "number",
+            "format": "double",
+            "nullable": true
           }
         },
         "additionalProperties": false
@@ -8776,6 +9322,20 @@
           "shotLocationY": {
             "type": "number",
             "format": "double",
+            "nullable": true
+          },
+          "videoTimeSec": {
+            "type": "number",
+            "format": "double",
+            "nullable": true
+          },
+          "normalizedMatchTime": {
+            "type": "string",
+            "format": "date-span",
+            "nullable": true
+          },
+          "isNormalizedTimeLocked": {
+            "type": "boolean",
             "nullable": true
           }
         },

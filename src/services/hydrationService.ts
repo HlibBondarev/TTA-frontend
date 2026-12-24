@@ -111,6 +111,9 @@ export const mapTimeAnchorResponseToLocal = (
     periodNumber: anchor.periodNumber,
     type,
     timestamp: anchor.timestamp,
+    ...(anchor.videoTimeSec !== undefined
+      ? { videoTimeSec: anchor.videoTimeSec }
+      : {}),
     sequenceNumber: HYDRATED_ANCHOR_SEQUENCE_NUMBER,
     isSynced: 1,
   };
@@ -871,6 +874,9 @@ const persistHydrationPayloads = async (
         ...(def.foulImpact !== undefined ? { foulImpact: def.foulImpact } : {}),
         ...(def.penaltyDurationSeconds !== undefined
           ? { penaltyDurationSeconds: def.penaltyDurationSeconds }
+          : {}),
+        ...(def.isTeamEvent !== undefined
+          ? { isTeamEvent: def.isTeamEvent }
           : {}),
         isCustom: def.isCustom,
         isEnabled: def.isEnabled ?? true,

@@ -1,7 +1,10 @@
 import { renderHook, act, waitFor } from "@testing-library/react";
 import { vi, describe, it, expect, beforeEach } from "vitest";
 import { useEventDefinitionsConfigurator } from "../hooks/useEventDefinitionsConfigurator";
-import { eventDefinitionService } from "../../../services/eventDefinitionService";
+import {
+  eventDefinitionService,
+  type EventDefinitionResponse,
+} from "../../../services/eventDefinitionService";
 import { replaceSportEventDefinitionsInDb } from "../../../db/eventService";
 import { db } from "../../../db/ttaDatabase";
 
@@ -1242,6 +1245,120 @@ describe("useEventDefinitionsConfigurator", () => {
       result.current.definitions.find((d) => d.id === "custom-score-1")?.score,
     ).toBe(3);
     expect(result.current.newScore).toBe(0);
+  });
+
+  describe("team events", () => {
+    const createCustomDefinition = async (
+      response: EventDefinitionResponse,
+      isTeamEvent?: boolean,
+    ) => {
+      vi.mocked(eventDefinitionService.createCustom).mockResolvedValue(
+        response,
+      );
+      const { result } = renderHook(() =>
+        useEventDefinitionsConfigurator({ sportId: mockSportId }),
+      );
+      await waitFor(() => {
+        expect(result.current.loading).toBe(false);
+      });
+      expect(result.current.newIsTeamEvent).toBe(false);
+
+      act(() => {
+        result.current.setIsModalOpen(true);
+        result.current.setNewName("Bench Timeout");
+        result.current.setNewShortName("BT");
+        if (isTeamEvent !== undefined) {
+          result.current.setNewIsTeamEvent(isTeamEvent);
+        }
+      });
+      await act(async () => {
+        await result.current.handleCreateCustom({
+          preventDefault: vi.fn(),
+        } as unknown as React.SyntheticEvent<HTMLFormElement>);
+      });
+      return result;
+    };
+
+    it("should send isTeamEvent to createCustom, persist it to Dexie and reset the flag", async () => {
+      const result = await createCustomDefinition(
+        { id: "custom-team-1", name: "Bench Timeout", isTeamEvent: true },
+        true,
+      );
+
+      expect(eventDefinitionService.createCustom).toHaveBeenCalledWith(
+        mockSportId,
+        expect.objectContaining({ isTeamEvent: true }),
+      );
+      expect(db.eventdefinitions.put).toHaveBeenCalledWith(
+        expect.objectContaining({ id: "custom-team-1", isTeamEvent: true }),
+      );
+      expect(
+        result.current.definitions.find((d) => d.id === "custom-team-1")
+          ?.isTeamEvent,
+      ).toBe(true);
+      expect(result.current.newIsTeamEvent).toBe(false);
+    });
+
+    it("should create a player-level definition by default", async () => {
+      await createCustomDefinition({ id: "custom-solo-1", isTeamEvent: false });
+
+      expect(eventDefinitionService.createCustom).toHaveBeenCalledWith(
+        mockSportId,
+        expect.objectContaining({ isTeamEvent: false }),
+      );
+      expect(db.eventdefinitions.put).toHaveBeenCalledWith(
+        expect.objectContaining({ id: "custom-solo-1", isTeamEvent: false }),
+      );
+    });
+
+    it("should keep the submitted flag when the response omits it", async () => {
+      await createCustomDefinition({ id: "custom-team-2" }, true);
+
+      expect(db.eventdefinitions.put).toHaveBeenCalledWith(
+        expect.objectContaining({ id: "custom-team-2", isTeamEvent: true }),
+      );
+    });
+
+    it("should forget the flag when the dialog is closed", async () => {
+      const { result } = renderHook(() =>
+        useEventDefinitionsConfigurator({ sportId: mockSportId }),
+      );
+      await waitFor(() => {
+        expect(result.current.loading).toBe(false);
+      });
+
+      act(() => {
+        result.current.setIsModalOpen(true);
+        result.current.setNewIsTeamEvent(true);
+      });
+      expect(result.current.newIsTeamEvent).toBe(true);
+      act(() => {
+        result.current.setIsModalOpen(false);
+      });
+
+      expect(result.current.newIsTeamEvent).toBe(false);
+    });
+
+    it("should sync isTeamEvent of loaded definitions to Dexie and omit it when unknown", async () => {
+      vi.mocked(eventDefinitionService.getAvailableForSport).mockResolvedValue([
+        { id: "def-timeout", name: "Timeout", isTeamEvent: true, sortOrder: 1 },
+        { id: "def-legacy", name: "Legacy", sortOrder: 2 },
+      ]);
+      renderHook(() =>
+        useEventDefinitionsConfigurator({ sportId: mockSportId }),
+      );
+
+      await waitFor(() => {
+        expect(replaceSportEventDefinitionsInDb).toHaveBeenCalled();
+      });
+
+      const [, records] = vi.mocked(replaceSportEventDefinitionsInDb).mock
+        .calls[0];
+      const timeout = records.find((record) => record.id === "def-timeout");
+      const legacy = records.find((record) => record.id === "def-legacy");
+      expect(timeout?.isTeamEvent).toBe(true);
+      expect(legacy).not.toHaveProperty("isTeamEvent");
+    });
   });
 
   it("should accept a zero score", async () => {

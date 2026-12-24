@@ -1,0 +1,367 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  createStudioEngineClient,
+  PROTOCOL_PARSE_TIMEOUT_MS,
+  type StudioEngineClient,
+} from "../services/studioEngineClient";
+import type { ProtocolParseRequest } from "../types/studioEngineTypes";
+import {
+  createHealth,
+  createProject,
+  createSnapshot,
+  PROJECT_ID,
+} from "./fixtures/studioFixtures";
+
+const BASE_URL = "http://127.0.0.1:8000";
+const TEST_KEY = "test-key";
+const PROJECT_URL = `${BASE_URL}/v1/studio/projects/${PROJECT_ID}`;
+
+const fetchMock = vi.fn<typeof fetch>();
+const onReachability = vi.fn();
+
+const createClient = (): StudioEngineClient =>
+  createStudioEngineClient(
+    { baseUrl: BASE_URL, apiKey: TEST_KEY },
+    onReachability,
+  );
+
+const answerWith = (status: number, body?: unknown): void => {
+  const text = body === undefined ? null : JSON.stringify(body);
+  fetchMock.mockResolvedValueOnce(new Response(text, { status }));
+};
+
+/** Never answers, but fails like the browser once the request is aborted. */
+const answerNever = (): void => {
+  fetchMock.mockImplementationOnce(
+    (_url, init) =>
+      new Promise((_resolve, reject) => {
+        init?.signal?.addEventListener("abort", () =>
+          reject(new DOMException("Aborted", "AbortError")),
+        );
+      }),
+  );
+};
+
+const parseRequest: ProtocolParseRequest = {
+  studioSnapshot: createSnapshot(),
+  imageBase64: "data:image/png;base64,c2Nhbg==",
+  imageMimeType: "image/png",
+  homeCapColorHint: null,
+};
+const analyzeRequest = {
+  skipPass2: false,
+  homeCapColorHint: null,
+  period1HomeDefendedSide: null,
+};
+
+beforeEach(() => {
+  fetchMock.mockReset();
+  vi.stubGlobal("fetch", fetchMock);
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
+
+describe("studio engine requests", () => {
+  const createRequest = { studioSnapshot: { homeLineup: [] } };
+
+  it.each<
+    [string, string, string, unknown, (client: StudioEngineClient) => unknown]
+  >([
+    [
+      "listProjects",
+      "GET",
+      `${BASE_URL}/v1/studio/projects`,
+      undefined,
+      (client) => client.listProjects(),
+    ],
+    [
+      "createProject",
+      "POST",
+      `${BASE_URL}/v1/studio/projects`,
+      createRequest,
+      (client) => client.createProject(createRequest),
+    ],
+    [
+      "getProject",
+      "GET",
+      PROJECT_URL,
+      undefined,
+      (client) => client.getProject(PROJECT_ID),
+    ],
+    [
+      "updateProject",
+      "PATCH",
+      PROJECT_URL,
+      { protocol: null },
+      (client) => client.updateProject(PROJECT_ID, { protocol: null }),
+    ],
+    [
+      "parseProtocol",
+      "POST",
+      `${BASE_URL}/v1/studio/protocol/parse`,
+      parseRequest,
+      (client) => client.parseProtocol(parseRequest),
+    ],
+    [
+      "startStitch",
+      "POST",
+      `${PROJECT_URL}/stitch`,
+      undefined,
+      (client) => client.startStitch(PROJECT_ID),
+    ],
+    [
+      "startAnalysis",
+      "POST",
+      `${PROJECT_URL}/analyze`,
+      analyzeRequest,
+      (client) => client.startAnalysis(PROJECT_ID, analyzeRequest),
+    ],
+    [
+      "createMediaToken",
+      "POST",
+      `${PROJECT_URL}/media-token`,
+      undefined,
+      (client) => client.createMediaToken(PROJECT_ID),
+    ],
+  ])("sends %s as %s", async (_name, method, url, body, send) => {
+    answerWith(200, { projectId: PROJECT_ID });
+
+    await expect(send(createClient())).resolves.toEqual({
+      projectId: PROJECT_ID,
+    });
+
+    const [requestedUrl, init] = fetchMock.mock.calls[0];
+    expect(requestedUrl).toBe(url);
+    expect(init?.method).toBe(method);
+    expect(init?.body).toBe(body === undefined ? undefined : JSON.stringify(body));
+    expect(init?.headers).toEqual({
+      "X-Internal-Api-Key": TEST_KEY,
+      ...(body === undefined ? {} : { "Content-Type": "application/json" }),
+    });
+  });
+
+  it.each<[string, string, (client: StudioEngineClient) => Promise<void>]>([
+    ["deleteProject", PROJECT_URL, (client) => client.deleteProject(PROJECT_ID)],
+    [
+      "cancelStitch",
+      `${PROJECT_URL}/stitch`,
+      (client) => client.cancelStitch(PROJECT_ID),
+    ],
+    [
+      "cancelAnalysis",
+      `${PROJECT_URL}/analyze`,
+      (client) => client.cancelAnalysis(PROJECT_ID),
+    ],
+  ])("accepts the empty answer of %s", async (_name, url, send) => {
+    answerWith(204);
+
+    await expect(send(createClient())).resolves.toBeUndefined();
+
+    expect(fetchMock).toHaveBeenCalledWith(
+      url,
+      expect.objectContaining({ method: "DELETE" }),
+    );
+  });
+
+  it("checks the health without revealing the key", async () => {
+    answerWith(200, createHealth());
+
+    await expect(createClient().getHealth()).resolves.toEqual(createHealth());
+
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe(`${BASE_URL}/health`);
+    expect(init?.headers).toEqual({});
+    expect(onReachability).not.toHaveBeenCalled();
+  });
+
+  it("escapes the project id", async () => {
+    answerWith(200, createProject());
+
+    await createClient().getProject("../a b");
+
+    expect(fetchMock.mock.calls[0][0]).toBe(
+      `${BASE_URL}/v1/studio/projects/..%2Fa%20b`,
+    );
+  });
+});
+
+describe("studio engine failures", () => {
+  it.each([
+    [401, "Invalid or missing X-Internal-Api-Key.", "auth", "auth_error"],
+    [409, "The project is being stitched.", "conflict", "connected"],
+    [503, "GEMINI_API_KEY is not configured.", "unavailable", "connected"],
+  ])(
+    "reports HTTP %d with the message of the engine",
+    async (status, detail, kind, reachability) => {
+      answerWith(status, { detail });
+
+      await expect(createClient().listProjects()).rejects.toMatchObject({
+        kind,
+        status,
+        message: expect.stringContaining(detail),
+      });
+
+      expect(onReachability).toHaveBeenCalledExactlyOnceWith(reachability);
+    },
+  );
+
+  it.each([
+    [[null]],
+    [[{ loc: null, msg: "Field required" }]],
+    [[{ loc: ["header"], msg: 42 }]],
+  ])("still recognizes a refused key with the details %j", async (detail) => {
+    answerWith(401, { detail });
+
+    await expect(createClient().listProjects()).rejects.toMatchObject({
+      kind: "auth",
+      status: 401,
+    });
+
+    expect(onReachability).toHaveBeenCalledExactlyOnceWith("auth_error");
+  });
+
+  it("survives an error page that is no JSON", async () => {
+    fetchMock.mockResolvedValueOnce(
+      new Response("<html>Bad gateway</html>", { status: 502 }),
+    );
+
+    await expect(createClient().listProjects()).rejects.toMatchObject({
+      kind: "server",
+      message: "The local engine answered with HTTP 502.",
+    });
+  });
+
+  it("recognizes another program on the same address", async () => {
+    fetchMock.mockResolvedValueOnce(new Response("<html></html>"));
+
+    await expect(createClient().listProjects()).rejects.toMatchObject({
+      kind: "server",
+      message: expect.stringContaining(
+        "did not answer like the Match Studio engine",
+      ),
+    });
+  });
+
+  it("explains a stopped service or a refused origin", async () => {
+    fetchMock.mockRejectedValueOnce(new TypeError("Failed to fetch"));
+
+    await expect(createClient().listProjects()).rejects.toMatchObject({
+      kind: "network",
+      message: expect.stringContaining("STUDIO_ALLOWED_ORIGINS"),
+    });
+
+    expect(onReachability).toHaveBeenCalledExactlyOnceWith("disconnected");
+  });
+
+  it("explains a connection that breaks while the answer is read", async () => {
+    const response = new Response("{}");
+    vi.spyOn(response, "text").mockRejectedValueOnce(
+      new TypeError("network error"),
+    );
+    fetchMock.mockResolvedValueOnce(response);
+
+    await expect(createClient().listProjects()).rejects.toMatchObject({
+      kind: "network",
+    });
+  });
+
+  it("never puts the key into a message", async () => {
+    answerWith(401, { detail: "Invalid or missing X-Internal-Api-Key." });
+
+    await expect(createClient().listProjects()).rejects.toMatchObject({
+      message: expect.not.stringContaining(TEST_KEY),
+    });
+  });
+});
+
+describe("studio engine time limits", () => {
+  it("gives a protocol scan three minutes", async () => {
+    vi.useFakeTimers();
+    answerNever();
+    const settled = vi.fn();
+    const scan = createClient().parseProtocol(parseRequest).catch(settled);
+
+    await vi.advanceTimersByTimeAsync(PROTOCOL_PARSE_TIMEOUT_MS - 1);
+    expect(settled).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    await scan;
+
+    expect(PROTOCOL_PARSE_TIMEOUT_MS).toBe(180000);
+    expect(settled).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        kind: "timeout",
+        message:
+          "The local engine did not answer within 180 seconds. Try again.",
+      }),
+    );
+    // A slow request does not mean that the connection is lost.
+    expect(onReachability).not.toHaveBeenCalled();
+  });
+
+  it("aborts the request together with the caller", async () => {
+    answerNever();
+    const controller = new AbortController();
+    const scan = createClient().parseProtocol(parseRequest, {
+      signal: controller.signal,
+    });
+
+    controller.abort(new Error("Cancelled by the user."));
+
+    await expect(scan).rejects.toThrow("Cancelled by the user.");
+    expect(fetchMock.mock.calls[0][1]?.signal?.aborted).toBe(true);
+    expect(onReachability).not.toHaveBeenCalled();
+  });
+
+  it.each([401, 500])(
+    "keeps the abort reason while the body of HTTP %d is read",
+    async (status) => {
+      const response = new Response(null, { status });
+      const readBody = vi.spyOn(response, "text");
+      fetchMock.mockImplementationOnce((_url, init) => {
+        readBody.mockImplementationOnce(
+          () =>
+            new Promise((_resolve, reject) => {
+              init?.signal?.addEventListener("abort", () =>
+                reject(new DOMException("Aborted", "AbortError")),
+              );
+            }),
+        );
+        return Promise.resolve(response);
+      });
+      const controller = new AbortController();
+      const reason = new Error("Cancelled by the user.");
+      const settled = vi.fn();
+      const request = createClient()
+        .listProjects({ signal: controller.signal })
+        .catch(settled);
+      await vi.waitFor(() => expect(readBody).toHaveBeenCalled());
+
+      controller.abort(reason);
+      await request;
+
+      expect(settled.mock.calls).toEqual([[reason]]);
+      expect(settled.mock.calls[0][0]).toBe(reason);
+      expect(onReachability).not.toHaveBeenCalled();
+    },
+  );
+
+  it("does not send a request that is already cancelled", async () => {
+    await expect(
+      createClient().listProjects({ signal: AbortSignal.abort() }),
+    ).rejects.toMatchObject({ name: "AbortError" });
+
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("leaves no timer behind after an answer", async () => {
+    vi.useFakeTimers();
+    answerWith(200, []);
+
+    await createClient().listProjects();
+
+    expect(vi.getTimerCount()).toBe(0);
+  });
+});

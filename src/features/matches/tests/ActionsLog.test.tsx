@@ -194,6 +194,45 @@ describe("ActionsLog Component", () => {
     expect(negativeAction).toHaveClass("text-rose-400");
   });
 
+  it("renders a compact Team badge only on team-level actions", async () => {
+    mockEventDefinitionsToArray.mockResolvedValue([
+      { id: "def-timeout", name: "Timeout", score: 0, isTeamEvent: true },
+      { id: "def-steal", name: "Steal", score: 0, isTeamEvent: false },
+      { id: "def-legacy", name: "Block", score: 0 },
+    ]);
+    const buildAction = (
+      id: string,
+      actionName: string,
+      eventDefinitionId: string,
+    ): ActionEntry => ({
+      id,
+      playerNumber: 1,
+      actionName,
+      isPositive: true,
+      timestamp: new Date("2026-07-20T12:00:00Z").toISOString(),
+      matchLineupId: "lineup-1",
+      eventDefinitionId,
+      isLeadToGoal: false,
+      isSynced: 0,
+      periodNumber: 1,
+    });
+    const store = createStoreWithActions([
+      buildAction("action-timeout", "Timeout", "def-timeout"),
+      buildAction("action-steal", "Steal", "def-steal"),
+      buildAction("action-block", "Block", "def-legacy"),
+    ]);
+
+    render(
+      <Provider store={store}>
+        <ActionsLog />
+      </Provider>,
+    );
+
+    const badge = await screen.findByText("Team");
+    expect(badge.parentElement).toHaveTextContent("#1 Timeout");
+    expect(screen.getAllByText("Team")).toHaveLength(1);
+  });
+
   it("allows toggling Goal Lead checkbox for unsynced non-goal actions", async () => {
     vi.mocked(eventService.updateGameEventTx).mockResolvedValue({
       id: "action-2",
