@@ -7,6 +7,10 @@ import {
 } from "../services/studioEngineClient";
 import { StudioEngineError } from "../services/studioEngineError";
 import {
+  loadStudioConnection,
+  saveStudioConnection,
+} from "../utils/studioConnectionStorage";
+import {
   createEngineClientMock,
   type EngineClientMock,
 } from "./fixtures/studioFixtures";
@@ -18,8 +22,14 @@ vi.mock("../services/studioEngineClient", async (importOriginal) => ({
   createStudioEngineClient: vi.fn(),
 }));
 
+const URL_ITEM = "tta-match-studio-engine-url";
 const KEY_ITEM = "tta-match-studio-api-key";
 const TEST_KEY = "test-key";
+const STORED_CONNECTION = {
+  baseUrl: "http://127.0.0.1:8000",
+  apiKey: TEST_KEY,
+  isKeyRemembered: false,
+};
 const PING_INTERVAL_MS = 15000;
 
 let client: EngineClientMock;
@@ -39,7 +49,7 @@ beforeEach(() => {
   vi.useFakeTimers();
   localStorage.clear();
   sessionStorage.clear();
-  sessionStorage.setItem(KEY_ITEM, TEST_KEY);
+  saveStudioConnection(STORED_CONNECTION);
   client = createEngineClientMock();
   vi.mocked(createStudioEngineClient).mockReset().mockReturnValue(client);
 });
@@ -55,7 +65,7 @@ describe("useStudioConnection", () => {
     expect(result.current).toMatchObject({
       status: "checking",
       statusMessage: "Checking the connection to the local engine.",
-      connection: { apiKey: TEST_KEY },
+      connection: STORED_CONNECTION,
     });
     await passTime();
 
@@ -63,6 +73,19 @@ describe("useStudioConnection", () => {
       status: "connected",
       statusMessage: "Connected to engine 0.1.0.",
     });
+  });
+
+  it("asks for a key when another tab has chosen another engine", async () => {
+    localStorage.setItem(URL_ITEM, "http://127.0.0.1:9000");
+    const { result } = renderHook(() => useStudioConnection());
+
+    await passTime();
+
+    expect(result.current).toMatchObject({
+      status: "auth_error",
+      connection: { baseUrl: "http://127.0.0.1:9000", apiKey: "" },
+    });
+    expect(client.listProjects).not.toHaveBeenCalled();
   });
 
   it("asks for a key when none is stored", async () => {
@@ -143,7 +166,7 @@ describe("useStudioConnection", () => {
       connection,
       expect.any(Function),
     );
-    expect(localStorage.getItem(KEY_ITEM)).toBe("other-key");
+    expect(loadStudioConnection()).toEqual(connection);
     await passTime();
     expect(result.current.status).toBe("connected");
   });
@@ -173,7 +196,7 @@ describe("useStudioConnection", () => {
   });
 
   it("forgets the key everywhere", async () => {
-    localStorage.setItem(KEY_ITEM, TEST_KEY);
+    localStorage.setItem(KEY_ITEM, sessionStorage.getItem(KEY_ITEM) ?? "");
     const { result } = renderHook(() => useStudioConnection());
     await passTime();
 

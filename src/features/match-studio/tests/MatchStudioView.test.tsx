@@ -4,6 +4,10 @@ import { Provider } from "react-redux";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MatchStudioView } from "../components/MatchStudioView";
 import { createStudioEngineClient } from "../services/studioEngineClient";
+import {
+  loadStudioConnection,
+  saveStudioConnection,
+} from "../utils/studioConnectionStorage";
 import navigationReducer from "../../../store/slices/navigationSlice";
 import {
   createEngineClientMock,
@@ -60,7 +64,11 @@ const openAndEditProject = async () => {
 beforeEach(() => {
   localStorage.clear();
   sessionStorage.clear();
-  sessionStorage.setItem("tta-match-studio-api-key", "test-key");
+  saveStudioConnection({
+    baseUrl: "http://127.0.0.1:8000",
+    apiKey: "test-key",
+    isKeyRemembered: false,
+  });
   client = createEngineClientMock();
   client.listProjects.mockResolvedValue([createSummary()]);
   vi.mocked(createStudioEngineClient).mockReset().mockReturnValue(client);
@@ -194,7 +202,11 @@ describe("MatchStudioView on a desktop screen", () => {
     await clickButtonAndSettle("Save Settings");
 
     expect(screen.getByText("Unsaved changes")).toBeInTheDocument();
-    expect(sessionStorage.getItem("tta-match-studio-api-key")).toBe("new-key");
+    expect(loadStudioConnection()).toEqual({
+      baseUrl: "http://127.0.0.1:8000",
+      apiKey: "new-key",
+      isKeyRemembered: false,
+    });
   });
 
   it("asks for the key again after it was cleared", async () => {

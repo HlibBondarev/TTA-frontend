@@ -94,9 +94,18 @@ describe("EngineSettingsDialog", () => {
   });
 
   it.each([
-    ["Engine URL", "engine.local", "Enter a full http:// or https:// address"],
+    [
+      "Engine URL",
+      "engine.local",
+      "Enter a full address: http:// for a local loopback address",
+    ],
+    [
+      "Engine URL",
+      "http://engine.example.com:8000",
+      "https:// for a remote one",
+    ],
     ["API Key", "ключ", "The API key may contain only Latin letters"],
-  ])("refuses an invalid value of %s", (label, value, message) => {
+  ])("refuses the %s %j", (label, value, message) => {
     renderDialog();
     changeField(label, value);
 
