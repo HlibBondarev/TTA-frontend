@@ -10,7 +10,19 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ProjectWorkspace } from "../components/ProjectWorkspace";
 import { StudioConfirmProvider } from "../components/StudioConfirmProvider";
 import { formatMatchSchedule } from "../../tournaments/utils/tournamentHelpers";
+import { StudioEngineError } from "../services/studioEngineError";
 import type { StudioProject } from "../types/studioEngineTypes";
+import {
+  createAnalyzedProject,
+  createDraft,
+  createStartingPresences,
+} from "./fixtures/draftFixtures";
+import {
+  getVideo,
+  installMediaElement,
+  scrubTo,
+  startPlaying,
+} from "./fixtures/mediaElement";
 import {
   createAnalysisState,
   createClip,
@@ -28,6 +40,8 @@ import {
   chooseFiles,
   clickButton,
   clickButtonAndSettle,
+  clickCaps,
+  clickText,
 } from "./fixtures/studioInteractions";
 
 const CAPTAIN_LABEL = "Home captain (optional)";
@@ -62,6 +76,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.useRealTimers();
+  vi.restoreAllMocks();
 });
 
 describe("ProjectWorkspace", () => {
@@ -206,9 +221,7 @@ describe("ProjectWorkspace", () => {
       screen.queryByRole("region", { name: "Period Clips" }),
     ).not.toBeInTheDocument();
     clickButton(/^3\. Substitutions/);
-    expect(
-      screen.getByText(/becomes available with PR 4.2/),
-    ).toBeInTheDocument();
+    expect(screen.getByText(/needs the review video/)).toBeInTheDocument();
     clickButton(/^4\. Final Review/);
     expect(
       screen.getByRole("region", { name: "Final Review & Publish" }),
@@ -310,5 +323,111 @@ describe("ProjectWorkspace", () => {
     act(() => unmount());
 
     expect(onUnsavedWorkChange).toHaveBeenLastCalledWith(false);
+  });
+});
+
+describe("ProjectWorkspace: substitutions", () => {
+  const analyzed = createAnalyzedProject({
+    presences: createStartingPresences("home"),
+  });
+  const REATTRIBUTE = "Re-attribute TTAs from Active Lineups";
+
+  /** Opens the third step of an analyzed project and replaces cap 4 by cap 8. */
+  const openSubstitutions = async () => {
+    installMediaElement();
+    await renderWorkspace(analyzed);
+    client.getDraft.mockResolvedValue(createDraft());
+    await act(async () => clickText(/^3\. Substitutions/));
+    scrubTo(200);
+    clickCaps(4, 8);
+  };
+
+  it("loads the draft and the video only when the step is opened", async () => {
+    installMediaElement();
+    await renderWorkspace(analyzed);
+    client.getDraft.mockResolvedValue(createDraft());
+    expect(client.getDraft).not.toHaveBeenCalled();
+    expect(client.createMediaToken).not.toHaveBeenCalled();
+
+    await act(async () => clickText(/^3\. Substitutions/));
+
+    expect(client.getDraft).toHaveBeenCalledTimes(1);
+    expect(client.createMediaToken).toHaveBeenCalledTimes(1);
+  });
+
+  it("saves the entered players together with the project", async () => {
+    await openSubstitutions();
+    expect(screen.getByText("Unsaved changes")).toBeInTheDocument();
+    expect(onUnsavedWorkChange).toHaveBeenLastCalledWith(true);
+
+    await act(async () => clickText("Save Project"));
+
+    expect(client.updateProject).toHaveBeenCalledExactlyOnceWith(PROJECT_ID, {
+      presences: expect.arrayContaining([
+        expect.objectContaining({
+          matchLineupId: getLineupId("home", 8),
+          timeInVideoSec: 200,
+          timeOutVideoSec: 580,
+        }),
+      ]),
+    });
+    expect(screen.getByText("All changes saved")).toBeInTheDocument();
+  });
+
+  it("saves the players with a re-attribution and keeps other changes", async () => {
+    await openSubstitutions();
+    clickText(/^1\. Match/);
+    changeField("Path of period 1, part 1", "D:/New.MOV");
+    clickText(/^3\. Substitutions/);
+    client.reattribute.mockImplementation((_projectId, { presences = [] }) => {
+      client.getProject.mockResolvedValue({ ...analyzed, presences });
+      return Promise.resolve(createDraft({ revision: 2 }));
+    });
+
+    await act(async () => clickText(REATTRIBUTE));
+
+    expect(screen.getByText(/^Revision 1 → 2/)).toBeInTheDocument();
+    expect(
+      screen.getByLabelText("Lions #4 → #8"),
+    ).toBeInTheDocument();
+    expect(screen.getByText("Unsaved changes")).toBeInTheDocument();
+    await act(async () => clickText("Save Project"));
+    expect(client.updateProject).toHaveBeenCalledExactlyOnceWith(PROJECT_ID, {
+      periodClips: [expect.objectContaining({ localPath: "D:/New.MOV" })],
+    });
+  });
+
+  it("keeps the players when a re-attribution is refused", async () => {
+    await openSubstitutions();
+    client.reattribute.mockRejectedValue(
+      new StudioEngineError("The project is being analyzed.", "conflict", 409),
+    );
+
+    await act(async () => clickText(REATTRIBUTE));
+
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "The project is being analyzed.",
+    );
+    expect(client.reattribute).toHaveBeenCalledTimes(1);
+    expect(
+      screen.getByLabelText("Lions #4 → #8"),
+    ).toBeInTheDocument();
+    expect(screen.getByText("Unsaved changes")).toBeInTheDocument();
+  });
+
+  it("keeps the position of the video while another step is shown", async () => {
+    await openSubstitutions();
+    await startPlaying();
+
+    clickText("Continue to Final Review");
+    expect(
+      screen.getByRole("region", { name: "Final Review & Publish" }),
+    ).toBeInTheDocument();
+    expect(getVideo().paused).toBe(true);
+    fireEvent.keyDown(document.body, { key: " " });
+    expect(getVideo().paused).toBe(true);
+    clickText(/^3\. Substitutions/);
+
+    expect(getVideo().currentTime).toBe(200);
   });
 });
