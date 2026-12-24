@@ -6,12 +6,14 @@ import {
   type StudioEngineErrorKind,
 } from "../services/studioEngineError";
 import type {
+  StudioAnalysisDraft,
   StudioAnalyzeRequest,
   StudioProject,
 } from "../types/studioEngineTypes";
 import {
   dropSavedEdits,
   getChangedFields,
+  getPlayerFields,
   type StudioProjectEdits,
 } from "../utils/projectEditUtils";
 import { isJobActive } from "../utils/studioFormatUtils";
@@ -25,7 +27,8 @@ export type StudioProjectAction =
   | "startStitch"
   | "cancelStitch"
   | "startAnalysis"
-  | "cancelAnalysis";
+  | "cancelAnalysis"
+  | "reattribute";
 
 export interface StudioActionFailure {
   action: StudioProjectAction;
@@ -48,11 +51,26 @@ export interface UseStudioProjectResult {
   cancelStitch: () => Promise<void>;
   startAnalysis: (request: StudioAnalyzeRequest) => Promise<void>;
   cancelAnalysis: () => Promise<void>;
+  /**
+   * Saves the players as shown and finds the players of all events again.
+   *
+   * Resolves to the new draft, or to `null` if it failed. A request that may have cost money is
+   * never repeated.
+   */
+  reattribute: (
+    rescanUnresolvedCrops: boolean,
+  ) => Promise<StudioAnalysisDraft | null>;
 }
 
 const hasActiveJob = (project: StudioProject | null): boolean =>
   project !== null &&
   (isJobActive(project.stitchState) || isJobActive(project.analysisState));
+
+/** While these run, the engine may still store a value that the user has already taken back. */
+const SAVING_ACTIONS: ReadonlySet<StudioProjectAction | null> = new Set([
+  "save",
+  "reattribute",
+]);
 
 /** Failures after which the engine may hold another state than the one shown. */
 const UNCERTAIN_KINDS: ReadonlySet<StudioEngineErrorKind> = new Set([
@@ -155,60 +173,93 @@ export function useStudioProject(
     [],
   );
 
-  const runAction = async (
+  /** Runs an action and shows the project that it leaves; resolves to `null` if it failed. */
+  const runAction = async <T extends { project: StudioProject }>(
     action: StudioProjectAction,
-    perform: () => Promise<StudioProject>,
-  ) => {
+    perform: () => Promise<T>,
+  ): Promise<T | null> => {
     versionRef.current += 1;
     setPendingAction(action);
     setFailure(null);
     try {
-      const nextProject = await perform();
+      const outcome = await perform();
       versionRef.current += 1;
       needsReconcileRef.current = false;
-      setSavedProject(nextProject);
+      setSavedProject(outcome.project);
       setSyncError(null);
+      return outcome;
     } catch (err) {
       setFailure({ action, message: getErrorMessage(err, ACTION_ERROR) });
       if (isOutcomeUncertain(err)) needsReconcileRef.current = true;
       // This action may also have outdated the read that an earlier one was waiting for. Only the
       // project is read again; an action may cost money and is never repeated.
       if (needsReconcileRef.current) reload();
+      return null;
     } finally {
       setPendingAction(null);
     }
   };
 
+  const runProjectAction = async (
+    action: StudioProjectAction,
+    perform: () => Promise<StudioProject>,
+  ) => {
+    await runAction(action, async () => ({ project: await perform() }));
+  };
+
+  const reattribute = async (rescanUnresolvedCrops: boolean) => {
+    if (!savedProject || !project || pendingAction !== null) return null;
+    const players = getPlayerFields(project);
+    const outcome = await runAction("reattribute", async () => {
+      const draft = await client.reattribute(projectId, {
+        ...players,
+        rescanUnresolvedCrops,
+      });
+      // The players are saved by now, whether or not the project can be read again.
+      const answer = await client.getProject(projectId).catch(() => null);
+      setEdits((current) => dropSavedEdits(current, players));
+      return {
+        draft,
+        isProjectRead: answer !== null,
+        project: answer ?? { ...savedProject, ...players },
+      };
+    });
+    if (outcome?.isProjectRead === false) reload();
+    return outcome?.draft ?? null;
+  };
+
   return {
     project,
-    // A running save may still store a value that the user has already taken back.
-    isDirty: pendingAction === "save" || Object.keys(changedFields).length > 0,
+    isDirty:
+      SAVING_ACTIONS.has(pendingAction) ||
+      Object.keys(changedFields).length > 0,
     syncError,
     pendingAction,
     failure,
     edit,
     reload,
     save: () =>
-      runAction("save", async () => {
+      runProjectAction("save", async () => {
         const saved = await client.updateProject(projectId, changedFields);
         setEdits((current) => dropSavedEdits(current, changedFields));
         return saved;
       }),
     startStitch: () =>
-      runAction("startStitch", () => client.startStitch(projectId)),
+      runProjectAction("startStitch", () => client.startStitch(projectId)),
     cancelStitch: () =>
-      runAction("cancelStitch", async () => {
+      runProjectAction("cancelStitch", async () => {
         await client.cancelStitch(projectId);
         return client.getProject(projectId);
       }),
     startAnalysis: (request) =>
-      runAction("startAnalysis", () =>
+      runProjectAction("startAnalysis", () =>
         client.startAnalysis(projectId, request),
       ),
     cancelAnalysis: () =>
-      runAction("cancelAnalysis", async () => {
+      runProjectAction("cancelAnalysis", async () => {
         await client.cancelAnalysis(projectId);
         return client.getProject(projectId);
       }),
+    reattribute,
   };
 }

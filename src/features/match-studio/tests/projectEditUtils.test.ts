@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { isDeepEqual } from "../utils/deepEqual";
-import { dropSavedEdits, getChangedFields } from "../utils/projectEditUtils";
+import {
+  dropSavedEdits,
+  getChangedFields,
+  getPlayerFields,
+} from "../utils/projectEditUtils";
+import { createStartingPresences } from "./fixtures/draftFixtures";
 import {
   createClip,
   createProject,
@@ -37,11 +42,46 @@ describe("getChangedFields", () => {
     expect(changes).toEqual({ homeCaptainLineupId });
   });
 
+  it("notices changed presences, but not an equal copy of them", () => {
+    const presences = createStartingPresences("home");
+    const project = createProject({ presences });
+    const fewer = presences.slice(1);
+
+    expect(getChangedFields(project, { presences: fewer })).toEqual({
+      presences: fewer,
+    });
+    expect(
+      getChangedFields(project, { presences: structuredClone(presences) }),
+    ).toEqual({});
+  });
+
   it("keeps an explicit null, which clears a field", () => {
     const project = createProject({ protocol: createProtocol() });
 
     expect(getChangedFields(project, { protocol: null })).toEqual({
       protocol: null,
+    });
+  });
+});
+
+describe("getPlayerFields", () => {
+  it("contains everything that a re-attribution saves", () => {
+    const project = createProject({
+      presences: createStartingPresences("home"),
+      goalkeepersByPeriod: {
+        "1": {
+          homeGoalkeeperLineupId: getLineupId("home", 1),
+          guestGoalkeeperLineupId: null,
+        },
+      },
+      homeCaptainLineupId: getLineupId("home", 4),
+    });
+
+    expect(getPlayerFields(project)).toEqual({
+      presences: project.presences,
+      goalkeepersByPeriod: project.goalkeepersByPeriod,
+      homeCaptainLineupId: project.homeCaptainLineupId,
+      guestCaptainLineupId: null,
     });
   });
 });

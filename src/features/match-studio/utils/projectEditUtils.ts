@@ -1,6 +1,7 @@
 import type {
   StudioProject,
   StudioProjectPatchRequest,
+  StudioReattributeRequest,
 } from "../types/studioEngineTypes";
 import { isDeepEqual } from "./deepEqual";
 
@@ -13,6 +14,7 @@ export type StudioProjectEdits = Partial<
     | "goalkeepersByPeriod"
     | "homeCaptainLineupId"
     | "guestCaptainLineupId"
+    | "presences"
   >
 >;
 
@@ -39,3 +41,16 @@ export const dropSavedEdits = (
   saved: StudioProjectPatchRequest,
 ): StudioProjectEdits =>
   filterEdits(edits, (field) => edits[field] !== saved[field]);
+
+/** Everything about the players that a re-attribution saves and then works with. */
+export const getPlayerFields = ({
+  presences,
+  goalkeepersByPeriod,
+  homeCaptainLineupId,
+  guestCaptainLineupId,
+}: StudioProject): Omit<StudioReattributeRequest, "rescanUnresolvedCrops"> => ({
+  presences,
+  goalkeepersByPeriod,
+  homeCaptainLineupId,
+  guestCaptainLineupId,
+});

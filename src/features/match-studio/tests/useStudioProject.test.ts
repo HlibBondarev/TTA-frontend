@@ -7,6 +7,7 @@ import {
 } from "../hooks/useStudioProject";
 import { StudioEngineError } from "../services/studioEngineError";
 import type { StudioProject } from "../types/studioEngineTypes";
+import { createDraft, createStartingPresences } from "./fixtures/draftFixtures";
 import {
   createAnalysisState,
   createClip,
@@ -37,7 +38,7 @@ const ANALYZING = createProject({
 const NO_ANSWER = new StudioEngineError("No answer.", "timeout");
 const NO_CONNECTION = new StudioEngineError("Cannot reach it.", "network");
 
-type JobAction = Exclude<StudioProjectAction, "save">;
+type JobAction = Exclude<StudioProjectAction, "save" | "reattribute">;
 
 const runJobAction = (
   studio: UseStudioProjectResult,
@@ -549,5 +550,148 @@ describe("useStudioProject: jobs", () => {
     await act(() => result.current.startStitch());
 
     expect(result.current.failure).toBeNull();
+  });
+});
+
+describe("useStudioProject: re-attribution", () => {
+  const presences = createStartingPresences("home", [1, 2]);
+  const saved = createProject({ presences, homeCaptainLineupId: HOME_CAPTAIN });
+  const nextDraft = createDraft({ revision: 2 });
+
+  const openEditedProject = async () => {
+    const view = await openProject();
+    act(() =>
+      view.result.current.edit({ presences, homeCaptainLineupId: HOME_CAPTAIN }),
+    );
+    client.reattribute.mockResolvedValue(nextDraft);
+    client.getProject.mockResolvedValue(saved);
+    return view;
+  };
+
+  it.each([false, true])(
+    "saves the players as shown and returns the new draft (paid rescan: %s)",
+    async (rescanUnresolvedCrops) => {
+      const { result } = await openEditedProject();
+
+      const draft = await act(() =>
+        result.current.reattribute(rescanUnresolvedCrops),
+      );
+
+      expect(draft).toBe(nextDraft);
+      expect(client.reattribute).toHaveBeenCalledExactlyOnceWith(PROJECT_ID, {
+        presences,
+        goalkeepersByPeriod: {},
+        homeCaptainLineupId: HOME_CAPTAIN,
+        guestCaptainLineupId: null,
+        rescanUnresolvedCrops,
+      });
+      expect(result.current).toMatchObject({
+        project: saved,
+        isDirty: false,
+        pendingAction: null,
+        failure: null,
+      });
+    },
+  );
+
+  it("keeps unsaved changes that have nothing to do with the players", async () => {
+    const { result } = await openEditedProject();
+    const periodClips = [createClip(1, 0), createClip(2, 0)];
+    act(() => result.current.edit({ periodClips }));
+
+    await act(() => result.current.reattribute(false));
+
+    expect(result.current.isDirty).toBe(true);
+    expect(result.current.project).toMatchObject({ presences, periodClips });
+    await act(() => result.current.save());
+    expect(client.updateProject).toHaveBeenCalledExactlyOnceWith(PROJECT_ID, {
+      periodClips,
+    });
+  });
+
+  it("keeps players that are changed while it runs", async () => {
+    const { result } = await openEditedProject();
+    const answer = holdNext(client.reattribute);
+    act(() => void result.current.reattribute(false));
+    expect(result.current).toMatchObject({
+      pendingAction: "reattribute",
+      isDirty: true,
+    });
+
+    const fewer = presences.slice(1);
+    act(() => result.current.edit({ presences: fewer }));
+    await answer(nextDraft);
+
+    expect(result.current).toMatchObject({
+      pendingAction: null,
+      isDirty: true,
+      project: { presences: fewer, homeCaptainLineupId: HOME_CAPTAIN },
+    });
+  });
+
+  it("knows that the players are saved even if the project cannot be read", async () => {
+    const { result } = await openEditedProject();
+    client.getProject.mockRejectedValue(NO_CONNECTION);
+
+    const draft = await act(() => result.current.reattribute(false));
+    await passTime();
+
+    expect(draft).toBe(nextDraft);
+    expect(result.current).toMatchObject({
+      isDirty: false,
+      failure: null,
+      syncError: NO_CONNECTION.message,
+      project: { presences, homeCaptainLineupId: HOME_CAPTAIN },
+    });
+    expect(client.reattribute).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    [new StudioEngineError("The project is being analysed.", "conflict", 409)],
+    [NO_ANSWER],
+    [NO_CONNECTION],
+  ])("reads the project after %s, but never repeats the request", async (error) => {
+    const { result } = await openEditedProject();
+    client.reattribute.mockRejectedValue(error);
+
+    const draft = await act(() => result.current.reattribute(true));
+    await passTime(POLL_INTERVAL_MS * 5);
+
+    expect(draft).toBeNull();
+    expect(client.reattribute).toHaveBeenCalledTimes(1);
+    expect(client.getProject).toHaveBeenCalledTimes(2);
+    // The engine has saved the players before its answer got lost.
+    expect(result.current).toMatchObject({
+      isDirty: false,
+      failure: { action: "reattribute", message: error.message },
+    });
+  });
+
+  it("keeps the players unsaved when the engine refuses them", async () => {
+    const { result } = await openEditedProject();
+    client.reattribute.mockRejectedValue(
+      new StudioEngineError("Unknown player.", "validation", 422),
+    );
+
+    await act(() => result.current.reattribute(false));
+
+    expect(client.getProject).toHaveBeenCalledTimes(1);
+    expect(result.current).toMatchObject({
+      isDirty: true,
+      project: { presences },
+      failure: { action: "reattribute", message: "Unknown player." },
+    });
+  });
+
+  it("waits for its turn", async () => {
+    const { result } = await openEditedProject();
+    const answer = holdNext(client.updateProject);
+    act(() => void result.current.save());
+
+    const draft = await act(() => result.current.reattribute(true));
+
+    expect(draft).toBeNull();
+    expect(client.reattribute).not.toHaveBeenCalled();
+    await answer(saved);
   });
 });

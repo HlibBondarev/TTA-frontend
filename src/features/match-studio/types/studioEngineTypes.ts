@@ -398,6 +398,7 @@ export interface StudioAnalysisState extends StudioJobState {
   isStale: boolean;
 }
 
+/** Closed interval of one player in the water, in seconds of the review video. */
 export interface StudioPresence {
   id: string;
   matchLineupId: string;
@@ -482,6 +483,212 @@ export interface StudioAnalyzeRequest {
   skipPass2: boolean;
   homeCapColorHint: CapColor | null;
   period1HomeDefendedSide: GoalSide | null;
+}
+
+// ------------------------------------------------------------------ analysis draft
+
+export type TimeAnchorType =
+  | "PeriodStart"
+  | "PeriodEnd"
+  | "StoppageStart"
+  | "StoppageEnd";
+
+export type StoppageReason =
+  | "goal"
+  | "timeout"
+  | "penalty"
+  | "technical"
+  | "period_end"
+  | "exclusion"
+  | "free_throw"
+  | "corner_throw"
+  | "goal_throw"
+  | "other_whistle";
+
+export type StudioEventSource = "visual" | "protocol" | "protocol_mirrored";
+export type StudioCapColorSource = "protocol" | "hint" | "default_home_white";
+export type OffCameraSubstitutionReason =
+  | "ON_BENCH"
+  | "EXCLUDED"
+  | "DISQUALIFIED";
+
+/** Possible player of an event whose cap could not be confirmed. */
+export interface CandidateLineup {
+  matchLineupId: string;
+  capNumber: number;
+  score: number;
+  reason: string;
+}
+
+export interface VideoMetadata {
+  durationSec: number;
+  width: number;
+  height: number;
+  fps: number;
+  hasAudio: boolean;
+  /** Time of the first frame; every timestamp of the draft is counted from it. */
+  videoStartUtc: string;
+  videoStartUtcSource:
+    | "provided"
+    | "derived_safe_past"
+    | "clamped_from_future";
+}
+
+export interface ModelMetadata {
+  pass1VlmModel: string;
+  detectorProvider: string;
+  detectorModel: string;
+  tracker: string;
+  capResolver: string;
+  pass2CapModel: string | null;
+  verifierModel: string | null;
+  verifierFastModel: string | null;
+}
+
+export interface StudioCapColors {
+  homeCapColor: CapColor;
+  guestCapColor: CapColor;
+  source: StudioCapColorSource;
+}
+
+/** Border of a period or of a stoppage; it applies to both teams. */
+export interface StudioDraftTimeAnchor {
+  id: string;
+  periodNumber: number;
+  type: TimeAnchorType;
+  videoTimeSec: number;
+  timestamp: string;
+  confidence: number;
+  needsReview: boolean;
+  evidence: string | null;
+  stoppageReason: StoppageReason | null;
+}
+
+/** One event of one team; the same action of the other team is its mirrored event. */
+export interface StudioDraftEvent {
+  id: string;
+  eventDefinitionId: string;
+  promptCode: string;
+  eventName: string;
+  isPositive: boolean;
+  isShot: boolean;
+  periodNumber: number;
+  /** `null` when the recording does not show the event. */
+  videoTimeSec: number | null;
+  /** Orders all events of the match, also those that the recording does not show. */
+  eventTimestamp: string;
+  isLeadToGoal: boolean;
+  matchLineupId: string | null;
+  resolvedCapNumber: number | null;
+  candidateLineupIds: CandidateLineup[];
+  actorBboxNormalized: number[] | null;
+  poolZoneHint: string | null;
+  eventConfidence: number;
+  capConfidence: number | null;
+  needsReview: boolean;
+  reviewReasons: string[];
+  locationX: number | null;
+  locationY: number | null;
+  shotLocationX: number | null;
+  shotLocationY: number | null;
+  teamSide: TeamSide;
+  teamId: string;
+  isTeamEvent: boolean;
+  source: StudioEventSource;
+  /** Elapsed clean seconds of the period, as far as the protocol tells them. */
+  normalizedMatchTimeSec: number | null;
+  isNormalizedTimeLocked: boolean;
+  leadsToEventId: string | null;
+  capColor: CapColor;
+  mirroredEventId: string | null;
+  protocolRowIndex: number | null;
+  actionCode: ProtocolActionCode | null;
+  hasCropSheet: boolean;
+  hasRetryCropSheet: boolean;
+}
+
+/** Protocol event of a player who was not in the water; the camera missed a substitution. */
+export interface OffCameraSubstitutionWarning {
+  eventId: string;
+  teamSide: TeamSide;
+  matchLineupId: string;
+  capNumber: number;
+  periodNumber: number;
+  videoTimeSec: number;
+  actionCode: ProtocolActionCode;
+  reason: OffCameraSubstitutionReason;
+  message: string;
+}
+
+/** Usage of one stage, in the same form as the usage of a protocol scan. */
+export type GeminiStageUsageDiagnostics = GeminiUsage;
+
+export interface GeminiUsageDiagnostics {
+  pass1: GeminiStageUsageDiagnostics;
+  verifier: GeminiStageUsageDiagnostics;
+  pass2: GeminiStageUsageDiagnostics;
+  total: GeminiTokenUsage;
+  estimatedCost: GeminiCostEstimate | null;
+}
+
+export interface StudioDraftDiagnostics {
+  pass1ChunksProcessed: number;
+  pass1RawObservationCount: number;
+  physicalEventCount: number;
+  pass2WindowsProcessed: number;
+  resolvedActorCount: number;
+  unresolvedActorCount: number;
+  protocolMatchedCount: number;
+  protocolInterpolatedCount: number;
+  protocolOutsideCoverageCount: number;
+  protocolDroppedFalseGoals: number;
+  protocolDroppedVisualEvents: number;
+  prunedGoalStoppages: number;
+  warnings: string[];
+  /** Warnings of the last attribution; every re-attribution replaces them. */
+  attributionWarnings: string[];
+  timingsSec: Record<string, number>;
+  geminiUsage: GeminiUsageDiagnostics;
+  /** What `geminiUsage.pass2` adds up: the analysis and every paid rescan. */
+  pass2Runs: GeminiStageUsageDiagnostics[];
+}
+
+export interface StudioAnalysisDraft {
+  schemaVersion: "1.0";
+  /** Identifies the analysis; every re-attribution of it increments `revision`. */
+  draftId: string;
+  revision: number;
+  projectId: string;
+  matchId: string;
+  createdAt: string;
+  updatedAt: string;
+  mode: StudioProjectMode;
+  singleTeamSide: TeamSide | null;
+  homeTeamId: string;
+  guestTeamId: string;
+  capColors: StudioCapColors;
+  videoMetadata: VideoMetadata;
+  modelMetadata: ModelMetadata;
+  events: StudioDraftEvent[];
+  timeAnchors: StudioDraftTimeAnchor[];
+  offCameraSubstitutionWarnings: OffCameraSubstitutionWarning[];
+  unplacedRosterHints: ProtocolUnplacedRosterHint[];
+  diagnostics: StudioDraftDiagnostics;
+}
+
+/** The engine first saves the project fields of the request and then attributes all events. */
+export interface StudioReattributeRequest
+  extends Partial<
+    Pick<
+      StudioProject,
+      | "presences"
+      | "goalkeepersByPeriod"
+      | "homeCaptainLineupId"
+      | "guestCaptainLineupId"
+    >
+  > {
+  /** Reads the saved crops of unresolved events again with Gemini, which costs money. */
+  rescanUnresolvedCrops: boolean;
 }
 
 // ------------------------------------------------------------------ service
