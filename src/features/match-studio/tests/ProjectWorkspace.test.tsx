@@ -1,0 +1,314 @@
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ProjectWorkspace } from "../components/ProjectWorkspace";
+import { StudioConfirmProvider } from "../components/StudioConfirmProvider";
+import { formatMatchSchedule } from "../../tournaments/utils/tournamentHelpers";
+import type { StudioProject } from "../types/studioEngineTypes";
+import {
+  createAnalysisState,
+  createClip,
+  createEngineClientMock,
+  createProject,
+  createProtocol,
+  createStitchedState,
+  createStitchState,
+  getLineupId,
+  PROJECT_ID,
+  type EngineClientMock,
+} from "./fixtures/studioFixtures";
+import {
+  changeField,
+  chooseFiles,
+  clickButton,
+  clickButtonAndSettle,
+} from "./fixtures/studioInteractions";
+
+const CAPTAIN_LABEL = "Home captain (optional)";
+const HOME_CAPTAIN = getLineupId("home", 4);
+
+let client: EngineClientMock;
+const onBack = vi.fn();
+const onUnsavedWorkChange = vi.fn();
+
+const renderWorkspace = async (project: StudioProject = createProject()) => {
+  client = createEngineClientMock(project);
+  const view = render(
+    <StudioConfirmProvider>
+      <ProjectWorkspace
+        client={client}
+        projectId={PROJECT_ID}
+        onBack={onBack}
+        onUnsavedWorkChange={onUnsavedWorkChange}
+      />
+    </StudioConfirmProvider>,
+  );
+  await screen.findByRole("heading", { name: "Lions vs Sharks" });
+  return view;
+};
+
+const getSaveButton = () =>
+  screen.getByRole("button", { name: "Save Project" });
+
+beforeEach(() => {
+  client = createEngineClientMock();
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+describe("ProjectWorkspace", () => {
+  it("opens a project on its first step", async () => {
+    await renderWorkspace();
+
+    expect(client.getProject).toHaveBeenCalledWith(
+      PROJECT_ID,
+      expect.anything(),
+    );
+    // The schedule is shown in the time zone of the computer.
+    const { scheduledAt } = createProject().studioSnapshot.match;
+    expect(
+      screen.getByText(
+        `Sample Cup · Match #17 · ${formatMatchSchedule(scheduledAt)} · Dual-Team`,
+      ),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("region", { name: "Period Clips" }),
+    ).toBeInTheDocument();
+    expect(screen.getByText("All changes saved")).toBeInTheDocument();
+    expect(getSaveButton()).toBeDisabled();
+  });
+
+  it("explains a project that cannot be loaded", async () => {
+    client.getProject.mockRejectedValueOnce(new Error("Project not found."));
+    render(
+      <StudioConfirmProvider>
+        <ProjectWorkspace
+          client={client}
+          projectId={PROJECT_ID}
+          onBack={onBack}
+          onUnsavedWorkChange={onUnsavedWorkChange}
+        />
+      </StudioConfirmProvider>,
+    );
+    expect(screen.getByText("Loading project...")).toBeInTheDocument();
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Project not found.",
+    );
+
+    clickButton(/Back to Projects/);
+    expect(onBack).toHaveBeenCalledTimes(1);
+    await clickButtonAndSettle("Retry");
+
+    expect(screen.getByText("Lions vs Sharks")).toBeInTheDocument();
+  });
+
+  it("tracks and saves changes", async () => {
+    await renderWorkspace();
+    expect(onUnsavedWorkChange).toHaveBeenLastCalledWith(false);
+
+    changeField(CAPTAIN_LABEL, HOME_CAPTAIN);
+    expect(screen.getByText("Unsaved changes")).toBeInTheDocument();
+    expect(onUnsavedWorkChange).toHaveBeenLastCalledWith(true);
+    await clickButtonAndSettle("Save Project");
+
+    expect(client.updateProject).toHaveBeenCalledExactlyOnceWith(PROJECT_ID, {
+      homeCaptainLineupId: HOME_CAPTAIN,
+    });
+    expect(screen.getByText("All changes saved")).toBeInTheDocument();
+    expect(onUnsavedWorkChange).toHaveBeenLastCalledWith(false);
+  });
+
+  it("explains why the changes were not saved", async () => {
+    await renderWorkspace();
+    client.updateProject.mockRejectedValue(new Error("Invalid captain."));
+    changeField(CAPTAIN_LABEL, HOME_CAPTAIN);
+
+    await clickButtonAndSettle("Save Project");
+
+    expect(screen.getByRole("alert")).toHaveTextContent("Invalid captain.");
+    expect(screen.getByText("Unsaved changes")).toBeInTheDocument();
+  });
+
+  it("does not save a clip without a path", async () => {
+    await renderWorkspace();
+
+    changeField("Path of period 1, part 1", "");
+
+    expect(
+      screen.getByText(/Enter a path for every clip/),
+    ).toBeInTheDocument();
+    expect(getSaveButton()).toBeDisabled();
+  });
+
+  it("adds the scanned protocol to the unsaved changes", async () => {
+    await renderWorkspace();
+    chooseFiles("Protocol image file", [
+      new File(["scan"], "protocol.png", { type: "image/png" }),
+    ]);
+
+    await clickButtonAndSettle("Scan Paper Protocol");
+    await screen.findByText("Score summary (РЕЗУЛЬТАТ)");
+
+    expect(screen.getByText("Unsaved changes")).toBeInTheDocument();
+    expect(
+      screen.getByText("1 clip(s) · protocol verified"),
+    ).toBeInTheDocument();
+  });
+
+  it("saves that the protocol was cleared", async () => {
+    await renderWorkspace(createProject({ protocol: createProtocol() }));
+
+    clickButton("Clear Protocol");
+    fireEvent.click(
+      within(screen.getByRole("dialog")).getByRole("button", {
+        name: "Clear Protocol",
+      }),
+    );
+    await clickButtonAndSettle("Save Project");
+
+    expect(client.updateProject).toHaveBeenCalledExactlyOnceWith(PROJECT_ID, {
+      protocol: null,
+    });
+  });
+
+  it("counts a running scan as unsaved work", async () => {
+    await renderWorkspace();
+    client.parseProtocol.mockImplementation(() => new Promise(() => {}));
+    chooseFiles("Protocol image file", [
+      new File(["scan"], "protocol.png", { type: "image/png" }),
+    ]);
+
+    clickButton("Scan Paper Protocol");
+
+    await waitFor(() =>
+      expect(onUnsavedWorkChange).toHaveBeenLastCalledWith(true),
+    );
+    expect(screen.getByText("All changes saved")).toBeInTheDocument();
+  });
+
+  it("keeps unfinished input while another step is shown", async () => {
+    await renderWorkspace(createProject({ periodClips: [] }));
+    changeField("Match Folder Path (optional)", "D:/Matches");
+
+    clickButton(/^2\. Stitch/);
+    expect(
+      screen.getByRole("region", { name: "Dual-Team Analysis" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("region", { name: "Period Clips" }),
+    ).not.toBeInTheDocument();
+    clickButton(/^3\. Substitutions/);
+    expect(
+      screen.getByText(/becomes available with PR 4.2/),
+    ).toBeInTheDocument();
+    clickButton(/^4\. Final Review/);
+    expect(
+      screen.getByRole("region", { name: "Final Review & Publish" }),
+    ).toBeInTheDocument();
+    clickButton(/^1\. Match/);
+
+    expect(screen.getByLabelText("Match Folder Path (optional)")).toHaveValue(
+      "D:/Matches",
+    );
+  });
+
+  it("locks the clips while they are being stitched", async () => {
+    await renderWorkspace();
+    client.startStitch.mockResolvedValue(
+      createProject({
+        stitchState: createStitchState({ status: "queued" }),
+      }),
+    );
+
+    clickButton(/^2\. Stitch/);
+    await clickButtonAndSettle("Start Stitch");
+    clickButton(/^1\. Match/);
+
+    expect(screen.getByLabelText("Path of period 1, part 1")).toBeDisabled();
+    expect(screen.getByText("Stitching 0%")).toBeInTheDocument();
+  });
+
+  it("shows that the project could not be updated and tries again", async () => {
+    await renderWorkspace();
+    vi.useFakeTimers();
+    client.startStitch.mockResolvedValue(
+      createProject({
+        stitchState: createStitchState({ status: "processing" }),
+      }),
+    );
+    clickButton(/^2\. Stitch/);
+    await clickButtonAndSettle("Start Stitch");
+    client.getProject.mockRejectedValueOnce(new Error("Cannot reach it."));
+
+    await act(() => vi.advanceTimersByTimeAsync(2000));
+    expect(screen.getByRole("alert")).toHaveTextContent("Cannot reach it.");
+    expect(screen.getByText("Stitching 0%")).toBeInTheDocument();
+    await clickButtonAndSettle("Retry");
+
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("starts and cancels an analysis of the stitched video", async () => {
+    const stitched = { stitchState: createStitchedState() };
+    await renderWorkspace(createProject(stitched));
+    client.startAnalysis.mockResolvedValue(
+      createProject({
+        ...stitched,
+        analysisState: createAnalysisState({ status: "queued" }),
+      }),
+    );
+    client.getProject.mockResolvedValue(
+      createProject({
+        ...stitched,
+        analysisState: createAnalysisState({ status: "cancelled" }),
+      }),
+    );
+    clickButton(/^2\. Stitch/);
+
+    await clickButtonAndSettle("Start Analysis");
+    expect(screen.getByText("Analyzing 0%")).toBeInTheDocument();
+    await clickButtonAndSettle("Cancel Analysis");
+
+    expect(client.startAnalysis).toHaveBeenCalledExactlyOnceWith(
+      PROJECT_ID,
+      expect.objectContaining({ skipPass2: false }),
+    );
+    expect(client.cancelAnalysis).toHaveBeenCalledExactlyOnceWith(PROJECT_ID);
+    expect(screen.getByRole("button", { name: "Start Analysis" })).toBeEnabled();
+    expect(
+      screen.getByText("Stitch: Completed · Analysis: Cancelled"),
+    ).toBeInTheDocument();
+  });
+
+  it("shows clips of a period in playing order", async () => {
+    await renderWorkspace(
+      createProject({ periodClips: [createClip(1, 1), createClip(1, 0)] }),
+    );
+
+    const paths = screen
+      .getAllByRole<HTMLInputElement>("textbox", { name: /^Path of/ })
+      .map(({ value }) => value);
+
+    expect(paths).toEqual([
+      String.raw`D:\Matches\P1-1.MOV`,
+      String.raw`D:\Matches\P1-2.MOV`,
+    ]);
+  });
+
+  it("reports no unsaved work after it is closed", async () => {
+    const { unmount } = await renderWorkspace();
+    changeField(CAPTAIN_LABEL, HOME_CAPTAIN);
+
+    act(() => unmount());
+
+    expect(onUnsavedWorkChange).toHaveBeenLastCalledWith(false);
+  });
+});

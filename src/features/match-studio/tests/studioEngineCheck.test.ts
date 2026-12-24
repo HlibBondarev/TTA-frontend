@@ -80,6 +80,21 @@ describe("checkStudioEngine", () => {
       "disconnected",
       "No answer.",
     ],
+    [
+      new StudioEngineError("Not found.", "not_found", 404),
+      "disconnected",
+      "Not found.",
+    ],
+    [
+      new StudioEngineError("Unavailable.", "unavailable", 503),
+      "disconnected",
+      "Unavailable.",
+    ],
+    [
+      new StudioEngineError("Broken.", "server", 500),
+      "disconnected",
+      "Broken.",
+    ],
     ["unexpected", "disconnected", "The connection check failed."],
   ])("reports a refused request: %s", async (error, reachability, message) => {
     const client = createEngineClientMock();

@@ -1,4 +1,5 @@
 import { vi } from "vitest";
+import type { JobPanelProps } from "../../components/StitchPanel";
 import type { StudioEngineClient } from "../../services/studioEngineClient";
 import type {
   ParsedProtocolEvent,
@@ -371,6 +372,19 @@ export const createHealth = (
   ...changes,
 });
 
+/** What the job panels take from the open project; the actions succeed and do nothing. */
+export const createJobControls = (
+  changes: Partial<JobPanelProps["studio"]> = {},
+): JobPanelProps["studio"] => ({
+  isDirty: false,
+  pendingAction: null,
+  failure: null,
+  startStitch: vi.fn().mockResolvedValue(undefined),
+  cancelStitch: vi.fn().mockResolvedValue(undefined),
+  startAnalysis: vi.fn().mockResolvedValue(undefined),
+  cancelAnalysis: vi.fn().mockResolvedValue(undefined),
+  ...changes,
+});
 
 /** Engine client whose requests succeed with the fixtures above. */
 export const createEngineClientMock = (project = createProject()) =>

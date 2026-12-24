@@ -1,4 +1,4 @@
-import { renderHook, act } from "@testing-library/react";
+import { renderHook, act, waitFor } from "@testing-library/react";
 import { Provider } from "react-redux";
 import { configureStore } from "@reduxjs/toolkit";
 import React from "react";
@@ -15,6 +15,7 @@ import {
   StaleUserError,
 } from "../../services/hydrationService";
 import { setTokenGetter } from "../../services/tokenService";
+import { userService } from "../../services/userService";
 import type { RootState } from "../../store";
 
 let mockIsAuthenticated = true;
@@ -61,6 +62,10 @@ vi.mock("../../services/tokenService", () => ({
   setTokenGetter: vi.fn(),
 }));
 
+vi.mock("../../services/userService", () => ({
+  userService: { getCurrentUser: vi.fn() },
+}));
+
 type TestState = {
   match?: Partial<RootState["match"]>;
   presence?: Partial<RootState["presence"]>;
@@ -89,6 +94,9 @@ const createWrapper = (store: ReturnType<typeof createTestStore>) => {
 describe("useAppSession Custom Hook", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    vi.mocked(userService.getCurrentUser)
+      .mockReset()
+      .mockResolvedValue({ isGlobalAdmin: false });
     mockIsAuthenticated = true;
     mockIsLoading = false;
     mockUser = { email: "tester@tta.com", sub: "auth0|tester-123" };
@@ -103,6 +111,45 @@ describe("useAppSession Custom Hook", () => {
     expect(result.current.isInitializing).toBe(false);
     expect(result.current.isAuthenticated).toBe(true);
     expect(setTokenGetter).toHaveBeenCalledWith(expect.any(Function));
+  });
+
+  it("should look up the administrator role only after the token getter is set", async () => {
+    const getCurrentUser = vi.mocked(userService.getCurrentUser);
+    getCurrentUser.mockResolvedValue({ isGlobalAdmin: true });
+    mockIsLoading = true;
+    mockUser = null;
+    const { result, rerender } = renderHook(() => useAppSession(), {
+      wrapper: createWrapper(createTestStore()),
+    });
+    expect(getCurrentUser).not.toHaveBeenCalled();
+
+    mockIsLoading = false;
+    mockUser = { email: "admin@tta.com", sub: "auth0|admin-1" };
+    rerender();
+
+    expect(result.current.isGlobalAdmin).toBe(false);
+    await waitFor(() => expect(result.current.isGlobalAdmin).toBe(true));
+    const [tokenGetterCall] =
+      vi.mocked(setTokenGetter).mock.invocationCallOrder;
+    const [roleRequestCall] = getCurrentUser.mock.invocationCallOrder;
+    expect(tokenGetterCall).toBeLessThan(roleRequestCall);
+  });
+
+  it("should drop the administrator role as soon as the account changes", async () => {
+    vi.mocked(userService.getCurrentUser).mockResolvedValueOnce({
+      isGlobalAdmin: true,
+    });
+    const { result, rerender } = renderHook(() => useAppSession(), {
+      wrapper: createWrapper(createTestStore()),
+    });
+    await waitFor(() => expect(result.current.isGlobalAdmin).toBe(true));
+
+    mockUser = { email: "other@tta.com", sub: "auth0|other-456" };
+    rerender();
+
+    expect(result.current.isGlobalAdmin).toBe(false);
+    await act(async () => {});
+    expect(result.current.isGlobalAdmin).toBe(false);
   });
 
   it("should prevent window unload when activeMatchId or isPeriodActive is true", async () => {
