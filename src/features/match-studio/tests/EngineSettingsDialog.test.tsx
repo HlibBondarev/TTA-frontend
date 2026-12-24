@@ -28,6 +28,7 @@ const connection = {
   isKeyRemembered: false,
 };
 const OTHER_URL = "http://127.0.0.1:9000";
+const CONNECTED_MESSAGE = "Connected to engine 0.1.0.";
 const KEY_CLEARED_NOTE = /The API key was cleared because the engine URL changed/;
 const handlers = { onSave: vi.fn(), onClearKey: vi.fn(), onClose: vi.fn() };
 
@@ -45,6 +46,15 @@ const renderDialog = (
       {...props}
     />,
   );
+
+/** Keeps connection tests running until the returned function answers the first one. */
+const holdHealth = () => {
+  const answers: ((health: StudioHealthResponse) => void)[] = [];
+  client.getHealth.mockImplementation(
+    () => new Promise((resolve) => answers.push(resolve)),
+  );
+  return () => act(async () => answers[0](createHealth()));
+};
 
 beforeEach(() => {
   client = createEngineClientMock();
@@ -128,7 +138,7 @@ describe("EngineSettingsDialog", () => {
     expect(createStudioEngineClient).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ apiKey: "other-key" }),
     );
-    expect(screen.getByText("Connected to engine 0.1.0.")).toBeInTheDocument();
+    expect(screen.getByText(CONNECTED_MESSAGE)).toBeInTheDocument();
     expect(handlers.onSave).not.toHaveBeenCalled();
   });
 
@@ -146,21 +156,16 @@ describe("EngineSettingsDialog", () => {
   });
 
   it("drops the result of a test for settings that were changed meanwhile", async () => {
-    const answers: ((health: StudioHealthResponse) => void)[] = [];
-    client.getHealth.mockImplementation(
-      () => new Promise((resolve) => answers.push(resolve)),
-    );
+    const answer = holdHealth();
     renderDialog();
     clickButton("Test Connection");
     expect(screen.getByRole("button", { name: "Testing…" })).toBeDisabled();
 
-    changeField("Engine URL", "http://127.0.0.1:9000");
-    await act(async () => answers[0](createHealth()));
+    changeField("Engine URL", OTHER_URL);
+    await answer();
 
     expect(client.getHealth.mock.calls[0][0]?.signal?.aborted).toBe(true);
-    expect(
-      screen.queryByText("Connected to engine 0.1.0."),
-    ).not.toBeInTheDocument();
+    expect(screen.queryByText(CONNECTED_MESSAGE)).not.toBeInTheDocument();
     expect(
       screen.getByRole("button", { name: "Test Connection" }),
     ).toBeEnabled();
@@ -240,27 +245,60 @@ describe("EngineSettingsDialog", () => {
     expect(screen.queryByText(KEY_CLEARED_NOTE)).not.toBeInTheDocument();
   });
 
-  it.each([
-    ["drops the stored key", connection.apiKey, ""],
-    ["keeps an entered key", "new-key", "new-key"],
-  ])(
-    "%s when another tab removes it meanwhile",
-    (_name, enteredKey, expected) => {
+  describe("when another tab removes the stored key", () => {
+    /** Opens the dialog; the returned function removes the stored key. */
+    const renderWithRemovableKey = () => {
       const { rerender } = renderDialog();
-      changeField("API Key", enteredKey);
+      return () =>
+        rerender(
+          <EngineSettingsDialog
+            isOpen
+            connection={{ ...connection, apiKey: "" }}
+            isUrlLocked={false}
+            {...handlers}
+          />,
+        );
+    };
 
-      rerender(
-        <EngineSettingsDialog
-          isOpen
-          connection={{ ...connection, apiKey: "" }}
-          isUrlLocked={false}
-          {...handlers}
-        />,
-      );
+    it("drops the key together with the result of its test", async () => {
+      const removeStoredKey = renderWithRemovableKey();
+      await clickButtonAndSettle("Test Connection");
+      expect(screen.getByText(CONNECTED_MESSAGE)).toBeInTheDocument();
 
-      expect(screen.getByLabelText("API Key")).toHaveValue(expected);
-    },
-  );
+      removeStoredKey();
+
+      expect(screen.getByLabelText("API Key")).toHaveValue("");
+      expect(screen.queryByText(CONNECTED_MESSAGE)).not.toBeInTheDocument();
+    });
+
+    it("stops a running test of the key", async () => {
+      const answer = holdHealth();
+      const removeStoredKey = renderWithRemovableKey();
+      clickButton("Test Connection");
+
+      removeStoredKey();
+      expect(client.getHealth.mock.calls[0][0]?.signal?.aborted).toBe(true);
+      expect(
+        screen.getByRole("button", { name: "Test Connection" }),
+      ).toBeEnabled();
+      await answer();
+
+      expect(screen.queryByText(CONNECTED_MESSAGE)).not.toBeInTheDocument();
+    });
+
+    it("keeps a newly entered key and its running test", async () => {
+      const answer = holdHealth();
+      const removeStoredKey = renderWithRemovableKey();
+      changeField("API Key", "new-key");
+      clickButton("Test Connection");
+
+      removeStoredKey();
+      expect(screen.getByLabelText("API Key")).toHaveValue("new-key");
+      await answer();
+
+      expect(screen.getByText(CONNECTED_MESSAGE)).toBeInTheDocument();
+    });
+  });
 
   it("clears the key at once", () => {
     renderDialog({ connection: { ...connection, isKeyRemembered: true } });

@@ -64,6 +64,23 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+describe("studio engine redirects", () => {
+  it.each<[string, (client: StudioEngineClient) => Promise<unknown>]>([
+    ["listProjects", (client) => client.listProjects()],
+    ["parseProtocol", (client) => client.parseProtocol(parseRequest)],
+    ["getHealth", (client) => client.getHealth()],
+  ])("never lets %s follow one", async (_name, send) => {
+    answerWith(200, {});
+
+    await send(createClient());
+
+    expect(fetchMock).toHaveBeenCalledExactlyOnceWith(
+      expect.any(String),
+      expect.objectContaining({ redirect: "error" }),
+    );
+  });
+});
+
 describe("studio engine requests", () => {
   const createRequest = { studioSnapshot: { homeLineup: [] } };
 

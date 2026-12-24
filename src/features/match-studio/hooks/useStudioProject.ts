@@ -86,14 +86,15 @@ export function useStudioProject(
   const [pendingAction, setPendingAction] =
     useState<StudioProjectAction | null>(null);
   const [failure, setFailure] = useState<StudioActionFailure | null>(null);
-  // Every action makes the reads that started before or during it outdated.
+  // Grows with every read and action: a later read makes the earlier ones outdated, and an action
+  // those that started before or during it.
   const versionRef = useRef(0);
   // Whether an action has an open outcome; stays true until the project is known again.
   const needsReconcileRef = useRef(false);
 
   const readProject = useCallback(
     async (signal: AbortSignal) => {
-      const version = versionRef.current;
+      const version = ++versionRef.current;
       const isOutdated = () =>
         signal.aborted || version !== versionRef.current;
       try {

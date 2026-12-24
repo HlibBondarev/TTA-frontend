@@ -508,6 +508,23 @@ describe("useStudioProject: jobs", () => {
     expect(client.getProject).toHaveBeenCalledTimes(3);
   });
 
+  it("ignores a slow read that a later poll has overtaken", async () => {
+    const { result } = await openProject(createStitching(10));
+    client.cancelStitch.mockRejectedValueOnce(NO_ANSWER);
+    const answerSlowRead = holdNext(client.getProject);
+    await act(() => result.current.cancelStitch());
+    const completed = createProject({ stitchState: createStitchedState() });
+    client.getProject.mockResolvedValue(completed);
+    await passTime(POLL_INTERVAL_MS);
+    expect(client.getProject).toHaveBeenCalledTimes(3);
+    expect(result.current.project).toEqual(completed);
+
+    await answerSlowRead(createStitching(20));
+
+    expect(result.current).toMatchObject({ project: completed, syncError: null });
+    expect(client.cancelStitch).toHaveBeenCalledTimes(1);
+  });
+
   it("does not read the project again after a clear refusal", async () => {
     const { result } = await openProject();
     client.startAnalysis.mockRejectedValueOnce(

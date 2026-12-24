@@ -1,4 +1,10 @@
-import React, { useEffect, useId, useRef, useState } from "react";
+import React, {
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { ModalDialog } from "../../matches/components/ModalDialog";
 import { createStudioEngineClient } from "../services/studioEngineClient";
 import {
@@ -50,33 +56,42 @@ const EngineSettingsForm: React.FC<
     normalizeEngineUrl(connection.baseUrl),
   );
   const [isKeyDropped, setIsKeyDropped] = useState(false);
-  const [storedKey, setStoredKey] = useState(connection.apiKey);
-  if (storedKey !== connection.apiKey) {
-    // Another tab has cleared the key, so an unchanged copy in the form must go as well.
-    setStoredKey(connection.apiKey);
-    if (draft.apiKey === storedKey) {
-      const { apiKey, isKeyRemembered } = connection;
-      setDraft((current) => ({ ...current, apiKey, isKeyRemembered }));
-    }
-  }
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [checkResult, setCheckResult] = useState<EngineCheckResult | null>(
     null,
   );
   const [isTesting, setIsTesting] = useState(false);
   const testRef = useRef<AbortController | null>(null);
+
+  const updateDraft = (changes: Partial<StudioConnection>) => {
+    setIsTesting(false);
+    setCheckResult(null);
+    setErrorMessage(null);
+    setDraft((current) => ({ ...current, ...changes }));
+  };
+
+  const [storedKey, setStoredKey] = useState(connection.apiKey);
+  if (storedKey !== connection.apiKey) {
+    // Another tab has cleared the key, so an unchanged copy in the form must go as well.
+    setStoredKey(connection.apiKey);
+    if (draft.apiKey === storedKey) {
+      const { apiKey, isKeyRemembered } = connection;
+      updateDraft({ apiKey, isKeyRemembered });
+    }
+  }
   const urlId = useId();
   const keyId = useId();
   const rememberId = useId();
 
   useEffect(() => () => testRef.current?.abort(), []);
+  // Also ends a test whose key has just been removed by another tab, before it can report.
+  useLayoutEffect(() => {
+    if (!isTesting) testRef.current?.abort();
+  }, [isTesting]);
 
   const change = (changes: Partial<StudioConnection>) => {
     testRef.current?.abort();
-    setIsTesting(false);
-    setCheckResult(null);
-    setErrorMessage(null);
-    setDraft((current) => ({ ...current, ...changes }));
+    updateDraft(changes);
   };
 
   const changeUrl = (baseUrl: string) => {

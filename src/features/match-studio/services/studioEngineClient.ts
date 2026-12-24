@@ -171,6 +171,8 @@ const sendRequest = async (
           ? headers
           : { ...headers, "Content-Type": "application/json" },
       body: body === undefined ? undefined : JSON.stringify(body),
+      // A redirect would take the API key and the body to another address.
+      redirect: "error",
       signal: controller.signal,
     });
     return await readAnswer(response, baseUrl);
