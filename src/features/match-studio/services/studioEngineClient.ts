@@ -1,6 +1,7 @@
 import type {
   ProtocolParseRequest,
   ProtocolParseResponse,
+  StudioAnalysisDraft,
   StudioAnalyzeRequest,
   StudioHealthResponse,
   StudioMediaToken,
@@ -8,6 +9,7 @@ import type {
   StudioProjectCreateRequest,
   StudioProjectPatchRequest,
   StudioProjectSummary,
+  StudioReattributeRequest,
 } from "../types/studioEngineTypes";
 import type { StudioConnection } from "../utils/studioConnectionStorage";
 import {
@@ -29,6 +31,8 @@ const HEALTH_TIMEOUT_MS = 5 * MS_PER_SECOND;
 const DEFAULT_TIMEOUT_MS = 30 * MS_PER_SECOND;
 /** Gemini Vision may need several attempts to read a sheet. */
 export const PROTOCOL_PARSE_TIMEOUT_MS = 180 * MS_PER_SECOND;
+/** A rescan sends the saved crops of all unresolved events to Gemini. */
+export const CROP_RESCAN_TIMEOUT_MS = 180 * MS_PER_SECOND;
 
 export interface StudioRequestOptions {
   signal?: AbortSignal;
@@ -79,10 +83,22 @@ export interface StudioEngineClient {
     projectId: string,
     options?: StudioRequestOptions,
   ): Promise<void>;
+  getDraft(
+    projectId: string,
+    options?: StudioRequestOptions,
+  ): Promise<StudioAnalysisDraft>;
+  /** Finds the players of all events again; costs money only with `rescanUnresolvedCrops`. */
+  reattribute(
+    projectId: string,
+    request: StudioReattributeRequest,
+    options?: StudioRequestOptions,
+  ): Promise<StudioAnalysisDraft>;
   createMediaToken(
     projectId: string,
     options?: StudioRequestOptions,
   ): Promise<StudioMediaToken>;
+  /** Address for `<video src>`, which can send no header; it never contains the API key. */
+  getReviewVideoUrl(projectId: string, token: string): string;
 }
 
 interface EngineRequest extends StudioRequestOptions {
@@ -290,11 +306,28 @@ export const createStudioEngineClient = (
         ...options,
       }),
 
+    getDraft: (projectId, options) =>
+      request({ path: getProjectPath(projectId, "/draft"), ...options }),
+
+    reattribute: (projectId, body, options) =>
+      request({
+        method: "POST",
+        path: getProjectPath(projectId, "/reattribute"),
+        body,
+        timeoutMs: body.rescanUnresolvedCrops
+          ? CROP_RESCAN_TIMEOUT_MS
+          : DEFAULT_TIMEOUT_MS,
+        ...options,
+      }),
+
     createMediaToken: (projectId, options) =>
       request({
         method: "POST",
         path: getProjectPath(projectId, "/media-token"),
         ...options,
       }),
+
+    getReviewVideoUrl: (projectId, token) =>
+      `${baseUrl}${getProjectPath(projectId, "/review-video")}?token=${encodeURIComponent(token)}`,
   };
 };

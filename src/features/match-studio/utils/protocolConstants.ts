@@ -3,6 +3,7 @@ import type {
   ProtocolActionCode,
   ProtocolChecksumName,
 } from "../types/studioEngineTypes";
+import { WATER_POLO_EVENT_IDS } from "./eventDefinitionIds";
 
 export const CAP_COLORS: readonly CapColor[] = ["white", "blue"];
 
@@ -29,20 +30,18 @@ export const PROTOCOL_ACTIONS: readonly {
   { code: ACTION_UNKNOWN, label: "UNKNOWN – Unreadable" },
 ];
 
-const RED_CARD_EVENT_ID = "6f2e8f1a-7b3c-4d5e-8f9a-0b1c2d3e4f80";
-
 /** System event definition recorded for each action code; `null` when TTA has no such event. */
 export const EVENT_DEFINITION_ID_BY_ACTION: Readonly<
   Record<ProtocolActionCode, string | null>
 > = {
-  Г: "6f2e8f1a-7b3c-4d5e-8f9a-0b1c2d3e4f57",
-  В: "6f2e8f1a-7b3c-4d5e-8f9a-0b1c2d3e4f73",
-  ВЗ: RED_CARD_EVENT_ID,
-  БЗ: RED_CARD_EVENT_ID,
-  ЧК: RED_CARD_EVENT_ID,
-  П: "6f2e8f1a-7b3c-4d5e-8f9a-0b1c2d3e4f79",
-  НР: "6f2e8f1a-7b3c-4d5e-8f9a-0b1c2d3e4f86",
-  ТА: "6f2e8f1a-7b3c-4d5e-8f9a-0b1c2d3e4f85",
+  Г: WATER_POLO_EVENT_IDS.goal,
+  В: WATER_POLO_EVENT_IDS.exclusion,
+  ВЗ: WATER_POLO_EVENT_IDS.redCard,
+  БЗ: WATER_POLO_EVENT_IDS.redCard,
+  ЧК: WATER_POLO_EVENT_IDS.redCard,
+  П: WATER_POLO_EVENT_IDS.penaltyCommitted,
+  НР: WATER_POLO_EVENT_IDS.penaltyMissed,
+  ТА: WATER_POLO_EVENT_IDS.timeout,
   ЖК: null,
   UNKNOWN: null,
 };

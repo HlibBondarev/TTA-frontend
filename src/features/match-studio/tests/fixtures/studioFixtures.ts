@@ -37,8 +37,11 @@ export const PROJECT_ID = createId(4, 1);
 export const getLineupId = (side: TeamSide, capNumber: number): string =>
   createId(side === "home" ? 1 : 2, capNumber);
 
-const createLineup = (side: TeamSide): StudioLineupPlayer[] =>
-  Array.from({ length: LINEUP_SIZE }, (_, index) => {
+export const createLineup = (
+  side: TeamSide,
+  size = LINEUP_SIZE,
+): StudioLineupPlayer[] =>
+  Array.from({ length: size }, (_, index) => {
     const number = index + 1;
     const id = getLineupId(side, number);
     const isGoalkeeper = number === 1;
@@ -386,7 +389,11 @@ export const createJobControls = (
   ...changes,
 });
 
-/** Engine client whose requests succeed with the fixtures above. */
+/** Address of the review video in the tests. */
+export const getTestVideoUrl = (token: string): string =>
+  `http://127.0.0.1:8000/review-video?token=${token}`;
+
+/** Engine client whose requests succeed with the fixtures above; there is no analysis draft. */
 export const createEngineClientMock = (project = createProject()) =>
   ({
     getHealth: vi
@@ -430,6 +437,15 @@ export const createEngineClientMock = (project = createProject()) =>
         token: "media-token",
         expiresAt: "2026-12-06T12:00:00Z",
       }),
+    getDraft: vi
+      .fn<StudioEngineClient["getDraft"]>()
+      .mockRejectedValue(new Error("The project has no draft.")),
+    reattribute: vi
+      .fn<StudioEngineClient["reattribute"]>()
+      .mockRejectedValue(new Error("The project has no draft.")),
+    getReviewVideoUrl: vi
+      .fn<StudioEngineClient["getReviewVideoUrl"]>()
+      .mockImplementation((_projectId, token) => getTestVideoUrl(token)),
   }) satisfies StudioEngineClient;
 
 export type EngineClientMock = ReturnType<typeof createEngineClientMock>;

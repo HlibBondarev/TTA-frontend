@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   createStudioEngineClient,
+  CROP_RESCAN_TIMEOUT_MS,
   PROTOCOL_PARSE_TIMEOUT_MS,
   type StudioEngineClient,
 } from "../services/studioEngineClient";
@@ -48,6 +49,13 @@ const parseRequest: ProtocolParseRequest = {
   imageMimeType: "image/png",
   homeCapColorHint: null,
 };
+const reattributeRequest = {
+  presences: [],
+  goalkeepersByPeriod: {},
+  homeCaptainLineupId: null,
+  guestCaptainLineupId: null,
+  rescanUnresolvedCrops: false,
+};
 const analyzeRequest = {
   skipPass2: false,
   homeCapColorHint: null,
@@ -69,6 +77,11 @@ describe("studio engine redirects", () => {
     ["listProjects", (client) => client.listProjects()],
     ["parseProtocol", (client) => client.parseProtocol(parseRequest)],
     ["getHealth", (client) => client.getHealth()],
+    ["getDraft", (client) => client.getDraft(PROJECT_ID)],
+    [
+      "reattribute",
+      (client) => client.reattribute(PROJECT_ID, reattributeRequest),
+    ],
   ])("never lets %s follow one", async (_name, send) => {
     answerWith(200, {});
 
@@ -143,6 +156,20 @@ describe("studio engine requests", () => {
       undefined,
       (client) => client.createMediaToken(PROJECT_ID),
     ],
+    [
+      "getDraft",
+      "GET",
+      `${PROJECT_URL}/draft`,
+      undefined,
+      (client) => client.getDraft(PROJECT_ID),
+    ],
+    [
+      "reattribute",
+      "POST",
+      `${PROJECT_URL}/reattribute`,
+      reattributeRequest,
+      (client) => client.reattribute(PROJECT_ID, reattributeRequest),
+    ],
   ])("sends %s as %s", async (_name, method, url, body, send) => {
     answerWith(200, { projectId: PROJECT_ID });
 
@@ -202,6 +229,18 @@ describe("studio engine requests", () => {
     expect(fetchMock.mock.calls[0][0]).toBe(
       `${BASE_URL}/v1/studio/projects/..%2Fa%20b`,
     );
+  });
+});
+
+describe("address of the review video", () => {
+  it("contains the media token of the project, but never the key", () => {
+    const url = createClient().getReviewVideoUrl("../a b", "1796457600.a+b/c=");
+
+    expect(url).toBe(
+      `${BASE_URL}/v1/studio/projects/..%2Fa%20b/review-video?token=1796457600.a%2Bb%2Fc%3D`,
+    );
+    expect(url).not.toContain(TEST_KEY);
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 });
 
@@ -321,6 +360,35 @@ describe("studio engine time limits", () => {
     // A slow request does not mean that the connection is lost.
     expect(onReachability).not.toHaveBeenCalled();
   });
+
+  it.each([
+    [false, 30_000],
+    [true, CROP_RESCAN_TIMEOUT_MS],
+  ])(
+    "limits a re-attribution (with a paid rescan: %s) to %d ms",
+    async (rescanUnresolvedCrops, timeoutMs) => {
+      vi.useFakeTimers();
+      answerNever();
+      const settled = vi.fn();
+      const request = createClient()
+        .reattribute(PROJECT_ID, {
+          ...reattributeRequest,
+          rescanUnresolvedCrops,
+        })
+        .catch(settled);
+
+      await vi.advanceTimersByTimeAsync(timeoutMs - 1);
+      expect(settled).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      await request;
+
+      expect(settled).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ kind: "timeout" }),
+      );
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(CROP_RESCAN_TIMEOUT_MS).toBe(180_000);
+    },
+  );
 
   it("aborts the request together with the caller", async () => {
     answerNever();

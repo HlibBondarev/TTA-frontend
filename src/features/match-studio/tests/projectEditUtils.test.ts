@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest";
 import { isDeepEqual } from "../utils/deepEqual";
-import { dropSavedEdits, getChangedFields } from "../utils/projectEditUtils";
+import {
+  dropSavedEdits,
+  getChangedFields,
+  getChangedPlayerFields,
+  type StudioProjectEdits,
+} from "../utils/projectEditUtils";
+import { createStartingPresences } from "./fixtures/draftFixtures";
 import {
   createClip,
   createProject,
@@ -37,12 +43,55 @@ describe("getChangedFields", () => {
     expect(changes).toEqual({ homeCaptainLineupId });
   });
 
+  it("notices changed presences, but not an equal copy of them", () => {
+    const presences = createStartingPresences("home");
+    const project = createProject({ presences });
+    const fewer = presences.slice(1);
+
+    expect(getChangedFields(project, { presences: fewer })).toEqual({
+      presences: fewer,
+    });
+    expect(
+      getChangedFields(project, { presences: structuredClone(presences) }),
+    ).toEqual({});
+  });
+
   it("keeps an explicit null, which clears a field", () => {
     const project = createProject({ protocol: createProtocol() });
 
     expect(getChangedFields(project, { protocol: null })).toEqual({
       protocol: null,
     });
+  });
+});
+
+describe("getChangedPlayerFields", () => {
+  const players: StudioProjectEdits = {
+    presences: createStartingPresences("home"),
+    goalkeepersByPeriod: {
+      "1": {
+        homeGoalkeeperLineupId: getLineupId("home", 1),
+        guestGoalkeeperLineupId: null,
+      },
+    },
+    homeCaptainLineupId: getLineupId("home", 4),
+    guestCaptainLineupId: null,
+  };
+
+  it.each<[string, StudioProjectEdits, StudioProjectEdits]>([
+    [
+      "only the presences when no other player field has changed",
+      { presences: players.presences },
+      { presences: players.presences },
+    ],
+    [
+      "every player field that has changed, also a cleared one",
+      { ...players, periodClips: [], protocol: null },
+      players,
+    ],
+    ["nothing when the players are the same", { periodClips: [] }, {}],
+  ])("contains %s", (_case, changes, expected) => {
+    expect(getChangedPlayerFields(changes)).toStrictEqual(expected);
   });
 });
 

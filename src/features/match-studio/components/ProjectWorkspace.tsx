@@ -27,6 +27,7 @@ import { ReadinessStep } from "./ReadinessStep";
 import { StitchPanel } from "./StitchPanel";
 import { StudioBadge, StudioButton, StudioNotice } from "./StudioControls";
 import { StudioStepper } from "./StudioStepper";
+import { SubstitutionsStep } from "./SubstitutionsStep";
 
 const BLANK_CLIP_MESSAGE =
   "Enter a path for every clip or delete the empty ones before saving.";
@@ -96,15 +97,22 @@ const ProjectToolbar: React.FC<ProjectToolbarProps> = ({
   );
 };
 
-/** A step that is not shown stays mounted, so its unfinished input is not lost. */
+/**
+ * A step is mounted when it is opened for the first time, because it may load a lot of data. After
+ * that it stays mounted, so its unfinished input is not lost.
+ */
 const StepPanel: React.FC<{
   isActive: boolean;
   children: React.ReactNode;
-}> = ({ isActive, children }) => (
-  <div hidden={!isActive} className={isActive ? "space-y-4" : undefined}>
-    {children}
-  </div>
-);
+}> = ({ isActive, children }) => {
+  const [wasOpened, setWasOpened] = useState(isActive);
+  if (isActive && !wasOpened) setWasOpened(true);
+  return (
+    <div hidden={!isActive} className={isActive ? "space-y-4" : undefined}>
+      {wasOpened && children}
+    </div>
+  );
+};
 
 interface OpenProjectProps extends Omit<ProjectWorkspaceProps, "projectId"> {
   project: StudioProject;
@@ -156,11 +164,12 @@ const OpenProject: React.FC<OpenProjectProps> = ({
         <AnalysisPanel project={project} studio={studio} />
       </StepPanel>
       <StepPanel isActive={step === "substitutions"}>
-        <ReadinessStep
-          title="Substitutions"
-          purpose="Review who was in the water, so every event gets the right players."
-          release="PR 4.2"
+        <SubstitutionsStep
+          client={client}
           project={project}
+          studio={studio}
+          isActive={step === "substitutions"}
+          onOpenStep={setStep}
         />
       </StepPanel>
       <StepPanel isActive={step === "publish"}>

@@ -1,6 +1,7 @@
 import type {
   StudioProject,
   StudioProjectPatchRequest,
+  StudioReattributeRequest,
 } from "../types/studioEngineTypes";
 import { isDeepEqual } from "./deepEqual";
 
@@ -13,6 +14,7 @@ export type StudioProjectEdits = Partial<
     | "goalkeepersByPeriod"
     | "homeCaptainLineupId"
     | "guestCaptainLineupId"
+    | "presences"
   >
 >;
 
@@ -39,3 +41,16 @@ export const dropSavedEdits = (
   saved: StudioProjectPatchRequest,
 ): StudioProjectEdits =>
   filterEdits(edits, (field) => edits[field] !== saved[field]);
+
+const PLAYER_FIELDS: ReadonlySet<EditableField> = new Set([
+  "presences",
+  "goalkeepersByPeriod",
+  "homeCaptainLineupId",
+  "guestCaptainLineupId",
+]);
+
+/** Changes of the players; a re-attribution saves them and keeps every field that is not sent. */
+export const getChangedPlayerFields = (
+  changes: StudioProjectEdits,
+): Omit<StudioReattributeRequest, "rescanUnresolvedCrops"> =>
+  filterEdits(changes, (field) => PLAYER_FIELDS.has(field));
