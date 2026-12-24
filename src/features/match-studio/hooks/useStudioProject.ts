@@ -88,6 +88,8 @@ export function useStudioProject(
   const [failure, setFailure] = useState<StudioActionFailure | null>(null);
   // Every action makes the reads that started before or during it outdated.
   const versionRef = useRef(0);
+  // Whether an action has an open outcome; stays true until the project is known again.
+  const needsReconcileRef = useRef(false);
 
   const readProject = useCallback(
     async (signal: AbortSignal) => {
@@ -97,6 +99,7 @@ export function useStudioProject(
       try {
         const project = await client.getProject(projectId, { signal });
         if (isOutdated()) return;
+        needsReconcileRef.current = false;
         setSavedProject(project);
         setSyncError(null);
       } catch (err) {
@@ -161,12 +164,15 @@ export function useStudioProject(
     try {
       const nextProject = await perform();
       versionRef.current += 1;
+      needsReconcileRef.current = false;
       setSavedProject(nextProject);
       setSyncError(null);
     } catch (err) {
       setFailure({ action, message: getErrorMessage(err, ACTION_ERROR) });
-      // Only the project is read again; the action itself may cost money and is never repeated.
-      if (isOutcomeUncertain(err)) reload();
+      if (isOutcomeUncertain(err)) needsReconcileRef.current = true;
+      // This action may also have outdated the read that an earlier one was waiting for. Only the
+      // project is read again; an action may cost money and is never repeated.
+      if (needsReconcileRef.current) reload();
     } finally {
       setPendingAction(null);
     }

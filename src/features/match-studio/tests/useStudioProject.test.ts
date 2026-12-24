@@ -481,6 +481,33 @@ describe("useStudioProject: jobs", () => {
     },
   );
 
+  it("still finds out the outcome of a start when a refused action interrupts it", async () => {
+    const { result } = await openProject();
+    const refusal = new StudioEngineError("Not available.", "unavailable", 503);
+    client.startAnalysis.mockRejectedValueOnce(NO_ANSWER);
+    client.startStitch.mockRejectedValue(refusal);
+    const answerInterruptedRead = holdNext(client.getProject);
+    await act(() => runJobAction(result.current, "startAnalysis"));
+    expect(client.getProject).toHaveBeenCalledTimes(2);
+
+    const answerNewRead = holdNext(client.getProject);
+    await act(() => runJobAction(result.current, "startStitch"));
+    expect(client.getProject).toHaveBeenCalledTimes(3);
+    await answerInterruptedRead(createProject());
+    await answerNewRead(ANALYZING);
+
+    expect(result.current).toMatchObject({
+      project: ANALYZING,
+      syncError: null,
+      failure: { action: "startStitch", message: "Not available." },
+    });
+    expect(client.startAnalysis).toHaveBeenCalledTimes(1);
+
+    // The outcome is known now, so another refusal needs no further read.
+    await act(() => runJobAction(result.current, "startStitch"));
+    expect(client.getProject).toHaveBeenCalledTimes(3);
+  });
+
   it("does not read the project again after a clear refusal", async () => {
     const { result } = await openProject();
     client.startAnalysis.mockRejectedValueOnce(
