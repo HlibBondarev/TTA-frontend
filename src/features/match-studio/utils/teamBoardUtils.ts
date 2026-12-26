@@ -22,6 +22,7 @@ import {
   createVideoMoment,
   getPlayerStatus,
   hasPresences,
+  type MatchMoment,
   type MatchRecord,
   type PlayerStatus,
   type PresenceIndex,
@@ -37,14 +38,18 @@ export interface RosterSource {
   presenceIndex: PresenceIndex;
 }
 
-export interface BoardPlayer {
+/** Player of a lineup at a moment of the match. */
+export interface RosterPlayer {
   lineupId: string;
   capNumber: number;
   firstName: string;
   lastName: string;
   isGoalkeeper: boolean;
-  isInWater: boolean;
   status: PlayerStatus;
+}
+
+export interface BoardPlayer extends RosterPlayer {
+  isInWater: boolean;
 }
 
 export interface TeamBoard {
@@ -83,13 +88,43 @@ export const getBoardSides = ({
 const isAbleToPlay = ({ kind }: PlayerStatus): boolean =>
   kind !== "EXCLUDED" && kind !== "DISQUALIFIED";
 
+/** All players of a team by cap number, and whether they can take part in the play. */
+export const getRosterAt = (
+  { project, record, presenceIndex }: Omit<RosterSource, "draft">,
+  side: TeamSide,
+  moment: MatchMoment,
+): RosterPlayer[] => {
+  const { studioSnapshot, goalkeepersByPeriod } = project;
+  const goalkeeperId = getGoalkeeper(
+    goalkeepersByPeriod,
+    moment.periodNumber,
+    side,
+  );
+  return getSortedLineup(studioSnapshot, side).map((player) => ({
+    lineupId: player.id,
+    capNumber: player.number,
+    firstName: player.firstName,
+    lastName: player.lastName,
+    isGoalkeeper: isGoalkeeper(player) || player.id === goalkeeperId,
+    status: getPlayerStatus(record, presenceIndex, side, player.id, moment),
+  }));
+};
+
+/** Cap color of a team in the match. */
+export const getCapColor = (
+  { capColors }: Pick<StudioAnalysisDraft, "capColors">,
+  side: TeamSide,
+): CapColor =>
+  side === "home" ? capColors.homeCapColor : capColors.guestCapColor;
+
 export const createTeamBoard = (
-  { project, draft, record, presenceIndex }: RosterSource,
+  source: RosterSource,
   side: TeamSide,
   period: PeriodBounds,
   currentSec: number,
 ): TeamBoard => {
-  const { studioSnapshot: snapshot, goalkeepersByPeriod, presences } = project;
+  const { project, draft, presenceIndex } = source;
+  const { studioSnapshot: snapshot, presences } = project;
   const { periodNumber } = period;
   const lineup = getSortedLineup(snapshot, side);
   const scope: PresenceScope = {
@@ -102,25 +137,16 @@ export const createTeamBoard = (
   const timeSec = hasLineup
     ? clampToRange(getCoveredRange(scope), currentSec)
     : period.startSec;
-  const moment = createVideoMoment(periodNumber, timeSec);
-  const goalkeeperId = getGoalkeeper(goalkeepersByPeriod, periodNumber, side);
   const inWater = new Set(getLineupAt(scope, timeSec));
-  const players = lineup.map((player) => ({
-    lineupId: player.id,
-    capNumber: player.number,
-    firstName: player.firstName,
-    lastName: player.lastName,
-    isGoalkeeper: isGoalkeeper(player) || player.id === goalkeeperId,
-    isInWater: inWater.has(player.id),
-    status: getPlayerStatus(record, presenceIndex, side, player.id, moment),
-  }));
+  const players = getRosterAt(
+    source,
+    side,
+    createVideoMoment(periodNumber, timeSec),
+  ).map((player) => ({ ...player, isInWater: inWater.has(player.lineupId) }));
   return {
     side,
     teamName: snapshot.teams[side].name,
-    capColor:
-      side === "home"
-        ? draft.capColors.homeCapColor
-        : draft.capColors.guestCapColor,
+    capColor: getCapColor(draft, side),
     scope,
     timeSec,
     hasLineup,

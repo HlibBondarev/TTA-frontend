@@ -6,28 +6,14 @@ import type {
 } from "../types/studioEngineTypes";
 import {
   findDeadInterval,
-  getDeadIntervals,
   getRestartTargets,
   type DeadInterval,
   type JumpTarget,
 } from "../utils/deadTimeSkipUtils";
 import type { StudioProjectEdits } from "../utils/projectEditUtils";
-import {
-  createMatchRecord,
-  findSubstitutionWarnings,
-  indexPresences,
-  mergeSubstitutionWarnings,
-} from "../utils/rosterStatusUtils";
-import {
-  createTeamBoard,
-  getBoardSides,
-  type TeamBoard,
-} from "../utils/teamBoardUtils";
-import {
-  findPeriodAt,
-  getPeriodBounds,
-  type PeriodBounds,
-} from "../utils/videoTimeUtils";
+import { createTeamBoard, type TeamBoard } from "../utils/teamBoardUtils";
+import { findPeriodAt, type PeriodBounds } from "../utils/videoTimeUtils";
+import { useMatchTimeline } from "./useMatchTimeline";
 import { useStudioPlayback, type StudioPlayback } from "./useStudioPlayback";
 import {
   useSubstitutionEditor,
@@ -53,43 +39,17 @@ export function useSubstitutionPass(
   draft: StudioAnalysisDraft,
   onEdit: (changes: StudioProjectEdits) => void,
 ): UseSubstitutionPassResult {
-  const { studioSnapshot: snapshot, presences } = project;
-  const { segmentMap } = project.stitchState;
-  const { timeAnchors, videoMetadata } = draft;
-
-  const periods = useMemo(
-    () => getPeriodBounds(timeAnchors, segmentMap, videoMetadata.durationSec),
-    [timeAnchors, segmentMap, videoMetadata.durationSec],
-  );
-  const deadIntervals = useMemo(
-    () => getDeadIntervals(timeAnchors, periods),
-    [timeAnchors, periods],
+  const { timeAnchors } = draft;
+  const { sides, periods, deadIntervals, source, warnings } = useMatchTimeline(
+    project,
+    draft,
   );
   const restarts = useMemo(() => getRestartTargets(timeAnchors), [timeAnchors]);
-  const record = useMemo(
-    () => createMatchRecord(snapshot, draft),
-    [snapshot, draft],
-  );
-  const presenceIndex = useMemo(
-    () => indexPresences(presences, snapshot),
-    [presences, snapshot],
-  );
-  const warnings = useMemo(
-    () =>
-      mergeSubstitutionWarnings(
-        findSubstitutionWarnings(snapshot, draft, record, presenceIndex),
-        draft,
-        presenceIndex,
-      ),
-    [snapshot, draft, record, presenceIndex],
-  );
 
   const playback = useStudioPlayback(deadIntervals);
   const { currentSec, readTimeSec } = playback;
-  const editor = useSubstitutionEditor(presences, onEdit, readTimeSec);
+  const editor = useSubstitutionEditor(project.presences, onEdit, readTimeSec);
   const period = findPeriodAt(periods, currentSec);
-  const source = { project, draft, record, presenceIndex };
-  const sides = getBoardSides(project);
 
   return {
     periods,
@@ -99,8 +59,7 @@ export function useSubstitutionPass(
     boards: period
       ? sides.map((side) => createTeamBoard(source, side, period, currentSec))
       : [],
-    // A draft from before the project was limited to one team also knows the other one.
-    warnings: warnings.filter(({ teamSide }) => sides.includes(teamSide)),
+    warnings,
     playback,
     editor,
   };

@@ -1,0 +1,403 @@
+import type {
+  StudioDraftEvent,
+  StudioDraftTimeAnchor,
+  StudioPresence,
+  TimeAnchorType,
+} from "../types/studioEngineTypes";
+import { isGoalRole, WATER_POLO_EVENT_IDS } from "./eventDefinitionIds";
+import {
+  checkMatchFields,
+  getPublishedTeams,
+  getTeamEvents,
+  getTeamPresences,
+  isCleanTime,
+  parseMatchFields,
+  type PublishedTeam,
+  type ReviewedMatch,
+} from "./publishRequestUtils";
+import type { MatchFields } from "./reviewEditUtils";
+import { compareEvents } from "./reviewTimelineUtils";
+import { isJobActive } from "./studioFormatUtils";
+import { getStaleNotices } from "./studioSteps";
+import { getBoardSides } from "./teamBoardUtils";
+import {
+  parseTimestampUs,
+  roundToMs,
+  toVideoTimestamp,
+  US_PER_SECOND,
+} from "./videoTimeUtils";
+
+/**
+ * Checks a reviewed match before it is published. The blockers are the rules of the .NET backend
+ * and its database, which refuse the whole match for a single wrong item.
+ */
+
+/** TTA accepts times this far in the future, because the clocks of two computers may differ. */
+const FUTURE_TOLERANCE_SEC = 5 * 60;
+const MS_PER_SECOND = 1000;
+
+export interface PublishIssue {
+  message: string;
+  /** First event with the problem. */
+  eventId?: string;
+  /** Whether saving the project solves it. */
+  isSolvedBySaving?: boolean;
+}
+
+export interface PublishReadiness {
+  /** Without these the match can be published. */
+  blockers: PublishIssue[];
+  /** Things that are worth a look but may be right. */
+  warnings: PublishIssue[];
+}
+
+/** Everything besides the reviewed match that decides about publishing. */
+export interface PublishContext {
+  matchFields: MatchFields;
+  /** Current time in milliseconds since the epoch. */
+  nowMs: number;
+  /** Whether a request that changes the project is running. */
+  isActionPending: boolean;
+  isProjectDirty: boolean;
+  /** Protocol events whose player was not in the water. */
+  substitutionWarningCount: number;
+}
+
+/** What is going to be published, collected once for all checks. */
+interface PublishScope extends ReviewedMatch, PublishContext {
+  teams: PublishedTeam[];
+  /** Events of the published teams in match order. */
+  events: StudioDraftEvent[];
+  presences: StudioPresence[];
+}
+
+type Check = (scope: PublishScope) => PublishIssue[];
+
+const createScope = (
+  match: ReviewedMatch,
+  context: PublishContext,
+): PublishScope => {
+  const teams = getPublishedTeams(match.project);
+  return {
+    ...match,
+    ...context,
+    teams,
+    events: teams
+      .flatMap((team) => getTeamEvents(match, team))
+      .toSorted(compareEvents),
+    presences: teams.flatMap((team) => getTeamPresences(match, team)),
+  };
+};
+
+// ------------------------------------------------------------------ messages
+
+const count = (total: number, noun: string): string =>
+  `${total} ${noun}${total === 1 ? "" : "s"}`;
+
+/** Reports events with the same problem as one issue. */
+const reportEvents = (
+  events: readonly StudioDraftEvent[],
+  problem: string,
+): PublishIssue[] =>
+  events.length === 0
+    ? []
+    : [
+        {
+          message: `${count(events.length, "event")} ${problem}`,
+          eventId: events[0].id,
+        },
+      ];
+
+const reportIf = (isProblem: boolean, message: string): PublishIssue[] =>
+  isProblem ? [{ message }] : [];
+
+const listPeriods = (periods: readonly number[]): string =>
+  periods.map((period) => `P${period}`).join(", ");
+
+// ------------------------------------------------------------------ clean time
+
+/** Anchors that let the game clock run and those that stop it. */
+const RUNNING_TYPES: ReadonlySet<TimeAnchorType> = new Set([
+  "PeriodStart",
+  "StoppageEnd",
+]);
+
+/**
+ * Tells whether the anchors of a period contain any play, exactly like the database
+ * (`get_team_period_active_segments`): the clock starts and is stopped by the very next anchor.
+ */
+export const hasActivePlay = (
+  anchors: readonly StudioDraftTimeAnchor[],
+  periodNumber: number,
+): boolean => {
+  const steps = anchors
+    .filter((anchor) => anchor.periodNumber === periodNumber)
+    .map(({ type, timestamp }) => ({
+      isRunning: RUNNING_TYPES.has(type),
+      timeUs: parseTimestampUs(timestamp),
+    }))
+    // At the same moment the clock is stopped before it starts again.
+    .toSorted(
+      (a, b) =>
+        a.timeUs - b.timeUs || Number(a.isRunning) - Number(b.isRunning),
+    );
+  return steps.some((step, index) => {
+    const next = steps.at(index + 1);
+    return (
+      next !== undefined &&
+      step.isRunning &&
+      !next.isRunning &&
+      next.timeUs > step.timeUs
+    );
+  });
+};
+
+/** Periods whose events still need a clean time, which TTA derives from the anchors. */
+const getPeriodsToNormalize = ({
+  events,
+  matchFields,
+}: PublishScope): number[] =>
+  matchFields.normalizeTime
+    ? [
+        ...new Set(
+          events
+            .filter((event) => !event.isNormalizedTimeLocked)
+            .map((event) => event.periodNumber),
+        ),
+      ]
+    : [];
+
+const checkActivePlay: Check = (scope) => {
+  const periods = getPeriodsToNormalize(scope).filter(
+    (period) => !hasActivePlay(scope.draft.timeAnchors, period),
+  );
+  return reportIf(
+    periods.length > 0,
+    `The time anchors show no play in ${listPeriods(periods)}. Add the start and the end of the period, or turn off "Normalize clean time".`,
+  );
+};
+
+const checkPeriodBorders: Check = (scope) => {
+  const { timeAnchors } = scope.draft;
+  const hasBorder = (period: number, border: TimeAnchorType) =>
+    timeAnchors.some(
+      ({ periodNumber, type }) => periodNumber === period && type === border,
+    );
+  const periods = getPeriodsToNormalize(scope).filter(
+    (period) =>
+      hasActivePlay(timeAnchors, period) &&
+      !(hasBorder(period, "PeriodStart") && hasBorder(period, "PeriodEnd")),
+  );
+  return reportIf(
+    periods.length > 0,
+    `The start or the end of ${listPeriods(periods)} has no time anchor, so the clean time of its events may be wrong.`,
+  );
+};
+
+// ------------------------------------------------------------------ blockers
+
+const checkJobs: Check = ({ project, isActionPending }) =>
+  reportIf(
+    isActionPending ||
+      isJobActive(project.stitchState) ||
+      isJobActive(project.analysisState),
+    "The project is being processed. Wait until that has finished.",
+  );
+
+/** A team that was never analyzed would lose all of its data in TTA. */
+const checkAnalyzedTeams: Check = ({ teams, draft }) => {
+  const analyzedSides = getBoardSides(draft);
+  const names = teams
+    .filter(({ side }) => !analyzedSides.includes(side))
+    .map(({ name }) => name);
+  return reportIf(
+    names.length > 0,
+    `The draft was made without ${names.join(" and ")}. Analyze the match again.`,
+  );
+};
+
+const checkPlayers: Check = ({ events }) =>
+  reportEvents(
+    events.filter(({ matchLineupId }) => matchLineupId === null),
+    "without a player. Choose the player or delete the event.",
+  );
+
+const checkLineups: Check = ({ events, teams }) => {
+  const lineups = new Map(teams.map((team) => [team.side, team.lineupIds]));
+  return reportEvents(
+    events.filter(
+      ({ matchLineupId, teamSide }) =>
+        matchLineupId !== null && !lineups.get(teamSide)?.has(matchLineupId),
+    ),
+    "with a player who is not in the lineup of the team. Choose another player.",
+  );
+};
+
+const checkGoals: Check = ({ events }) =>
+  reportEvents(
+    events.filter(
+      ({ isLeadToGoal, eventDefinitionId }) =>
+        isLeadToGoal && isGoalRole(eventDefinitionId),
+    ),
+    "marked as Lead→Goal although a goal cannot lead to one. Clear the mark.",
+  );
+
+const checkLockedTimes: Check = ({ events }) =>
+  reportEvents(
+    events.filter(
+      ({ isNormalizedTimeLocked, normalizedMatchTimeSec }) =>
+        isNormalizedTimeLocked && !isCleanTime(normalizedMatchTimeSec),
+    ),
+    "with a protocol time that cannot be stored. Delete the event and add it again.",
+  );
+
+const checkFutureTimes: Check = ({ events, presences, draft, nowMs }) => {
+  const { videoStartUtc } = draft.videoMetadata;
+  const limitUs =
+    (nowMs / MS_PER_SECOND + FUTURE_TOLERANCE_SEC) * US_PER_SECOND;
+  const timestamps = [
+    ...events.map((event) => event.eventTimestamp),
+    ...draft.timeAnchors.map((anchor) => anchor.timestamp),
+    ...presences.map((presence) =>
+      toVideoTimestamp(videoStartUtc, presence.timeOutVideoSec),
+    ),
+  ];
+  return reportIf(
+    timestamps.some((timestamp) => parseTimestampUs(timestamp) > limitUs),
+    "Some events, anchors or players in the water lie in the future. Check the date of the match and analyze it again.",
+  );
+};
+
+const checkPresences: Check = ({ presences }) => {
+  const empty = presences.filter(
+    ({ timeInVideoSec, timeOutVideoSec }) =>
+      roundToMs(timeOutVideoSec - timeInVideoSec) <= 0,
+  );
+  return reportIf(
+    empty.length > 0,
+    `${count(empty.length, "stay")} in the water without any duration. Correct the substitutions in Step 3.`,
+  );
+};
+
+const checkForm: Check = ({ matchFields }) =>
+  checkMatchFields(matchFields).map((message) => ({ message }));
+
+const BLOCKER_CHECKS: readonly Check[] = [
+  checkJobs,
+  checkAnalyzedTeams,
+  checkPlayers,
+  checkLineups,
+  checkGoals,
+  checkLockedTimes,
+  checkActivePlay,
+  checkFutureTimes,
+  checkPresences,
+  checkForm,
+];
+
+// ------------------------------------------------------------------ warnings
+
+const checkOpenReviews: Check = ({ events }) =>
+  reportEvents(
+    events.filter(
+      ({ needsReview, matchLineupId }) => needsReview && matchLineupId !== null,
+    ),
+    "that nobody has reviewed yet.",
+  );
+
+/** A goal may have been deleted or corrected after the analysis had found its cause. */
+const checkGoalCauses: Check = ({ events }) => {
+  const goalIds = new Set(
+    events
+      .filter(({ eventDefinitionId }) => isGoalRole(eventDefinitionId))
+      .map(({ id }) => id),
+  );
+  return reportEvents(
+    events.filter(
+      ({ isLeadToGoal, leadsToEventId }) =>
+        isLeadToGoal && leadsToEventId !== null && !goalIds.has(leadsToEventId),
+    ),
+    "marked as Lead→Goal whose goal is no longer in the list.",
+  );
+};
+
+const checkMissingEvents: Check = ({ teams, events }) => {
+  const names = teams
+    .filter(({ side }) => !events.some(({ teamSide }) => teamSide === side))
+    .map(({ name }) => name);
+  return reportIf(
+    names.length > 0,
+    `There are no events of ${names.join(" and ")}. Everything that TTA has of the team will be deleted.`,
+  );
+};
+
+/** An own goal counts for the other team, which only knows it if both teams are published. */
+const checkScores: Check = ({ teams, events, matchFields }) => {
+  const { homeScore, guestScore } = parseMatchFields(matchFields);
+  const scores = { home: homeScore, guest: guestScore };
+  return teams.flatMap(({ side, name }) => {
+    const goals = events.filter(({ eventDefinitionId, teamSide }) =>
+      teamSide === side
+        ? eventDefinitionId === WATER_POLO_EVENT_IDS.goal
+        : eventDefinitionId === WATER_POLO_EVENT_IDS.ownGoal,
+    ).length;
+    const score = scores[side];
+    return reportIf(
+      score !== null && score !== goals,
+      `The final score of ${name} is ${score}, but the list has ${count(goals, "goal")}.`,
+    );
+  });
+};
+
+const checkSubstitutions: Check = ({ substitutionWarningCount }) =>
+  reportIf(
+    substitutionWarningCount > 0,
+    `${count(substitutionWarningCount, "missed substitution")}: the protocol names a player who was not in the water. Check Step 3.`,
+  );
+
+const checkRosterHints: Check = ({ draft, teams }) => {
+  const hints = draft.unplacedRosterHints.filter(({ teamSide }) =>
+    teams.some(({ side }) => side === teamSide),
+  );
+  return reportIf(
+    hints.length > 0,
+    `${count(hints.length, "roster foul")} of the protocol without a row on its timeline. Check that the list has them.`,
+  );
+};
+
+const checkStaleData: Check = ({ project }) =>
+  getStaleNotices(project).map((message) => ({ message }));
+
+const checkUnsavedChanges: Check = ({ isProjectDirty }) =>
+  isProjectDirty
+    ? [
+        {
+          message:
+            "The changes of Steps 1 to 3 are not saved in the engine yet. They are published as you see them.",
+          isSolvedBySaving: true,
+        },
+      ]
+    : [];
+
+const WARNING_CHECKS: readonly Check[] = [
+  checkOpenReviews,
+  checkGoalCauses,
+  checkMissingEvents,
+  checkPeriodBorders,
+  checkScores,
+  checkSubstitutions,
+  checkRosterHints,
+  checkStaleData,
+  checkUnsavedChanges,
+];
+
+/** Lists what prevents publishing a reviewed match, and what should be looked at before. */
+export const validatePublishReadiness = (
+  match: ReviewedMatch,
+  context: PublishContext,
+): PublishReadiness => {
+  const scope = createScope(match, context);
+  const run = (checks: readonly Check[]) =>
+    checks.flatMap((check) => check(scope));
+  return { blockers: run(BLOCKER_CHECKS), warnings: run(WARNING_CHECKS) };
+};

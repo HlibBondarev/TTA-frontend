@@ -1,3 +1,5 @@
+import { readItem, writeItem, type StorageArea } from "./browserStorage";
+
 /** Connection to the local engine. The API key is entered by the user and stays in this browser. */
 export interface StudioConnection {
   baseUrl: string;
@@ -11,8 +13,6 @@ export interface StudioConnection {
  * engine it was saved for and is never offered to another one.
  */
 type StoredApiKey = Pick<StudioConnection, "apiKey" | "baseUrl">;
-
-type StorageArea = "localStorage" | "sessionStorage";
 
 const LOCAL_ENGINE_URL = "http://127.0.0.1:8000";
 const ENGINE_URL_ITEM = "tta-match-studio-engine-url";
@@ -31,33 +31,6 @@ export const INVALID_ENGINE_URL_MESSAGE =
   `or https:// for a remote one, for example ${LOCAL_ENGINE_URL}.`;
 export const INVALID_API_KEY_MESSAGE =
   "The API key may contain only Latin letters, digits and common symbols.";
-
-const warnAboutStorage = (err: unknown): void => {
-  console.warn("Match Studio settings cannot use the browser storage:", err);
-};
-
-/** Browsers may block the storage or run out of quota; the settings then last until a reload. */
-const readItem = (area: StorageArea, name: string): string | null => {
-  try {
-    return globalThis[area].getItem(name);
-  } catch (err) {
-    warnAboutStorage(err);
-    return null;
-  }
-};
-
-/** Stores a value, or removes the item when the value is empty. */
-const writeItem = (area: StorageArea, name: string, value: string): void => {
-  try {
-    if (value) {
-      globalThis[area].setItem(name, value);
-    } else {
-      globalThis[area].removeItem(name);
-    }
-  } catch (err) {
-    warnAboutStorage(err);
-  }
-};
 
 const parseUrl = (value: string): URL | null => {
   try {
