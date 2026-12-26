@@ -1,6 +1,9 @@
 import { useEffect, useRef, useState, type RefObject } from "react";
 import type { StudioEngineClient } from "../services/studioEngineClient";
-import { useStudioMediaToken } from "./useStudioMediaToken";
+import {
+  useStudioMediaToken,
+  type UseStudioMediaTokenResult,
+} from "./useStudioMediaToken";
 
 /** A video that fails again this soon does not suffer from an expired address. */
 export const RECOVERY_INTERVAL_MS = 30_000;
@@ -8,6 +11,8 @@ const VIDEO_ERROR =
   "The review video cannot be played. Check that the local engine is running.";
 
 export interface UseReviewVideoResult {
+  /** Token of the video, which also gives access to its native crops and cap crops. */
+  access: UseStudioMediaTokenResult;
   /** Why the video cannot be shown. */
   errorMessage: string | null;
   handleError: () => void;
@@ -50,11 +55,8 @@ export function useReviewVideo(
   projectId: string,
   videoRef: RefObject<HTMLVideoElement | null>,
 ): UseReviewVideoResult {
-  const {
-    mediaToken,
-    errorMessage: tokenError,
-    refresh,
-  } = useStudioMediaToken(client, projectId);
+  const access = useStudioMediaToken(client, projectId);
+  const { mediaToken, errorMessage: tokenError, refresh } = access;
   // Without its first address the video waits as well.
   const [state, setState] = useState<VideoState>("recovering");
   const lastRecoveryRef = useRef(Number.NEGATIVE_INFINITY);
@@ -72,6 +74,7 @@ export function useReviewVideo(
   };
 
   return {
+    access,
     errorMessage: getErrorMessage(state, tokenError),
     handleError: () => {
       if (Date.now() - lastRecoveryRef.current < RECOVERY_INTERVAL_MS) {

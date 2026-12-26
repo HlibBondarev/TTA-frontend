@@ -46,7 +46,8 @@ const EVENT_NAMES: Readonly<Record<string, string>> = {
   [WATER_POLO_EVENT_IDS.turnover]: "Turnover",
   [WATER_POLO_EVENT_IDS.badPass]: "Bad Pass",
   [WATER_POLO_EVENT_IDS.offensiveFoul]: "Offensive Foul",
-  [WATER_POLO_EVENT_IDS.goalConceded]: "Goal Conceded",
+  // TTA has the same name for both sides of a goal.
+  [WATER_POLO_EVENT_IDS.goalConceded]: "Goal",
   [WATER_POLO_EVENT_IDS.exclusion]: "Exclusion",
   [WATER_POLO_EVENT_IDS.ballUnder]: "Ball Under",
   [WATER_POLO_EVENT_IDS.penaltyCommitted]: "Penalty Committed",
@@ -174,6 +175,28 @@ export const createDraftEvent = (
   hasRetryCropSheet: false,
   ...changes,
 });
+
+/** A goal of the home team, and the same action as the guest team sees it. */
+export const createGoalPair = (
+  capNumber: number | null,
+  videoTimeSec: number,
+  changes: Partial<StudioDraftEvent> = {},
+): [goal: StudioDraftEvent, conceded: StudioDraftEvent] => {
+  const { goal: goalId, goalConceded } = WATER_POLO_EVENT_IDS;
+  const goal = createDraftEvent(goalId, "home", capNumber, videoTimeSec, {
+    source: "visual",
+    isShot: true,
+    ...changes,
+  });
+  const conceded = createDraftEvent(goalConceded, "guest", 1, videoTimeSec, {
+    source: "visual",
+    ...changes,
+  });
+  return [
+    { ...goal, mirroredEventId: conceded.id },
+    { ...conceded, mirroredEventId: goal.id },
+  ];
+};
 
 const NO_TOKENS = {
   callCount: 0,

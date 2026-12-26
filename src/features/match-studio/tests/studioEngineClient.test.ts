@@ -244,6 +244,120 @@ describe("address of the review video", () => {
   });
 });
 
+describe("address of the cap crops", () => {
+  it("contains the media token of the project, but never the key", () => {
+    const client = createClient();
+
+    const url = client.getCropSheetUrl("../a b", "event/1", "token+1");
+
+    expect(url).toBe(
+      `${BASE_URL}/v1/studio/projects/..%2Fa%20b/events/event%2F1/crop-sheet?token=token%2B1&retry=false`,
+    );
+    expect(
+      client.getCropSheetUrl(PROJECT_ID, "event-1", "token", { retry: true }),
+    ).toBe(`${PROJECT_URL}/events/event-1/crop-sheet?token=token&retry=true`);
+    expect(url).not.toContain(TEST_KEY);
+  });
+});
+
+describe("native crops", () => {
+  const crop = { videoTimeSec: 12.5, x: 0.1, y: 0.2, w: 0.3, h: 0.4 };
+  const fetchCrop = (changes = {}, signal?: AbortSignal) =>
+    createClient().fetchNativeCrop(
+      PROJECT_ID,
+      "token+1",
+      { ...crop, ...changes },
+      { signal },
+    );
+  const answerWithImage = (headers: Record<string, string>): void => {
+    fetchMock.mockResolvedValueOnce(
+      new Response("image", {
+        headers: { "Content-Type": "image/jpeg", ...headers },
+      }),
+    );
+  };
+
+  beforeEach(() => {
+    onReachability.mockClear();
+  });
+
+  it("are requested with the media token instead of the key", async () => {
+    answerWithImage({});
+
+    await fetchCrop({ maxOutputSize: 2048, format: "png", quality: 90 });
+
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe(
+      `${PROJECT_URL}/native-crop?videoTimeSec=12.5&x=0.1&y=0.2&w=0.3&h=0.4&maxOutputSize=2048&format=png&quality=90&token=token%2B1`,
+    );
+    expect(init).toMatchObject({ method: "GET", headers: {}, redirect: "error" });
+    expect(JSON.stringify(fetchMock.mock.calls)).not.toContain(TEST_KEY);
+  });
+
+  it("come with their place in the clip", async () => {
+    answerWithImage({
+      "X-Studio-Source-Offset-Sec": "12.483",
+      "X-Studio-Period-Number": "2",
+      "X-Studio-Native-Crop-Rect": "768,432,1152,864",
+    });
+
+    const result = await fetchCrop();
+
+    expect(await result.blob.text()).toBe("image");
+    expect(result).toMatchObject({
+      mediaType: "image/jpeg",
+      sourceOffsetSec: 12.483,
+      periodNumber: 2,
+      nativeCropRect: [768, 432, 1152, 864],
+    });
+  });
+
+  it.each<[string, Record<string, string>]>([
+    ["missing", {}],
+    [
+      "broken",
+      {
+        "X-Studio-Source-Offset-Sec": "soon",
+        "X-Studio-Period-Number": " ",
+        "X-Studio-Native-Crop-Rect": "768,432",
+      },
+    ],
+  ])("do without details that are %s", async (_name, headers) => {
+    answerWithImage(headers);
+
+    expect(await fetchCrop()).toMatchObject({
+      sourceOffsetSec: null,
+      periodNumber: null,
+      nativeCropRect: null,
+    });
+  });
+
+  it("say nothing about the key when the token is refused", async () => {
+    answerWith(401, { detail: "Invalid or expired media token." });
+
+    await expect(fetchCrop()).rejects.toMatchObject({ kind: "auth" });
+
+    expect(onReachability).not.toHaveBeenCalled();
+  });
+
+  it("have to be images", async () => {
+    answerWith(200, {});
+
+    await expect(fetchCrop()).rejects.toMatchObject({ kind: "server" });
+  });
+
+  it("can be cancelled", async () => {
+    answerNever();
+    const controller = new AbortController();
+    const request = fetchCrop({}, controller.signal);
+
+    controller.abort(new Error("The video plays."));
+
+    await expect(request).rejects.toThrow("The video plays.");
+    expect(fetchMock.mock.calls[0][1]?.signal?.aborted).toBe(true);
+  });
+});
+
 describe("studio engine failures", () => {
   it.each([
     [401, "Invalid or missing X-Internal-Api-Key.", "auth", ["auth_error"]],
