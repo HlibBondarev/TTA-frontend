@@ -2,6 +2,7 @@ import { useCallback, useState } from "react";
 import { getErrorMessage } from "../../tournaments/utils/tournamentHelpers";
 import type { StudioEngineClient } from "../services/studioEngineClient";
 import type { StudioProjectSummary } from "../types/studioEngineTypes";
+import { removeStoredReview } from "../utils/reviewStorage";
 import { useAsyncResource, type AsyncResource } from "./useAsyncResource";
 
 const LIST_ERROR = "Failed to load the studio projects.";
@@ -39,6 +40,7 @@ export function useStudioProjects(
     setDeleteError(null);
     try {
       await client.deleteProject(projectId);
+      removeStoredReview(projectId);
     } catch (err) {
       setDeleteError(getErrorMessage(err, DELETE_ERROR));
     } finally {

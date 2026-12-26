@@ -41,14 +41,18 @@ export const StudioButton: React.FC<StudioButtonProps> = ({
 
 interface StudioBadgeProps {
   tone?: StudioTone;
+  /** Explains a short label. */
+  title?: string;
   children: React.ReactNode;
 }
 
 export const StudioBadge: React.FC<StudioBadgeProps> = ({
   tone = "neutral",
+  title,
   children,
 }) => (
   <span
+    title={title}
     className={`inline-block whitespace-nowrap rounded border px-1.5 py-0.5 text-[10px] font-bold uppercase ${TONE_CLASSES[tone]}`}
   >
     {children}
@@ -167,6 +171,46 @@ export const StudioSelect: React.FC<StudioSelectProps> = ({
     </div>
   );
 };
+
+interface ToggleOption<T extends string> {
+  value: T;
+  label: string;
+  isDisabled?: boolean;
+}
+
+interface StudioToggleGroupProps<T extends string> {
+  /** Names the group for screen readers. */
+  label: string;
+  options: readonly ToggleOption<T>[];
+  value: T;
+  onChange: (value: T) => void;
+}
+
+/** Buttons of which exactly one is active: tabs and filters. */
+export const StudioToggleGroup = <T extends string>({
+  label,
+  options,
+  value,
+  onChange,
+}: StudioToggleGroupProps<T>): React.ReactElement => (
+  <fieldset className="flex flex-wrap gap-1">
+    <legend className="sr-only">{label}</legend>
+    {options.map((option) => {
+      const isActive = option.value === value;
+      return (
+        <StudioButton
+          key={option.value}
+          variant={isActive ? "primary" : "secondary"}
+          aria-pressed={isActive}
+          disabled={option.isDisabled}
+          onClick={() => onChange(option.value)}
+        >
+          {option.label}
+        </StudioButton>
+      );
+    })}
+  </fieldset>
+);
 
 /** Header cell of the data tables. */
 export const HeaderCell: React.FC<{ children: React.ReactNode }> = ({

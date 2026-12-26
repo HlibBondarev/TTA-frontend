@@ -2,7 +2,7 @@ import React from "react";
 import { formatPlayerName } from "../../tournaments/utils/tournamentHelpers";
 import type { CapColor } from "../types/studioEngineTypes";
 import type { PlayerStatus } from "../utils/rosterStatusUtils";
-import type { BoardPlayer } from "../utils/teamBoardUtils";
+import type { RosterPlayer } from "../utils/teamBoardUtils";
 import { StudioBadge } from "./StudioControls";
 
 const CAP_CLASSES: Readonly<Record<CapColor, string>> = {
@@ -22,7 +22,12 @@ export const CapNumber: React.FC<{ capColor: CapColor; capNumber: number }> = ({
   </span>
 );
 
-const StatusBadge: React.FC<{ status: PlayerStatus }> = ({ status }) => {
+interface StatusBadgeProps {
+  status: PlayerStatus;
+  isBenchShown: boolean;
+}
+
+const StatusBadge: React.FC<StatusBadgeProps> = ({ status, isBenchShown }) => {
   if (status.kind === "EXCLUDED") {
     return (
       <StudioBadge tone="warning">
@@ -30,19 +35,24 @@ const StatusBadge: React.FC<{ status: PlayerStatus }> = ({ status }) => {
       </StudioBadge>
     );
   }
-  return status.kind === "DISQUALIFIED" ? (
-    <StudioBadge tone="error">DQ</StudioBadge>
+  if (status.kind === "DISQUALIFIED") {
+    return <StudioBadge tone="error">DQ</StudioBadge>;
+  }
+  return isBenchShown && status.kind === "ON_BENCH" ? (
+    <StudioBadge>BENCH</StudioBadge>
   ) : null;
 };
 
 export interface CapPillProps {
-  player: BoardPlayer;
+  player: RosterPlayer;
   capColor: CapColor;
   /** What a click does. */
   hint: string;
   /** Set for players who can be selected. */
   isSelected?: boolean;
   isDisabled?: boolean;
+  /** Set where players from the bench stand among those in the water. */
+  isBenchShown?: boolean;
   onClick: () => void;
 }
 
@@ -53,6 +63,7 @@ export const CapPill: React.FC<CapPillProps> = ({
   hint,
   isSelected,
   isDisabled = false,
+  isBenchShown = false,
   onClick,
 }) => (
   <button
@@ -74,6 +85,6 @@ export const CapPill: React.FC<CapPillProps> = ({
       <span className="max-w-full truncate">{player.lastName}</span>
     </span>{" "}
     {player.isGoalkeeper && <StudioBadge tone="info">GK</StudioBadge>}{" "}
-    <StatusBadge status={player.status} />
+    <StatusBadge status={player.status} isBenchShown={isBenchShown} />
   </button>
 );

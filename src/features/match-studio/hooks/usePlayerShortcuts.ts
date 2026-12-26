@@ -6,15 +6,31 @@ const SPACE_KEY = " ";
 const EDITABLE_ELEMENTS =
   'input, select, textarea, [contenteditable]:not([contenteditable="false"])';
 const UNAVAILABLE_CONTAINERS = "[hidden], [inert]";
+/** Marks a part of the page whose controls use the arrow keys themselves, e.g. a map. */
+export const ARROW_KEYS_ATTRIBUTE = "data-uses-arrow-keys";
 const STEP_DIRECTIONS: Readonly<Partial<Record<string, number>>> = {
   ArrowLeft: -1,
   ArrowRight: 1,
+};
+
+export type NeighborDirection = "previous" | "next";
+
+/** By character, and by position for keyboards that have other letters there. */
+const NEIGHBOR_DIRECTIONS: Readonly<
+  Partial<Record<string, NeighborDirection>>
+> = {
+  "[": "previous",
+  BracketLeft: "previous",
+  "]": "next",
+  BracketRight: "next",
 };
 
 export interface PlayerShortcutActions {
   togglePlay: () => void;
   step: (deltaSec: number) => void;
   clearSelection: () => void;
+  /** Goes on in the list of the step, if it has one. */
+  selectNeighbor?: (direction: NeighborDirection) => void;
 }
 
 const isInside = (target: EventTarget | null, selector: string): boolean =>
@@ -47,13 +63,26 @@ const releaseFocus = (event: MouseEvent): void => {
   }
 };
 
+const getStepSec = ({ key, shiftKey, target }: KeyboardEvent): number => {
+  const direction = STEP_DIRECTIONS[key];
+  if (!direction || isInside(target, `[${ARROW_KEYS_ATTRIBUTE}]`)) return 0;
+  return direction * (shiftKey ? LARGE_STEP_SEC : SMALL_STEP_SEC);
+};
+
+const getNeighborDirection = ({
+  key,
+  code,
+}: KeyboardEvent): NeighborDirection | undefined =>
+  NEIGHBOR_DIRECTIONS[key] ?? NEIGHBOR_DIRECTIONS[code];
+
 /**
  * Controls the video with the keyboard while its step is shown: `Space` plays or pauses, the arrow
- * keys move by a second (with `Shift` by five) and `Escape` clears the selected player.
+ * keys move by a second (with `Shift` by five) and `Escape` clears the selection. `[` and `]` go
+ * to the previous and to the next item of a list.
  */
 export function usePlayerShortcuts(
   containerRef: RefObject<HTMLElement | null>,
-  { togglePlay, step, clearSelection }: PlayerShortcutActions,
+  { togglePlay, step, clearSelection, selectNeighbor }: PlayerShortcutActions,
 ): void {
   const handleKeyDown = useEffectEvent((event: KeyboardEvent) => {
     if (
@@ -62,10 +91,14 @@ export function usePlayerShortcuts(
     ) {
       return;
     }
-    const direction = STEP_DIRECTIONS[event.key];
-    if (direction) {
+    const stepSec = getStepSec(event);
+    const neighbor = getNeighborDirection(event);
+    if (stepSec !== 0) {
       takeOver(event);
-      step(direction * (event.shiftKey ? LARGE_STEP_SEC : SMALL_STEP_SEC));
+      step(stepSec);
+    } else if (neighbor && selectNeighbor) {
+      takeOver(event);
+      selectNeighbor(neighbor);
     } else if (event.key === "Escape") {
       clearSelection();
     } else if (event.key === SPACE_KEY && !isInside(event.target, "button")) {

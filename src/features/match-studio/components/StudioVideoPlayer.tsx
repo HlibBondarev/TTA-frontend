@@ -30,6 +30,10 @@ export interface StudioVideoPlayerProps {
   source: UseReviewVideoResult;
   /** Dead time that the video shows right now. */
   deadInterval: DeadInterval | null;
+  /** Shortcuts of the step besides those of the video. */
+  shortcuts?: string;
+  /** Drawn over the video. It has to let the mouse through to the controls of the browser. */
+  overlay?: React.ReactNode;
 }
 
 /** Review video with everything that is needed to go through a match quickly. */
@@ -37,23 +41,28 @@ export const StudioVideoPlayer: React.FC<StudioVideoPlayerProps> = ({
   playback,
   source,
   deadInterval,
+  shortcuts = "Esc: clear the selected player",
+  overlay,
 }) => {
   const { videoRef, videoHandlers, rate, isPlaying, isSkipEnabled } = playback;
   return (
     <div className="space-y-2">
-      <video
-        ref={videoRef}
-        controls
-        playsInline
-        preload="metadata"
-        aria-label="Review video"
-        className="aspect-video w-full rounded-xl bg-black"
-        {...videoHandlers}
-        onLoadedMetadata={source.handleLoaded}
-        onError={source.handleError}
-      >
-        <track kind="captions" label="No captions" />
-      </video>
+      <div className="relative">
+        <video
+          ref={videoRef}
+          controls
+          playsInline
+          preload="metadata"
+          aria-label="Review video"
+          className="aspect-video w-full rounded-xl bg-black"
+          {...videoHandlers}
+          onLoadedMetadata={source.handleLoaded}
+          onError={source.handleError}
+        >
+          <track kind="captions" label="No captions" />
+        </video>
+        {overlay}
+      </div>
       {source.errorMessage && (
         <StudioNotice
           tone="error"
@@ -110,8 +119,7 @@ export const StudioVideoPlayer: React.FC<StudioVideoPlayerProps> = ({
         </div>
       </div>
       <p className="text-[11px] text-gray-500">
-        Space: play or pause · ← →: 1 second · Shift + ← →: 5 seconds · Esc:
-        clear the selected player
+        {`Space: play or pause · ← →: 1 second · Shift + ← →: 5 seconds · ${shortcuts}`}
       </p>
     </div>
   );

@@ -1,21 +1,24 @@
-import React, { useState } from "react";
+import React, { useCallback, useState } from "react";
 import { ModalDialog } from "../../matches/components/ModalDialog";
 import {
   StudioConfirmContext,
+  StudioDialogContext,
   type ConfirmRequest,
+  type DialogRenderer,
 } from "../hooks/studioConfirmContext";
 import { StudioButton } from "./StudioControls";
 
 const TITLE_ID = "studio-confirm-title";
 
 /**
- * Renders the one confirmation dialog of Match Studio next to the whole workspace, so everything
- * behind it is inert while a question is open.
+ * Renders the dialogs of Match Studio next to the whole workspace, so everything behind them is
+ * inert while one is open: the confirmation of a destructive action, and those of single steps.
  */
 export const StudioConfirmProvider: React.FC<{ children: React.ReactNode }> = ({
   children,
 }) => {
   const [request, setRequest] = useState<ConfirmRequest | null>(null);
+  const [dialog, setDialog] = useState<{ render: DialogRenderer } | null>(null);
   const isOpen = request !== null;
 
   const close = () => setRequest(null);
@@ -24,9 +27,18 @@ export const StudioConfirmProvider: React.FC<{ children: React.ReactNode }> = ({
     request?.onConfirm();
   };
 
+  const openDialog = useCallback(
+    (render: DialogRenderer) => setDialog({ render }),
+    [],
+  );
+  const closeDialog = useCallback(() => setDialog(null), []);
+
   return (
     <StudioConfirmContext value={setRequest}>
-      <div inert={isOpen}>{children}</div>
+      <StudioDialogContext value={openDialog}>
+        <div inert={isOpen || dialog !== null}>{children}</div>
+      </StudioDialogContext>
+      {dialog?.render(closeDialog)}
       <ModalDialog
         isOpen={isOpen}
         onClose={close}

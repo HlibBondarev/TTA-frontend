@@ -1,9 +1,11 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { StudioConfirmProvider } from "../components/StudioConfirmProvider";
 import {
   SubstitutionsStep,
   type SubstitutionsStepProps,
 } from "../components/SubstitutionsStep";
+import { useStudioDraft } from "../hooks/useStudioDraft";
 import type {
   StudioAnalysisDraft,
   StudioProject,
@@ -35,24 +37,36 @@ let client: EngineClientMock;
 const onOpenStep = vi.fn();
 const reattribute = vi.fn<SubstitutionsStepProps["studio"]["reattribute"]>();
 
+/** The open project holds the draft, because the final review uses it as well. */
+const StepWithDraft = (props: Omit<SubstitutionsStepProps, "draftState">) => (
+  <SubstitutionsStep
+    {...props}
+    draftState={useStudioDraft(props.client, props.project)}
+  />
+);
+
 const renderStep = async (
   project: StudioProject = createAnalyzedProject(),
   studio: Partial<SubstitutionsStepProps["studio"]> = {},
+  hasReviewEdits = false,
 ) => {
   const createStep = (current: StudioProject) => (
-    <SubstitutionsStep
-      client={client}
-      project={current}
-      studio={{
-        edit: vi.fn(),
-        reattribute,
-        pendingAction: null,
-        failure: null,
-        ...studio,
-      }}
-      isActive
-      onOpenStep={onOpenStep}
-    />
+    <StudioConfirmProvider>
+      <StepWithDraft
+        client={client}
+        project={current}
+        studio={{
+          edit: vi.fn(),
+          reattribute,
+          pendingAction: null,
+          failure: null,
+          ...studio,
+        }}
+        hasReviewEdits={hasReviewEdits}
+        isActive
+        onOpenStep={onOpenStep}
+      />
+    </StudioConfirmProvider>
   );
   const { rerender } = render(createStep(project));
   await act(async () => {});
@@ -101,7 +115,6 @@ describe("SubstitutionsStep: requirements", () => {
     await renderStep(project);
 
     expect(screen.getByRole("status")).toHaveTextContent(message);
-    expect(client.getDraft).not.toHaveBeenCalled();
     expect(client.createMediaToken).not.toHaveBeenCalled();
     clickText("Go to Stitch & Analysis");
 
@@ -198,6 +211,23 @@ describe("SubstitutionsStep: re-attribution", () => {
       ),
     ).toBeInTheDocument();
     expect(client.getDraft).toHaveBeenCalledTimes(1);
+  });
+
+  it("asks before it discards the edits of the final review", async () => {
+    reattribute.mockResolvedValue(createNextDraft());
+    await renderStep(createAnalyzedProject(), {}, true);
+
+    clickText(REATTRIBUTE);
+    const dialog = screen.getByRole("dialog", { name: "Discard Review Edits" });
+    expect(reattribute).not.toHaveBeenCalled();
+    clickText("Cancel", dialog);
+    expect(reattribute).not.toHaveBeenCalled();
+
+    clickText(REATTRIBUTE);
+    await act(async () => clickText("Discard and Re-attribute"));
+
+    expect(reattribute).toHaveBeenCalledExactlyOnceWith(false);
+    expect(screen.getByText(/^Draft revision 2/)).toBeInTheDocument();
   });
 
   it("asks for a paid rescan every time", async () => {

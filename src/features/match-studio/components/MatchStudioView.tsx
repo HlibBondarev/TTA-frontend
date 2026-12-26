@@ -4,7 +4,10 @@ import {
   DESKTOP_MIN_WIDTH_PX,
   useDesktopViewport,
 } from "../../../hooks/useDesktopViewport";
-import { navigateToHub } from "../../../store/slices/navigationSlice";
+import {
+  navigateToHub,
+  navigateToMyMatches,
+} from "../../../store/slices/navigationSlice";
 import { useStudioConfirm } from "../hooks/studioConfirmContext";
 import { useStudioConnection } from "../hooks/useStudioConnection";
 import type { StudioConnection } from "../utils/studioConnectionStorage";
@@ -41,6 +44,7 @@ interface StudioWorkspaceProps {
   /** Runs an action that closes the open project, after a question if work would be lost. */
   onLeave: (action: () => void) => void;
   onBackToMenu: () => void;
+  onOpenMyMatches: () => void;
 }
 
 const StudioWorkspace: React.FC<StudioWorkspaceProps> = ({
@@ -48,6 +52,7 @@ const StudioWorkspace: React.FC<StudioWorkspaceProps> = ({
   onUnsavedWorkChange,
   onLeave,
   onBackToMenu,
+  onOpenMyMatches,
 }) => {
   const { connection, client, status, statusMessage, ...settings } =
     useStudioConnection();
@@ -76,6 +81,7 @@ const StudioWorkspace: React.FC<StudioWorkspaceProps> = ({
             client={client}
             projectId={projectId}
             onBack={() => onLeave(closeProject)}
+            onOpenMyMatches={onOpenMyMatches}
             onUnsavedWorkChange={onUnsavedWorkChange}
           />
         ) : (
@@ -111,12 +117,13 @@ const MatchStudioContent: React.FC = () => {
     confirm({
       title: "Unsaved Changes",
       message:
-        "The project has changes that are not saved, or a scan is still running. They are lost when you leave.",
+        "The project has changes that are not saved or published yet, or a scan is still running. Unsaved changes and the scan are lost when you leave. Edits of the final review stay in this browser, but TTA does not have them.",
       confirmLabel: "Leave Without Saving",
       onConfirm: action,
     });
   };
   const goToMenu = () => leave(() => dispatch(navigateToHub()));
+  const goToMyMatches = () => leave(() => dispatch(navigateToMyMatches()));
 
   return (
     <>
@@ -128,6 +135,7 @@ const MatchStudioContent: React.FC = () => {
             onUnsavedWorkChange={setHasUnsavedWork}
             onLeave={leave}
             onBackToMenu={goToMenu}
+            onOpenMyMatches={goToMyMatches}
           />
         </div>
       )}
@@ -137,7 +145,8 @@ const MatchStudioContent: React.FC = () => {
 
 /**
  * Desktop workspace for administrators: binds the videos and the paper protocol of a match to a
- * project of the local engine, and runs the stitch and the analysis of both teams.
+ * project of the local engine, runs the stitch and the analysis of both teams, and publishes the
+ * reviewed match to TTA.
  */
 export const MatchStudioView: React.FC = () => (
   <StudioConfirmProvider>
