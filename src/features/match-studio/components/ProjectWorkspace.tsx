@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import {
   ErrorState,
   LoadingState,
@@ -8,6 +8,8 @@ import {
   formatMatchSchedule,
 } from "../../tournaments/utils/tournamentHelpers";
 import { useProtocolScanner } from "../hooks/useProtocolScanner";
+import { useReviewEdits } from "../hooks/useReviewEdits";
+import { useStudioDraft } from "../hooks/useStudioDraft";
 import {
   useStudioProject,
   type UseStudioProjectResult,
@@ -17,13 +19,14 @@ import type { StudioEngineClient } from "../services/studioEngineClient";
 import type { StudioProject } from "../types/studioEngineTypes";
 import { hasBlankClipPath } from "../utils/periodClipUtils";
 import { formatProjectMode } from "../utils/projectModeUtils";
+import { getPresencesFingerprint } from "../utils/publishRequestUtils";
 import { isJobActive } from "../utils/studioFormatUtils";
-import type { StudioStepId } from "../utils/studioSteps";
+import { isDraftStep, type StudioStepId } from "../utils/studioSteps";
 import { AnalysisPanel } from "./AnalysisPanel";
+import { FinalReviewStep } from "./FinalReviewStep";
 import { KeyPlayersPanel } from "./KeyPlayersPanel";
 import { PeriodClipsPanel } from "./PeriodClipsPanel";
 import { ProtocolPanel } from "./ProtocolPanel";
-import { ReadinessStep } from "./ReadinessStep";
 import { StitchPanel } from "./StitchPanel";
 import { StudioBadge, StudioButton, StudioNotice } from "./StudioControls";
 import { StudioStepper } from "./StudioStepper";
@@ -124,16 +127,34 @@ const OpenProject: React.FC<OpenProjectProps> = ({
   project,
   studio,
   onBack,
+  onOpenMyMatches,
   onUnsavedWorkChange,
 }) => {
   const [step, setStep] = useState<StudioStepId>("setup");
+  const [isDraftNeeded, setIsDraftNeeded] = useState(false);
+  const openStep = (nextStep: StudioStepId) => {
+    setStep(nextStep);
+    if (isDraftStep(nextStep)) setIsDraftNeeded(true);
+  };
   const { studioSnapshot: snapshot } = project;
   const { edit, isDirty } = studio;
   const scanner = useProtocolScanner(client, snapshot, (protocol) =>
     edit({ protocol }),
   );
 
-  const hasUnsavedWork = isDirty || scanner.isScanning;
+  const draftState = useStudioDraft(client, project, isDraftNeeded);
+  const presencesFingerprint = useMemo(
+    () => getPresencesFingerprint(project),
+    [project],
+  );
+  const review = useReviewEdits(
+    project.projectId,
+    draftState.draft,
+    presencesFingerprint,
+  );
+
+  const hasUnsavedWork =
+    isDirty || scanner.isScanning || review.hasUnpublishedEdits;
   useUnloadWarning(hasUnsavedWork);
   useEffect(() => {
     onUnsavedWorkChange(hasUnsavedWork);
@@ -143,7 +164,7 @@ const OpenProject: React.FC<OpenProjectProps> = ({
   return (
     <div className="space-y-4">
       <ProjectToolbar project={project} studio={studio} onBack={onBack} />
-      <StudioStepper project={project} activeStep={step} onSelect={setStep} />
+      <StudioStepper project={project} activeStep={step} onSelect={openStep} />
       <StepPanel isActive={step === "setup"}>
         <PeriodClipsPanel
           clips={project.periodClips}
@@ -161,23 +182,33 @@ const OpenProject: React.FC<OpenProjectProps> = ({
       </StepPanel>
       <StepPanel isActive={step === "processing"}>
         <StitchPanel project={project} studio={studio} />
-        <AnalysisPanel project={project} studio={studio} />
+        <AnalysisPanel
+          project={project}
+          studio={studio}
+          hasReviewEdits={review.hasEdits}
+        />
       </StepPanel>
       <StepPanel isActive={step === "substitutions"}>
         <SubstitutionsStep
           client={client}
           project={project}
           studio={studio}
+          draftState={draftState}
+          hasReviewEdits={review.hasEdits}
           isActive={step === "substitutions"}
-          onOpenStep={setStep}
+          onOpenStep={openStep}
         />
       </StepPanel>
       <StepPanel isActive={step === "publish"}>
-        <ReadinessStep
-          title="Final Review & Publish"
-          purpose="Check the events of both teams against the video and publish them to TTA."
-          release="PR 4.3"
+        <FinalReviewStep
+          client={client}
           project={project}
+          studio={studio}
+          draftState={draftState}
+          editor={review}
+          isActive={step === "publish"}
+          onOpenStep={openStep}
+          onOpenMyMatches={onOpenMyMatches}
         />
       </StepPanel>
     </div>
@@ -188,7 +219,9 @@ export interface ProjectWorkspaceProps {
   client: StudioEngineClient;
   projectId: string;
   onBack: () => void;
-  /** Reports changes or a running scan that would be lost when the project is closed. */
+  /** Leaves Match Studio for the matches of the user. */
+  onOpenMyMatches: () => void;
+  /** Reports changes, unpublished edits or a running scan that closing the project would affect. */
   onUnsavedWorkChange: (hasUnsavedWork: boolean) => void;
 }
 

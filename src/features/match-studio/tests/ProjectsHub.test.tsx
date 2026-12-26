@@ -24,6 +24,8 @@ vi.mock("../../../services/tournamentService", () => ({
   tournamentService: { getTournaments: vi.fn(), getTournamentMatches: vi.fn() },
 }));
 
+const REVIEW_ITEM = `tta-match-studio-review:${PROJECT_ID}`;
+
 let client: EngineClientMock;
 const onOpenProject = vi.fn();
 
@@ -43,6 +45,7 @@ const getProjectRow = () =>
   within(screen.getByRole("row", { name: /Lions vs Sharks/ }));
 
 beforeEach(() => {
+  localStorage.clear();
   client = createEngineClientMock();
   vi.mocked(sportService.getSports).mockResolvedValue([]);
   vi.mocked(tournamentService.getTournaments).mockResolvedValue([]);
@@ -135,6 +138,7 @@ describe("ProjectsHub", () => {
   });
 
   it("deletes a project only after a confirmation", async () => {
+    localStorage.setItem(REVIEW_ITEM, "edits");
     await renderHub([createSummary()]);
 
     clickButton("Delete Lions vs Sharks");
@@ -142,6 +146,7 @@ describe("ProjectsHub", () => {
     expect(dialog).toHaveTextContent("The original clips stay on the disk.");
     clickButton("Cancel");
     expect(client.deleteProject).not.toHaveBeenCalled();
+    expect(localStorage.getItem(REVIEW_ITEM)).toBe("edits");
 
     clickButton("Delete Lions vs Sharks");
     client.listProjects.mockResolvedValue([]);
@@ -149,12 +154,14 @@ describe("ProjectsHub", () => {
 
     expect(client.deleteProject).toHaveBeenCalledExactlyOnceWith(PROJECT_ID);
     expect(screen.queryByText("Lions vs Sharks")).not.toBeInTheDocument();
+    expect(localStorage.getItem(REVIEW_ITEM)).toBeNull();
   });
 
   it("explains why a project cannot be deleted", async () => {
     client.deleteProject.mockRejectedValue(
       new Error("The project is being stitched; cancel that first."),
     );
+    localStorage.setItem(REVIEW_ITEM, "edits");
     await renderHub([createSummary()]);
 
     clickButton("Delete Lions vs Sharks");
@@ -165,6 +172,7 @@ describe("ProjectsHub", () => {
     );
     expect(screen.getByText("Lions vs Sharks")).toBeInTheDocument();
     expect(client.listProjects).toHaveBeenCalledTimes(2);
+    expect(localStorage.getItem(REVIEW_ITEM)).toBe("edits");
   });
 
   it("locks every project until its own deletion is settled", async () => {

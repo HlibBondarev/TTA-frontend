@@ -5,6 +5,8 @@ import type {
   StudioAnalyzeRequest,
   StudioHealthResponse,
   StudioMediaToken,
+  StudioNativeCropRequest,
+  StudioNativeCropResult,
   StudioProject,
   StudioProjectCreateRequest,
   StudioProjectPatchRequest,
@@ -25,6 +27,11 @@ const API_KEY_HEADER = "X-Internal-Api-Key";
 const HEALTH_PATH = "/health";
 const PROJECTS_PATH = "/v1/studio/projects";
 const PROTOCOL_PARSE_PATH = "/v1/studio/protocol/parse";
+
+const SOURCE_OFFSET_HEADER = "X-Studio-Source-Offset-Sec";
+const PERIOD_NUMBER_HEADER = "X-Studio-Period-Number";
+const NATIVE_CROP_RECT_HEADER = "X-Studio-Native-Crop-Rect";
+const RECT_LENGTH = 4;
 
 const MS_PER_SECOND = 1000;
 const HEALTH_TIMEOUT_MS = 5 * MS_PER_SECOND;
@@ -99,6 +106,25 @@ export interface StudioEngineClient {
   ): Promise<StudioMediaToken>;
   /** Address for `<video src>`, which can send no header; it never contains the API key. */
   getReviewVideoUrl(projectId: string, token: string): string;
+  /** Address of the cap crops that the analysis, or a paid rescan (`retry`), has looked at. */
+  getCropSheetUrl(
+    projectId: string,
+    eventId: string,
+    token: string,
+    options?: { retry?: boolean },
+  ): string;
+  /**
+   * Cuts a region out of the source clip in its native resolution, which takes a second or two.
+   *
+   * Only the media token authenticates the request. A refused one says nothing about the API key,
+   * so it is not reported as a problem of the connection.
+   */
+  fetchNativeCrop(
+    projectId: string,
+    token: string,
+    request: StudioNativeCropRequest,
+    options?: StudioRequestOptions,
+  ): Promise<StudioNativeCropResult>;
 }
 
 interface EngineRequest extends StudioRequestOptions {
@@ -110,6 +136,19 @@ interface EngineRequest extends StudioRequestOptions {
 
 const getProjectPath = (projectId: string, action = ""): string =>
   `${PROJECTS_PATH}/${encodeURIComponent(projectId)}${action}`;
+
+/** Path of a media file; its query holds the token instead of the API key. */
+const getMediaPath = (
+  projectId: string,
+  action: string,
+  query: Readonly<Record<string, string | number | boolean | undefined>>,
+): string => {
+  const params = new URLSearchParams();
+  for (const [name, value] of Object.entries(query)) {
+    if (value !== undefined) params.set(name, String(value));
+  }
+  return `${getProjectPath(projectId, action)}?${params.toString()}`;
+};
 
 const readJson = async (response: Response): Promise<unknown> => {
   const text = await response.text();
@@ -125,13 +164,10 @@ const readErrorBody = async (response: Response): Promise<unknown> => {
   }
 };
 
-const readAnswer = async (
-  response: Response,
-  baseUrl: string,
-): Promise<unknown> => {
-  if (!response.ok) {
-    throw createResponseError(response.status, await readErrorBody(response));
-  }
+/** Reads the body of a successful answer. */
+type AnswerReader<T> = (response: Response, baseUrl: string) => Promise<T>;
+
+const readJsonAnswer: AnswerReader<unknown> = async (response, baseUrl) => {
   try {
     return await readJson(response);
   } catch (err) {
@@ -140,6 +176,38 @@ const readAnswer = async (
     }
     throw err;
   }
+};
+
+/** Reads the comma-separated numbers of a header; `null` unless there are exactly `count`. */
+const readNumbers = (
+  headers: Headers,
+  name: string,
+  count: number,
+): number[] | null => {
+  const parts = (headers.get(name) ?? "").split(",");
+  const numbers = parts.map((part) => (part.trim() ? Number(part) : Number.NaN));
+  return numbers.length === count &&
+    numbers.every((number) => Number.isFinite(number))
+    ? numbers
+    : null;
+};
+
+const readNativeCrop: AnswerReader<StudioNativeCropResult> = async (
+  response,
+  baseUrl,
+) => {
+  const { headers } = response;
+  const mediaType = headers.get("Content-Type") ?? "";
+  if (!mediaType.startsWith("image/")) {
+    throw createUnexpectedAnswerError(baseUrl, response.status);
+  }
+  return {
+    blob: await response.blob(),
+    mediaType,
+    sourceOffsetSec: readNumbers(headers, SOURCE_OFFSET_HEADER, 1)?.[0] ?? null,
+    periodNumber: readNumbers(headers, PERIOD_NUMBER_HEADER, 1)?.[0] ?? null,
+    nativeCropRect: readNumbers(headers, NATIVE_CROP_RECT_HEADER, RECT_LENGTH),
+  };
 };
 
 /**
@@ -162,11 +230,12 @@ export const getReachability = (err: unknown): EngineReachability | null =>
     : null;
 
 /** Sends one request; it ends with the caller's signal or after its own timeout. */
-const sendRequest = async (
+const sendRequest = async <T>(
   baseUrl: string,
   headers: Record<string, string>,
   request: EngineRequest,
-): Promise<unknown> => {
+  readAnswer: AnswerReader<T>,
+): Promise<T> => {
   const { signal, timeoutMs = DEFAULT_TIMEOUT_MS, body } = request;
   signal?.throwIfAborted();
 
@@ -191,6 +260,9 @@ const sendRequest = async (
       redirect: "error",
       signal: controller.signal,
     });
+    if (!response.ok) {
+      throw createResponseError(response.status, await readErrorBody(response));
+    }
     return await readAnswer(response, baseUrl);
   } catch (err) {
     // A cancelled read of an error body still ends with a status error, so the signal goes first.
@@ -227,6 +299,7 @@ export const createStudioEngineClient = (
         baseUrl,
         { [API_KEY_HEADER]: apiKey },
         engineRequest,
+        readJsonAnswer,
       );
       onReachability?.("connected");
       return answer as T;
@@ -243,6 +316,7 @@ export const createStudioEngineClient = (
         baseUrl,
         {},
         { path: HEALTH_PATH, timeoutMs: HEALTH_TIMEOUT_MS, ...options },
+        readJsonAnswer,
       )) as StudioHealthResponse,
 
     listProjects: (options) => request({ path: PROJECTS_PATH, ...options }),
@@ -328,6 +402,24 @@ export const createStudioEngineClient = (
       }),
 
     getReviewVideoUrl: (projectId, token) =>
-      `${baseUrl}${getProjectPath(projectId, "/review-video")}?token=${encodeURIComponent(token)}`,
+      `${baseUrl}${getMediaPath(projectId, "/review-video", { token })}`,
+
+    getCropSheetUrl: (projectId, eventId, token, { retry = false } = {}) =>
+      `${baseUrl}${getMediaPath(
+        projectId,
+        `/events/${encodeURIComponent(eventId)}/crop-sheet`,
+        { token, retry },
+      )}`,
+
+    fetchNativeCrop: (projectId, token, crop, options) =>
+      sendRequest(
+        baseUrl,
+        {},
+        {
+          path: getMediaPath(projectId, "/native-crop", { ...crop, token }),
+          ...options,
+        },
+        readNativeCrop,
+      ),
   };
 };

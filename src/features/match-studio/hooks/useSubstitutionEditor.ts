@@ -55,7 +55,7 @@ interface HistoryStep {
 
 /** Describes a substitution with cap numbers, e.g. `#4 → #7`, `#4 out` or `#7 in`. */
 export const describeEntry = (
-  { players }: TeamBoard,
+  { players }: Pick<TeamBoard, "players">,
   { outgoing, incoming }: SubstitutionEntry,
 ): string => {
   const describeCap = (presence: StudioPresence | null) =>

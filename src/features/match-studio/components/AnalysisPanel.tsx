@@ -1,4 +1,5 @@
 import React, { useId, useState } from "react";
+import { useStudioConfirm } from "../hooks/studioConfirmContext";
 import type { StudioActionFailure } from "../hooks/useStudioProject";
 import type {
   GoalSide,
@@ -124,8 +125,18 @@ const AnalysisOptions: React.FC<AnalysisOptionsProps> = ({
   );
 };
 
+export interface AnalysisPanelProps extends JobPanelProps {
+  /** Whether the final review has edits, which only fit the current draft. */
+  hasReviewEdits: boolean;
+}
+
 /** Finds the events of both teams in the review video. */
-export const AnalysisPanel: React.FC<JobPanelProps> = ({ project, studio }) => {
+export const AnalysisPanel: React.FC<AnalysisPanelProps> = ({
+  project,
+  studio,
+  hasReviewEdits,
+}) => {
+  const confirm = useStudioConfirm();
   const [options, setOptions] = useState(DEFAULT_OPTIONS);
   const { analysisState, protocol } = project;
   const { pendingAction, failure } = studio;
@@ -139,6 +150,19 @@ export const AnalysisPanel: React.FC<JobPanelProps> = ({ project, studio }) => {
       // A protocol knows the cap colors itself.
       homeCapColorHint: hasProtocol ? null : options.homeCapColorHint,
     });
+  const requestAnalysis = () => {
+    if (!hasReviewEdits) {
+      startAnalysis();
+      return;
+    }
+    confirm({
+      title: "Discard Review Edits",
+      message:
+        "The final review in Step 4 has edits, which are only stored in this browser. They belong to the current draft and are lost as soon as the new analysis is complete.",
+      confirmLabel: "Discard and Analyze",
+      onConfirm: startAnalysis,
+    });
+  };
 
   return (
     <StudioPanel
@@ -159,7 +183,7 @@ export const AnalysisPanel: React.FC<JobPanelProps> = ({ project, studio }) => {
           <StudioButton
             variant="primary"
             disabled={blocker !== null || pendingAction !== null}
-            onClick={startAnalysis}
+            onClick={requestAnalysis}
           >
             Start Analysis
           </StudioButton>

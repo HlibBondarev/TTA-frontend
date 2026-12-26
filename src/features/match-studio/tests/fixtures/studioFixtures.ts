@@ -11,6 +11,7 @@ import type {
   StudioHealthResponse,
   StudioJobState,
   StudioLineupPlayer,
+  StudioNativeCropResult,
   StudioPeriodClip,
   StudioProject,
   StudioProjectSummary,
@@ -393,6 +394,26 @@ export const createJobControls = (
 export const getTestVideoUrl = (token: string): string =>
   `http://127.0.0.1:8000/review-video?token=${token}`;
 
+/** Address of the cap crops of an event in the tests. */
+export const getTestCropSheetUrl = (
+  eventId: string,
+  token: string,
+  retry = false,
+): string =>
+  `http://127.0.0.1:8000/${eventId}/crop-sheet?token=${token}&retry=${retry}`;
+
+/** Answer of the engine to a request for a native crop of a 4K clip. */
+export const createNativeCrop = (
+  changes: Partial<StudioNativeCropResult> = {},
+): StudioNativeCropResult => ({
+  blob: new Blob(["native crop"], { type: "image/jpeg" }),
+  mediaType: "image/jpeg",
+  sourceOffsetSec: 12.5,
+  periodNumber: 1,
+  nativeCropRect: [768, 432, 768, 432],
+  ...changes,
+});
+
 /** Engine client whose requests succeed with the fixtures above; there is no analysis draft. */
 export const createEngineClientMock = (project = createProject()) =>
   ({
@@ -446,6 +467,14 @@ export const createEngineClientMock = (project = createProject()) =>
     getReviewVideoUrl: vi
       .fn<StudioEngineClient["getReviewVideoUrl"]>()
       .mockImplementation((_projectId, token) => getTestVideoUrl(token)),
+    getCropSheetUrl: vi
+      .fn<StudioEngineClient["getCropSheetUrl"]>()
+      .mockImplementation((_projectId, eventId, token, options) =>
+        getTestCropSheetUrl(eventId, token, options?.retry),
+      ),
+    fetchNativeCrop: vi
+      .fn<StudioEngineClient["fetchNativeCrop"]>()
+      .mockResolvedValue(createNativeCrop()),
   }) satisfies StudioEngineClient;
 
 export type EngineClientMock = ReturnType<typeof createEngineClientMock>;

@@ -156,7 +156,12 @@ export const createVideoMoment = (
   cleanSec: null,
 });
 
-const getEventMoment = (
+/**
+ * Moment of an event, which is also known if the recording does not show it.
+ *
+ * @param videoStartUs - Start of the video in microseconds since the epoch.
+ */
+export const getEventMoment = (
   event: StudioDraftEvent,
   videoStartUs: number,
 ): MatchMoment => ({

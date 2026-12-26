@@ -17,6 +17,10 @@ export const STUDIO_STEPS: readonly { id: StudioStepId; title: string }[] = [
   { id: "publish", title: "Final Review & Publish" },
 ];
 
+/** Tells whether a step works on the analysis draft. */
+export const isDraftStep = (step: StudioStepId): boolean =>
+  step === "substitutions" || step === "publish";
+
 export type Readiness = "ready" | "outdated" | "missing";
 
 const getReadiness = (exists: boolean, state: { isStale: boolean }) => {
@@ -33,6 +37,22 @@ export const getDraftReadiness = ({
   analysisState,
 }: StudioProject): Readiness =>
   getReadiness(analysisState.hasDraft, analysisState);
+
+/** Things that do not stop the work on a draft but may make it useless. */
+export const getStaleNotices = (project: StudioProject): string[] => {
+  const notices: string[] = [];
+  if (getVideoReadiness(project) === "outdated") {
+    notices.push(
+      "The review video is older than the clips. Stitch them again first, because all times may change.",
+    );
+  }
+  if (getDraftReadiness(project) === "outdated") {
+    notices.push(
+      "The project has changed since the draft was made. Analyze it again to update the events.",
+    );
+  }
+  return notices;
+};
 
 const DRAFT_STATUS: Readonly<Record<Readiness, string>> = {
   ready: "Draft is ready",

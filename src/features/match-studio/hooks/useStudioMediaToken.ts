@@ -20,6 +20,8 @@ export interface UseStudioMediaTokenResult {
   mediaToken: StudioMediaToken | null;
   /** Why the last request failed; the previous token stays available. */
   errorMessage: string | null;
+  /** Whether a request for a new token is running. */
+  isRefreshing: boolean;
   /** Asks for a new token now, unless a request is running already. */
   refresh: () => void;
 }
@@ -65,8 +67,9 @@ const startRequest = (state: TokenState): TokenState =>
     : state;
 
 /**
- * Provides the token for the address of the review video, which is valid for one project only, and
- * replaces it before it expires. A failed request is repeated later; minting a token is free.
+ * Provides the token for the addresses of the review video and its crops, which is valid for one
+ * project only, and replaces it before it expires. A failed request is repeated later; minting a
+ * token is free.
  *
  * Mount the component anew (`key`) for another project.
  */
@@ -111,5 +114,10 @@ export function useStudioMediaToken(
     return () => clearTimeout(timer);
   }, [settledRequest, request, delayMs, refresh]);
 
-  return { mediaToken, errorMessage, refresh };
+  return {
+    mediaToken,
+    errorMessage,
+    isRefreshing: settledRequest !== request,
+    refresh,
+  };
 }

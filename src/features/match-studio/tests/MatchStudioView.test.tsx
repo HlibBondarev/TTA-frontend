@@ -2,6 +2,7 @@ import { configureStore } from "@reduxjs/toolkit";
 import { act, render, screen } from "@testing-library/react";
 import { Provider } from "react-redux";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { studioBackendService } from "../../../services/studioBackendService";
 import { MatchStudioView } from "../components/MatchStudioView";
 import { createStudioEngineClient } from "../services/studioEngineClient";
 import {
@@ -10,15 +11,25 @@ import {
 } from "../utils/studioConnectionStorage";
 import navigationReducer from "../../../store/slices/navigationSlice";
 import {
+  createAnalyzedProject,
+  createDraft,
+  createGoalPair,
+} from "./fixtures/draftFixtures";
+import { NOW } from "./fixtures/finalReview";
+import { installMediaElement } from "./fixtures/mediaElement";
+import {
   createEngineClientMock,
+  createSnapshot,
   createSummary,
   getLineupId,
+  MATCH_ID,
   type EngineClientMock,
 } from "./fixtures/studioFixtures";
 import {
   changeField,
   clickButton,
   clickButtonAndSettle,
+  clickText,
 } from "./fixtures/studioInteractions";
 
 vi.mock("../services/studioEngineClient", async (importOriginal) => ({
@@ -75,7 +86,9 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 
 describe("MatchStudioView on a narrow screen", () => {
@@ -159,6 +172,41 @@ describe("MatchStudioView on a desktop screen", () => {
     clickButton("Leave Without Saving");
 
     expect(getView()).toBe("HUB");
+  });
+
+  it("publishes a match and goes to the tracked matches", async () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: NOW });
+    installMediaElement();
+    client.getProject.mockResolvedValue(createAnalyzedProject());
+    client.getDraft.mockResolvedValue(
+      createDraft({ events: createGoalPair(5, 100) }),
+    );
+    const { teams } = createSnapshot();
+    const publish = vi
+      .spyOn(studioBackendService, "publishMatchStudio")
+      .mockResolvedValue({
+        matchId: MATCH_ID,
+        publishedTeamIds: [teams.home.id, teams.guest.id],
+      });
+    const getView = await renderView();
+    await clickButtonAndSettle("Open Lions vs Sharks");
+    await act(async () => clickText(/^4\. Final Review/));
+    changeField("Temperature (°C)", "25");
+    clickText(/Back to Projects/);
+    expect(screen.getByRole("dialog")).toHaveTextContent(
+      "Edits of the final review stay in this browser, but TTA does not have them.",
+    );
+    clickText("Cancel");
+
+    clickText("Publish Match to TTA");
+    await act(async () => clickText("Replace and Publish"));
+    clickText("Go to My Tracked Matches");
+
+    expect(publish).toHaveBeenCalledExactlyOnceWith(
+      MATCH_ID,
+      expect.objectContaining({ temperature: 25 }),
+    );
+    expect(getView()).toBe("MY_MATCHES");
   });
 
   it("blocks the workspace behind the settings dialog", async () => {

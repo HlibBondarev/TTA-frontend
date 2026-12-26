@@ -691,6 +691,36 @@ export interface StudioReattributeRequest
   rescanUnresolvedCrops: boolean;
 }
 
+// ------------------------------------------------------------------ native crops
+
+/** Part of the frame of the review video, relative to its width and height. */
+export interface NormalizedBox {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+/** Region of the source clip behind one frame of the review video. */
+export interface StudioNativeCropRequest extends NormalizedBox {
+  videoTimeSec: number;
+  /** Longest side of the image in pixels; a larger region is scaled down. */
+  maxOutputSize?: number;
+  format?: "jpeg" | "png";
+  quality?: number;
+}
+
+/** Details that the engine sends as headers are `null` when it does not tell them. */
+export interface StudioNativeCropResult {
+  blob: Blob;
+  mediaType: string;
+  /** Position of the frame in its source clip. */
+  sourceOffsetSec: number | null;
+  periodNumber: number | null;
+  /** Left, top, width and height in native pixels. */
+  nativeCropRect: readonly number[] | null;
+}
+
 // ------------------------------------------------------------------ service
 
 export interface StudioMediaToken {

@@ -73,6 +73,23 @@ describe("useStudioDraft", () => {
     expect(result.current).toMatchObject({ draft: null, isLoading: false });
   });
 
+  it("waits until a step needs the draft", async () => {
+    const project = createAnalyzed(FIRST_ANALYSIS);
+    const { result, rerender } = renderHook(
+      ({ isNeeded }) => useStudioDraft(client, project, isNeeded),
+      { initialProps: { isNeeded: false } },
+    );
+    await act(async () => {});
+    expect(client.getDraft).not.toHaveBeenCalled();
+    expect(result.current).toMatchObject({ draft: null, isLoading: false });
+
+    rerender({ isNeeded: true });
+    await act(async () => {});
+
+    expect(client.getDraft).toHaveBeenCalledTimes(1);
+    expect(result.current.draft).toEqual(createDraft());
+  });
+
   it("loads the draft again after another analysis has ended", async () => {
     const { result, rerender } = await openDraft();
 

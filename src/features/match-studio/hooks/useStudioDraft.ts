@@ -71,6 +71,8 @@ const replaceDraft = (
  * Loads the analysis draft of a project and loads it again after a new analysis.
  *
  * Mount the component anew (`key`) for another project.
+ *
+ * @param isNeeded - A draft can be large, so it is only loaded for a step that works on it.
  */
 export function useStudioDraft(
   client: StudioEngineClient,
@@ -78,8 +80,10 @@ export function useStudioDraft(
     projectId,
     analysisState,
   }: Pick<StudioProject, "projectId" | "analysisState">,
+  isNeeded = true,
 ): UseStudioDraftResult {
-  const { hasDraft, completedAt } = analysisState;
+  const { completedAt } = analysisState;
+  const hasDraft = analysisState.hasDraft && isNeeded;
   // A queued, failed or cancelled analysis has no completion time, but the last draft still exists.
   const [lastCompletedAt, setLastCompletedAt] = useState(completedAt);
   if (completedAt !== null && completedAt !== lastCompletedAt) {

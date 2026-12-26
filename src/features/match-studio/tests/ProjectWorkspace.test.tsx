@@ -18,6 +18,14 @@ import {
   createStartingPresences,
 } from "./fixtures/draftFixtures";
 import {
+  createReviewDraft,
+  getInspector,
+  getRows,
+  GOAL,
+  REVIEW_EVENTS,
+  selectRow,
+} from "./fixtures/finalReview";
+import {
   getVideo,
   installMediaElement,
   scrubTo,
@@ -49,6 +57,7 @@ const HOME_CAPTAIN = getLineupId("home", 4);
 
 let client: EngineClientMock;
 const onBack = vi.fn();
+const onOpenMyMatches = vi.fn();
 const onUnsavedWorkChange = vi.fn();
 
 const renderWorkspace = async (project: StudioProject = createProject()) => {
@@ -59,6 +68,7 @@ const renderWorkspace = async (project: StudioProject = createProject()) => {
         client={client}
         projectId={PROJECT_ID}
         onBack={onBack}
+        onOpenMyMatches={onOpenMyMatches}
         onUnsavedWorkChange={onUnsavedWorkChange}
       />
     </StudioConfirmProvider>,
@@ -71,6 +81,7 @@ const getSaveButton = () =>
   screen.getByRole("button", { name: "Save Project" });
 
 beforeEach(() => {
+  localStorage.clear();
   client = createEngineClientMock();
 });
 
@@ -109,6 +120,7 @@ describe("ProjectWorkspace", () => {
           client={client}
           projectId={PROJECT_ID}
           onBack={onBack}
+          onOpenMyMatches={onOpenMyMatches}
           onUnsavedWorkChange={onUnsavedWorkChange}
         />
       </StudioConfirmProvider>,
@@ -326,11 +338,105 @@ describe("ProjectWorkspace", () => {
   });
 });
 
+const REATTRIBUTE = "Re-attribute TTAs from Active Lineups";
+
+describe("ProjectWorkspace: final review", () => {
+  const project = createAnalyzedProject({
+    presences: createStartingPresences("home"),
+  });
+  const TEMPERATURE = "Temperature (°C)";
+
+  /** Opens the fourth step of an analyzed project. */
+  const openReview = async () => {
+    installMediaElement();
+    const view = await renderWorkspace(project);
+    client.getDraft.mockResolvedValue(createReviewDraft());
+    await act(async () => clickText(/^4\. Final Review/));
+    return view;
+  };
+
+  it("shares one draft with the substitutions", async () => {
+    await openReview();
+    expect(getRows()).toHaveLength(REVIEW_EVENTS.length);
+
+    await act(async () => clickButton("Substitutions"));
+    await act(async () => clickText("Edit in Step 3"));
+
+    expect(screen.getByText(REATTRIBUTE)).toBeInTheDocument();
+    expect(client.getDraft).toHaveBeenCalledTimes(1);
+  });
+
+  it("counts edits as unsaved work until they are taken back", async () => {
+    await openReview();
+    expect(onUnsavedWorkChange).toHaveBeenLastCalledWith(false);
+
+    changeField(TEMPERATURE, "25");
+    expect(onUnsavedWorkChange).toHaveBeenLastCalledWith(true);
+    // The engine has everything that belongs to the project.
+    expect(screen.getByText("All changes saved")).toBeInTheDocument();
+    changeField(TEMPERATURE, "");
+
+    expect(onUnsavedWorkChange).toHaveBeenLastCalledWith(false);
+  });
+
+  it("asks before a new analysis replaces the reviewed draft", async () => {
+    const { unmount } = await openReview();
+    clickText(/^2\. Stitch/);
+    await act(async () => clickText("Start Analysis"));
+    // Without edits, there is nothing to lose.
+    expect(client.startAnalysis).toHaveBeenCalledTimes(1);
+    clickText(/^4\. Final Review/);
+    changeField(TEMPERATURE, "25");
+
+    clickText(/^2\. Stitch/);
+    clickText("Start Analysis");
+    expect(
+      screen.getByRole("dialog", { name: "Discard Review Edits" }),
+    ).toBeInTheDocument();
+    clickText("Cancel", screen.getByRole("dialog"));
+    expect(client.startAnalysis).toHaveBeenCalledTimes(1);
+    unmount();
+
+    // After a reload, the edits are still stored, although no step has loaded the draft yet.
+    await renderWorkspace(project);
+    clickText(/^2\. Stitch/);
+    clickText("Start Analysis");
+    expect(client.getDraft).not.toHaveBeenCalled();
+    expect(client.startAnalysis).not.toHaveBeenCalled();
+    await act(async () => clickText("Discard and Analyze"));
+
+    expect(client.startAnalysis).toHaveBeenCalledTimes(1);
+  });
+
+  it("starts again with the draft of a re-attribution", async () => {
+    await openReview();
+    selectRow(/ Goal Lions/);
+    clickText("Player6", getInspector());
+    expect(getRows()[1]).toBe("P1 1:40.0 6 Goal Lions");
+    await act(async () => clickText(/^3\. Substitutions/));
+    client.reattribute.mockResolvedValue(
+      createReviewDraft({
+        revision: 2,
+        events: [{ ...GOAL, resolvedCapNumber: 2, needsReview: false }],
+      }),
+    );
+
+    clickText(REATTRIBUTE);
+    expect(client.reattribute).not.toHaveBeenCalled();
+    await act(async () => clickText("Discard and Re-attribute"));
+    await act(async () => clickText("Continue to Final Review"));
+
+    expect(getRows()).toEqual(["P1 1:40.0 2 Goal Lions No Player"]);
+    expect(screen.getByText(/so they were discarded/)).toBeInTheDocument();
+    expect(onUnsavedWorkChange).toHaveBeenLastCalledWith(false);
+    expect(client.getDraft).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe("ProjectWorkspace: substitutions", () => {
   const analyzed = createAnalyzedProject({
     presences: createStartingPresences("home"),
   });
-  const REATTRIBUTE = "Re-attribute TTAs from Active Lineups";
 
   /** Opens the third step of an analyzed project and replaces cap 4 by cap 8. */
   const openSubstitutions = async () => {
@@ -445,17 +551,21 @@ describe("ProjectWorkspace: substitutions", () => {
 
   it("keeps the position of the video while another step is shown", async () => {
     await openSubstitutions();
+    const video = getVideo();
     await startPlaying();
 
-    clickText("Continue to Final Review");
-    expect(
-      screen.getByRole("region", { name: "Final Review & Publish" }),
-    ).toBeInTheDocument();
-    expect(getVideo().paused).toBe(true);
+    await act(async () => clickText("Continue to Final Review"));
+    const review = screen.getByRole("region", {
+      name: "Final Review & Publish",
+    });
+    expect(video.paused).toBe(true);
     fireEvent.keyDown(document.body, { key: " " });
-    expect(getVideo().paused).toBe(true);
-    clickText(/^3\. Substitutions/);
+    expect(video.paused).toBe(true);
+    expect(
+      within(review).getByLabelText<HTMLVideoElement>("Review video").paused,
+    ).toBe(false);
+    await act(async () => clickText(/^3\. Substitutions/));
 
-    expect(getVideo().currentTime).toBe(200);
+    expect(video.currentTime).toBe(200);
   });
 });

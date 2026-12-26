@@ -1,7 +1,8 @@
 import { render, renderHook, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { StudioConfirmProvider } from "../components/StudioConfirmProvider";
-import { useStudioConfirm } from "../hooks/studioConfirmContext";
+import { ModalDialog } from "../../matches/components/ModalDialog";
+import { useStudioConfirm, useStudioDialog } from "../hooks/studioConfirmContext";
 import { clickButton } from "./fixtures/studioInteractions";
 
 const onConfirm = vi.fn();
@@ -74,6 +75,51 @@ describe("StudioConfirmProvider", () => {
     expect(() => renderHook(() => useStudioConfirm())).toThrow(
       "useStudioConfirm needs a StudioConfirmProvider.",
     );
+    expect(() => renderHook(() => useStudioDialog())).toThrow(
+      "useStudioDialog needs a StudioConfirmProvider.",
+    );
     errorSpy.mockRestore();
+  });
+});
+
+const DialogTrigger = () => {
+  const openDialog = useStudioDialog();
+  return (
+    <button
+      type="button"
+      onClick={() =>
+        openDialog((close) => (
+          <ModalDialog isOpen onClose={close} titleId="own" title="Own Dialog">
+            <button type="button" onClick={close}>
+              Done
+            </button>
+          </ModalDialog>
+        ))
+      }
+    >
+      Open
+    </button>
+  );
+};
+
+describe("StudioConfirmProvider: other dialogs", () => {
+  it("blocks everything behind a dialog until it closes itself", () => {
+    render(
+      <StudioConfirmProvider>
+        <DialogTrigger />
+      </StudioConfirmProvider>,
+    );
+    const trigger = screen.getByRole("button", { name: "Open" });
+    trigger.focus();
+
+    clickButton("Open");
+    const dialog = screen.getByRole("dialog", { name: "Own Dialog" });
+    expect(trigger.closest("[inert]")).not.toBeNull();
+    expect(dialog.closest("[inert]")).toBeNull();
+    clickButton("Done");
+
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(trigger.closest("[inert]")).toBeNull();
+    expect(trigger).toHaveFocus();
   });
 });
