@@ -3,15 +3,19 @@ import type { PublishMatchStudioResponse } from "../../../services/studioBackend
 import { MatchReportModal } from "../../matches/components/MatchReportModal";
 import { useStudioDialog } from "../hooks/studioConfirmContext";
 import type { FinalReview } from "../hooks/useFinalReview";
-import { usePublishReadiness } from "../hooks/useMatchPublish";
+import { usePublishReadiness, type DraftStatus } from "../hooks/useMatchPublish";
 import type { ReviewEditor } from "../hooks/useReviewEdits";
 import type { UseStudioProjectResult } from "../hooks/useStudioProject";
 import type { StudioProject } from "../types/studioEngineTypes";
 import type { PublishIssue } from "../utils/publishReadinessUtils";
 import {
   buildPublishMatchStudioRequest,
+  getPresencesFingerprint,
+  getPublishConfirmation,
   getPublishedTeams,
   parseMatchFields,
+  type PublishConfirmation,
+  type PublishedTeam,
 } from "../utils/publishRequestUtils";
 import { editMatchFields, type MatchFields } from "../utils/reviewEditUtils";
 import { PublishDialog } from "./PublishDialog";
@@ -159,19 +163,48 @@ const IssueList: React.FC<IssueListProps> = ({
     </section>
   );
 
-const describeResult = (
-  response: PublishMatchStudioResponse,
-  project: StudioProject,
-): string => {
+/** Answer to a published match. */
+interface PublishResultData {
+  response: PublishMatchStudioResponse;
+  confirmation: PublishConfirmation;
+}
+
+const listNames = (teams: readonly PublishedTeam[]): string =>
+  teams.map(({ name }) => name).join(" and ");
+
+const describeTeams = ({
+  confirmed,
+  unconfirmed,
+}: PublishConfirmation): string => {
+  const success = `Published for ${listNames(confirmed)}`;
+  if (unconfirmed.length === 0) return success;
+  const problem = `TTA has not confirmed ${listNames(unconfirmed)}`;
+  return confirmed.length === 0 ? problem : `${success}, but ${problem}`;
+};
+
+const describeCleanTime = ({
+  confirmed,
+  normalized,
+}: PublishConfirmation): string => {
+  if (normalized.length === 0) return "clean time not normalized";
+  const success = `clean time normalized for ${listNames(normalized)}`;
+  const others = confirmed.filter((team) => !normalized.includes(team));
+  return others.length === 0
+    ? success
+    : `${success}, but not for ${listNames(others)}`;
+};
+
+const describeResult = ({
+  response,
+  confirmation,
+}: PublishResultData): string => {
   const { homeScore, guestScore } = response;
-  const teams = getPublishedTeams(project);
-  const normalizedCount = response.normalizedTeamIds?.length ?? 0;
   return [
-    `Published for ${teams.map(({ name }) => name).join(" and ")}`,
+    describeTeams(confirmation),
     `${response.syncedEventIds?.length ?? 0} events`,
     `${response.syncedAnchorIds?.length ?? 0} time anchors`,
     `${response.syncedPresenceIds?.length ?? 0} stays in the water`,
-    `clean time of ${normalizedCount} of ${teams.length} team(s) normalized`,
+    describeCleanTime(confirmation),
     ...(typeof homeScore === "number" && typeof guestScore === "number"
       ? [`final score ${homeScore}:${guestScore}`]
       : []),
@@ -180,12 +213,14 @@ const describeResult = (
 
 const PublishResult: React.FC<{
   project: StudioProject;
-  response: PublishMatchStudioResponse;
+  result: PublishResultData;
   onOpenMyMatches: () => void;
-}> = ({ project, response, onOpenMyMatches }) => {
+}> = ({ project, result, onOpenMyMatches }) => {
   const openDialog = useStudioDialog();
   const { playground, shotMap } = project.studioSnapshot.sportConfiguration;
-  const [team, otherTeam] = getPublishedTeams(project);
+  const { confirmed, unconfirmed } = result.confirmation;
+  const isComplete = unconfirmed.length === 0;
+  const [team, otherTeam] = confirmed;
   const openReports = () =>
     openDialog((close) => (
       <MatchReportModal
@@ -202,19 +237,26 @@ const PublishResult: React.FC<{
     ));
   return (
     <StudioNotice
-      tone="success"
+      tone={isComplete ? "success" : "warning"}
       actions={
         <>
-          <StudioButton variant="primary" onClick={openReports}>
-            View Match Reports
-          </StudioButton>
+          {confirmed.length > 0 && (
+            <StudioButton variant="primary" onClick={openReports}>
+              View Match Reports
+            </StudioButton>
+          )}
           <StudioButton onClick={onOpenMyMatches}>
             Go to My Tracked Matches
           </StudioButton>
         </>
       }
     >
-      {describeResult(response, project)}
+      {describeResult(result)}
+      {!isComplete && (
+        <span className="mt-1 block font-bold">
+          TTA may not have the data of every team. Publish the match again.
+        </span>
+      )}
     </StudioNotice>
   );
 };
@@ -224,6 +266,7 @@ export interface PublishPanelProps {
   editor: ReviewEditor;
   project: StudioProject;
   studio: Pick<UseStudioProjectResult, "isDirty" | "pendingAction" | "save">;
+  draftState: DraftStatus;
   onShowEvent: (eventId: string) => void;
   onOpenMyMatches: () => void;
 }
@@ -234,15 +277,19 @@ export const PublishPanel: React.FC<PublishPanelProps> = ({
   editor,
   project,
   studio,
+  draftState,
   onShowEvent,
   onOpenMyMatches,
 }) => {
   const { draft, matchFields, defaultMatchFields } = review;
   const openDialog = useStudioDialog();
-  const { blockers, warnings } = usePublishReadiness(review, project, studio);
-  const [response, setResponse] = useState<PublishMatchStudioResponse | null>(
-    null,
+  const { blockers, warnings } = usePublishReadiness(
+    review,
+    project,
+    studio,
+    draftState,
   );
+  const [result, setResult] = useState<PublishResultData | null>(null);
   const issueActions = {
     onShowEvent,
     onSaveProject: () => void studio.save(),
@@ -253,15 +300,25 @@ export const PublishPanel: React.FC<PublishPanelProps> = ({
       { project, draft },
       parseMatchFields(matchFields),
     );
+    const teams = getPublishedTeams(project);
+    const sentReview = {
+      content: editor.content,
+      presencesFingerprint: getPresencesFingerprint(project),
+    };
+    const showResult = (response: PublishMatchStudioResponse) => {
+      const confirmation = getPublishConfirmation(teams, response);
+      setResult({ response, confirmation });
+      // What TTA has not confirmed still has to be published.
+      if (confirmation.unconfirmed.length === 0) {
+        editor.markPublished(sentReview);
+      }
+    };
     openDialog((close) => (
       <PublishDialog
         project={project}
         request={request}
         warnings={warnings}
-        onPublished={(result) => {
-          setResponse(result);
-          editor.markPublished(editor.content);
-        }}
+        onPublished={showResult}
         onClose={close}
       />
     ));
@@ -292,10 +349,10 @@ export const PublishPanel: React.FC<PublishPanelProps> = ({
           )
         }
       />
-      {response && (
+      {result && (
         <PublishResult
           project={project}
-          response={response}
+          result={result}
           onOpenMyMatches={onOpenMyMatches}
         />
       )}

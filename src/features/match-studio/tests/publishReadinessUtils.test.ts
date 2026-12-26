@@ -35,6 +35,8 @@ const CONTEXT: PublishContext = {
   },
   nowMs: NOW_MS,
   isActionPending: false,
+  isDraftLoading: false,
+  draftError: null,
   isProjectDirty: false,
   substitutionWarningCount: 0,
 };
@@ -158,6 +160,16 @@ describe("blockers", () => {
           }),
         },
       },
+    ],
+    [
+      "a new draft that is being loaded",
+      "A new draft is being loaded. Wait until it is shown.",
+      { context: { isDraftLoading: true, draftError: "An earlier failure." } },
+    ],
+    [
+      "a new draft that could not be loaded",
+      "The latest draft could not be loaded, so the events may be outdated: The engine is busy. Retry that at the top of this step.",
+      { context: { draftError: "The engine is busy." } },
     ],
     [
       "a team that was not analyzed",

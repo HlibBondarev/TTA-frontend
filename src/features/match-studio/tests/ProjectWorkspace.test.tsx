@@ -341,14 +341,18 @@ describe("ProjectWorkspace", () => {
 const REATTRIBUTE = "Re-attribute TTAs from Active Lineups";
 
 describe("ProjectWorkspace: final review", () => {
+  const project = createAnalyzedProject({
+    presences: createStartingPresences("home"),
+  });
+  const TEMPERATURE = "Temperature (°C)";
+
   /** Opens the fourth step of an analyzed project. */
   const openReview = async () => {
     installMediaElement();
-    await renderWorkspace(
-      createAnalyzedProject({ presences: createStartingPresences("home") }),
-    );
+    const view = await renderWorkspace(project);
     client.getDraft.mockResolvedValue(createReviewDraft());
     await act(async () => clickText(/^4\. Final Review/));
+    return view;
   };
 
   it("shares one draft with the substitutions", async () => {
@@ -366,13 +370,42 @@ describe("ProjectWorkspace: final review", () => {
     await openReview();
     expect(onUnsavedWorkChange).toHaveBeenLastCalledWith(false);
 
-    changeField("Temperature (°C)", "25");
+    changeField(TEMPERATURE, "25");
     expect(onUnsavedWorkChange).toHaveBeenLastCalledWith(true);
     // The engine has everything that belongs to the project.
     expect(screen.getByText("All changes saved")).toBeInTheDocument();
-    changeField("Temperature (°C)", "");
+    changeField(TEMPERATURE, "");
 
     expect(onUnsavedWorkChange).toHaveBeenLastCalledWith(false);
+  });
+
+  it("asks before a new analysis replaces the reviewed draft", async () => {
+    const { unmount } = await openReview();
+    clickText(/^2\. Stitch/);
+    await act(async () => clickText("Start Analysis"));
+    // Without edits, there is nothing to lose.
+    expect(client.startAnalysis).toHaveBeenCalledTimes(1);
+    clickText(/^4\. Final Review/);
+    changeField(TEMPERATURE, "25");
+
+    clickText(/^2\. Stitch/);
+    clickText("Start Analysis");
+    expect(
+      screen.getByRole("dialog", { name: "Discard Review Edits" }),
+    ).toBeInTheDocument();
+    clickText("Cancel", screen.getByRole("dialog"));
+    expect(client.startAnalysis).toHaveBeenCalledTimes(1);
+    unmount();
+
+    // After a reload, the edits are still stored, although no step has loaded the draft yet.
+    await renderWorkspace(project);
+    clickText(/^2\. Stitch/);
+    clickText("Start Analysis");
+    expect(client.getDraft).not.toHaveBeenCalled();
+    expect(client.startAnalysis).not.toHaveBeenCalled();
+    await act(async () => clickText("Discard and Analyze"));
+
+    expect(client.startAnalysis).toHaveBeenCalledTimes(1);
   });
 
   it("starts again with the draft of a re-attribution", async () => {

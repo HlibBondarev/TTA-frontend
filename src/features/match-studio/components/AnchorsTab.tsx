@@ -114,6 +114,14 @@ export const AnchorsTab: React.FC<AnchorsTabProps> = ({ review, onEdit }) => {
       addAnchor(content, anchor),
     );
   };
+  const moveToVideoTime = (anchor: StudioDraftTimeAnchor) => {
+    const moment = readMoment();
+    // The video may have entered another period since its position was shown.
+    if (moment.periodNumber !== anchor.periodNumber) return;
+    onEdit(`Time of ${describeAnchor(anchor)}`, (content) =>
+      editAnchor(content, anchor.id, assignAnchorMoment(moment)),
+    );
+  };
 
   return (
     <div className="space-y-3">
@@ -145,15 +153,7 @@ export const AnchorsTab: React.FC<AnchorsTabProps> = ({ review, onEdit }) => {
               anchor={anchor}
               isMovable={anchor.periodNumber === periodNumber}
               onSeek={() => playback.seek(anchor.videoTimeSec)}
-              onUseVideoTime={() =>
-                onEdit(`Time of ${describeAnchor(anchor)}`, (content) =>
-                  editAnchor(
-                    content,
-                    anchor.id,
-                    assignAnchorMoment(readMoment()),
-                  ),
-                )
-              }
+              onUseVideoTime={() => moveToVideoTime(anchor)}
               onConfirm={() =>
                 onEdit(`Confirm ${describeAnchor(anchor)}`, (content) =>
                   editAnchor(content, anchor.id, { needsReview: false }),

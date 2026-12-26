@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import {
   ErrorState,
   LoadingState,
@@ -19,6 +19,7 @@ import type { StudioEngineClient } from "../services/studioEngineClient";
 import type { StudioProject } from "../types/studioEngineTypes";
 import { hasBlankClipPath } from "../utils/periodClipUtils";
 import { formatProjectMode } from "../utils/projectModeUtils";
+import { getPresencesFingerprint } from "../utils/publishRequestUtils";
 import { isJobActive } from "../utils/studioFormatUtils";
 import { isDraftStep, type StudioStepId } from "../utils/studioSteps";
 import { AnalysisPanel } from "./AnalysisPanel";
@@ -142,7 +143,15 @@ const OpenProject: React.FC<OpenProjectProps> = ({
   );
 
   const draftState = useStudioDraft(client, project, isDraftNeeded);
-  const review = useReviewEdits(project.projectId, draftState.draft);
+  const presencesFingerprint = useMemo(
+    () => getPresencesFingerprint(project),
+    [project],
+  );
+  const review = useReviewEdits(
+    project.projectId,
+    draftState.draft,
+    presencesFingerprint,
+  );
 
   const hasUnsavedWork =
     isDirty || scanner.isScanning || review.hasUnpublishedEdits;
@@ -173,7 +182,11 @@ const OpenProject: React.FC<OpenProjectProps> = ({
       </StepPanel>
       <StepPanel isActive={step === "processing"}>
         <StitchPanel project={project} studio={studio} />
-        <AnalysisPanel project={project} studio={studio} />
+        <AnalysisPanel
+          project={project}
+          studio={studio}
+          hasReviewEdits={review.hasEdits}
+        />
       </StepPanel>
       <StepPanel isActive={step === "substitutions"}>
         <SubstitutionsStep

@@ -1,5 +1,6 @@
 import type {
   PublishMatchStudioRequest,
+  PublishMatchStudioResponse,
 } from "../../../services/studioBackendService";
 import {
   formatTemperatureInput,
@@ -151,10 +152,48 @@ export const getTeamEvents = (
   draft.events.filter(({ teamSide }) => teamSide === side);
 
 export const getTeamPresences = (
-  { project }: ReviewedMatch,
+  { project }: Pick<ReviewedMatch, "project">,
   { lineupIds }: PublishedTeam,
 ): StudioPresence[] =>
   project.presences.filter(({ matchLineupId }) => lineupIds.has(matchLineupId));
+
+/** What the answer of TTA says about the teams that were sent. */
+export interface PublishConfirmation {
+  confirmed: PublishedTeam[];
+  unconfirmed: PublishedTeam[];
+  /** Confirmed teams whose clean time was computed. */
+  normalized: PublishedTeam[];
+}
+
+/** An answer that names no teams confirms none of them. */
+export const getPublishConfirmation = (
+  teams: readonly PublishedTeam[],
+  { publishedTeamIds, normalizedTeamIds }: PublishMatchStudioResponse,
+): PublishConfirmation => {
+  const publishedIds = new Set(publishedTeamIds);
+  const normalizedIds = new Set(normalizedTeamIds);
+  const confirmed = teams.filter(({ id }) => publishedIds.has(id));
+  return {
+    confirmed,
+    unconfirmed: teams.filter(({ id }) => !publishedIds.has(id)),
+    normalized: confirmed.filter(({ id }) => normalizedIds.has(id)),
+  };
+};
+
+/** Identifies the stays in the water that would be published, in whatever order they are. */
+export const getPresencesFingerprint = (project: StudioProject): string => {
+  const rows = getPublishedTeams(project)
+    .flatMap((team) => getTeamPresences({ project }, team))
+    .toSorted((a, b) => (a.id < b.id ? -1 : 1))
+    .map((presence) => [
+      presence.id,
+      presence.matchLineupId,
+      presence.periodNumber,
+      presence.timeInVideoSec,
+      presence.timeOutVideoSec,
+    ]);
+  return JSON.stringify(rows);
+};
 
 // ------------------------------------------------------------------ request
 

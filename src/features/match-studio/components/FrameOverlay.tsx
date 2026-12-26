@@ -63,6 +63,8 @@ export const FrameOverlay: React.FC<FrameOverlayProps> = ({
 }) => {
   const frameRef = useRef<SVGSVGElement>(null);
   const [drag, setDrag] = useState<Drag | null>(null);
+  // The selection may end in the middle of a drag, whose box must not come back with the next one.
+  if (!isSelecting && drag) setDrag(null);
   const shownBox = drag ? getSelectedBox(drag.start, drag.end) : loupeBox;
 
   const readPoint = (event: React.PointerEvent): FramePoint =>

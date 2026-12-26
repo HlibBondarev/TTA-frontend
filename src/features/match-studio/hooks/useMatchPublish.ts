@@ -12,6 +12,7 @@ import {
   type PublishReadiness,
 } from "../utils/publishReadinessUtils";
 import type { FinalReview } from "./useFinalReview";
+import type { UseStudioDraftResult } from "./useStudioDraft";
 import type { UseStudioProjectResult } from "./useStudioProject";
 
 const CLOCK_INTERVAL_MS = 60_000;
@@ -20,6 +21,8 @@ const PUBLISH_ERROR = "The match could not be published.";
 const UNKNOWN_RESULT_HINT =
   "TTA may have stored the match all the same. Publishing it again is safe, because it replaces the same data.";
 const MAX_LISTED_ERRORS = 5;
+const REQUEST_TIMEOUT_STATUS = 408;
+const FIRST_SERVER_ERROR_STATUS = 500;
 
 /** Current time in milliseconds since the epoch, exact to a minute. */
 function useClock(): number {
@@ -31,11 +34,18 @@ function useClock(): number {
   return nowMs;
 }
 
+/** Tells whether the reviewed draft is the latest one of the engine. */
+export type DraftStatus = Pick<
+  UseStudioDraftResult,
+  "isLoading" | "errorMessage"
+>;
+
 /** Checks the reviewed match after every change, and again later, because of its times. */
 export function usePublishReadiness(
   { draft, matchFields, timeline }: FinalReview,
   project: StudioProject,
   { isDirty, pendingAction }: Pick<UseStudioProjectResult, "isDirty" | "pendingAction">,
+  { isLoading, errorMessage }: DraftStatus,
 ): PublishReadiness {
   const nowMs = useClock();
   const isActionPending = pendingAction !== null;
@@ -48,6 +58,8 @@ export function usePublishReadiness(
           matchFields,
           nowMs,
           isActionPending,
+          isDraftLoading: isLoading,
+          draftError: errorMessage,
           isProjectDirty: isDirty,
           substitutionWarningCount,
         },
@@ -58,6 +70,8 @@ export function usePublishReadiness(
       matchFields,
       nowMs,
       isActionPending,
+      isLoading,
+      errorMessage,
       isDirty,
       substitutionWarningCount,
     ],
@@ -83,10 +97,19 @@ const describeFieldErrors = ({ problemDetails }: ApiError): string[] => {
   ];
 };
 
-const describeError = (err: unknown): string[] =>
-  err instanceof ApiError
-    ? [err.message, ...describeFieldErrors(err)]
-    : [getErrorMessage(err, PUBLISH_ERROR), UNKNOWN_RESULT_HINT];
+/** A refusal is certain. A server or gateway that gives up may still have stored the match. */
+const isResultUnknown = (err: unknown): boolean =>
+  !(err instanceof ApiError) ||
+  err.status === REQUEST_TIMEOUT_STATUS ||
+  err.status >= FIRST_SERVER_ERROR_STATUS;
+
+const describeError = (err: unknown): string[] => {
+  const messages =
+    err instanceof ApiError
+      ? [err.message, ...describeFieldErrors(err)]
+      : [getErrorMessage(err, PUBLISH_ERROR)];
+  return isResultUnknown(err) ? [...messages, UNKNOWN_RESULT_HINT] : messages;
+};
 
 /**
  * Sends a reviewed match to TTA, never twice at the same time.

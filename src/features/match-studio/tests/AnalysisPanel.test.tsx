@@ -2,6 +2,7 @@ import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import { AnalysisPanel } from "../components/AnalysisPanel";
 import type { JobPanelProps } from "../components/StitchPanel";
+import { StudioConfirmProvider } from "../components/StudioConfirmProvider";
 import type { StudioProject } from "../types/studioEngineTypes";
 import { updateProtocolRow } from "../utils/protocolEditUtils";
 import {
@@ -18,15 +19,28 @@ import { changeField, clickButton } from "./fixtures/studioInteractions";
 const renderPanel = (
   project: Partial<StudioProject> = {},
   changes: Partial<JobPanelProps["studio"]> = {},
+  hasReviewEdits = false,
 ) => {
   const studio = createJobControls(changes);
-  render(
-    <AnalysisPanel
-      project={createProject({ stitchState: createStitchedState(), ...project })}
-      studio={studio}
-    />,
+  const createView = (projectChanges: Partial<StudioProject> = {}) => (
+    <StudioConfirmProvider>
+      <AnalysisPanel
+        project={createProject({
+          stitchState: createStitchedState(),
+          ...project,
+          ...projectChanges,
+        })}
+        studio={studio}
+        hasReviewEdits={hasReviewEdits}
+      />
+    </StudioConfirmProvider>
   );
-  return studio;
+  const { rerender } = render(createView());
+  return {
+    ...studio,
+    showProject: (projectChanges: Partial<StudioProject>) =>
+      rerender(createView(projectChanges)),
+  };
 };
 
 const GOAL_SIDE_LABEL = "Goal defended by the home team in period 1";
@@ -82,19 +96,10 @@ describe("AnalysisPanel", () => {
   });
 
   it("drops an earlier color choice once there is a protocol", () => {
-    const studio = createJobControls();
-    const project = createProject({ stitchState: createStitchedState() });
-    const { rerender } = render(
-      <AnalysisPanel project={project} studio={studio} />,
-    );
+    const studio = renderPanel();
     changeField("Home cap color", "blue");
 
-    rerender(
-      <AnalysisPanel
-        project={{ ...project, protocol: createProtocol() }}
-        studio={studio}
-      />,
-    );
+    studio.showProject({ protocol: createProtocol() });
     clickButton("Start Analysis");
 
     expect(studio.startAnalysis).toHaveBeenCalledExactlyOnceWith(
@@ -155,6 +160,29 @@ describe("AnalysisPanel", () => {
     expect(
       screen.getByRole("button", { name: "Start Analysis" }),
     ).toBeDisabled();
+  });
+
+  it("asks before it replaces the draft of a review with edits", () => {
+    const studio = renderPanel({}, {}, true);
+    changeField(GOAL_SIDE_LABEL, "right");
+
+    clickButton("Start Analysis");
+    const dialog = screen.getByRole("dialog", { name: "Discard Review Edits" });
+    expect(dialog).toHaveTextContent(
+      "They belong to the current draft and are lost as soon as the new analysis is complete.",
+    );
+    expect(screen.getByText("Start Analysis").closest("[inert]")).not.toBeNull();
+    clickButton("Cancel");
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(studio.startAnalysis).not.toHaveBeenCalled();
+
+    clickButton("Start Analysis");
+    clickButton("Discard and Analyze");
+
+    expect(studio.startAnalysis).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ period1HomeDefendedSide: "right" }),
+    );
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
 
   it("shows the progress and allows to cancel", () => {

@@ -14,6 +14,7 @@ import type {
   StudioProject,
 } from "../../types/studioEngineTypes";
 import { WATER_POLO_EVENT_IDS as IDS } from "../../utils/eventDefinitionIds";
+import { getPresencesFingerprint } from "../../utils/publishRequestUtils";
 import { REVIEW_REASONS } from "../../utils/reviewEditUtils";
 import {
   createAnalyzedProject,
@@ -24,6 +25,7 @@ import {
   VIDEO_START,
 } from "./draftFixtures";
 import {
+  createAnalysisState,
   createEngineClientMock,
   getLineupId,
   type EngineClientMock,
@@ -99,7 +101,11 @@ type OpenReviewProps = Omit<FinalReviewStepProps, "draftState" | "editor">;
 const OpenReview: FC<OpenReviewProps> = (props) => {
   const { client, project } = props;
   const draftState = useStudioDraft(client, project);
-  const editor = useReviewEdits(project.projectId, draftState.draft);
+  const editor = useReviewEdits(
+    project.projectId,
+    draftState.draft,
+    getPresencesFingerprint(project),
+  );
   return createElement(FinalReviewStep, { ...props, draftState, editor });
 };
 
@@ -135,11 +141,11 @@ export const renderFinalReview = async ({
     onOpenStep,
     onOpenMyMatches,
   };
-  const createView = (isActive = true) =>
+  const createView = (changes: Partial<OpenReviewProps> = {}) =>
     createElement(
       StudioConfirmProvider,
       null,
-      createElement(OpenReview, { ...props, isActive }),
+      createElement(OpenReview, { ...props, ...changes }),
     );
   const { rerender, unmount } = render(createView());
   // The draft comes first and then the token of its video.
@@ -150,7 +156,15 @@ export const renderFinalReview = async ({
     onOpenStep,
     onOpenMyMatches,
     save,
-    setActive: (isActive: boolean) => rerender(createView(isActive)),
+    setActive: (isActive: boolean) => rerender(createView({ isActive })),
+    /** The engine completes another analysis, whose draft is not loaded yet. */
+    completeAnalysis: () => {
+      const analysisState = createAnalysisState({
+        ...props.project.analysisState,
+        completedAt: "2026-12-06T11:00:00Z",
+      });
+      rerender(createView({ project: { ...props.project, analysisState } }));
+    },
     unmount,
   };
 };

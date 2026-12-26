@@ -9,6 +9,7 @@ import {
   editEvent,
   type ReviewContent,
 } from "../utils/reviewEditUtils";
+import { removeStoredReview } from "../utils/reviewStorage";
 import { createDraft, createGoalPair } from "./fixtures/draftFixtures";
 import { PROJECT_ID } from "./fixtures/studioFixtures";
 
@@ -17,14 +18,29 @@ const [GOAL, CONCEDED] = createGoalPair(5, 100);
 const ANCHOR_ID = "PeriodStart-1-10";
 const DRAFT = createDraft({ events: [GOAL, CONCEDED] });
 const NEXT_REVISION = { ...DRAFT, revision: 2 };
+const NEXT_ANALYSIS = {
+  ...DRAFT,
+  draftId: "draft-2",
+  createdAt: "2026-12-06T11:00:00Z",
+};
+const PRESENCES = "seven players";
 
+interface EditorInput {
+  draft: StudioAnalysisDraft | null;
+  presences: string;
+}
+
+/** Opens the review in a tab of its own; all tabs share the storage of the browser. */
 const renderEditor = (
-  draft: StudioAnalysisDraft | null = DRAFT,
+  draft: EditorInput["draft"] = DRAFT,
   projectId = PROJECT_ID,
+  presences = PRESENCES,
 ) => {
+  const input: EditorInput = { draft, presences };
   const { result, rerender, unmount } = renderHook(
-    (current: StudioAnalysisDraft | null) => useReviewEdits(projectId, current),
-    { initialProps: draft },
+    (current: EditorInput) =>
+      useReviewEdits(projectId, current.draft, current.presences),
+    { initialProps: input },
   );
   const edit = (
     label: string,
@@ -41,13 +57,24 @@ const renderEditor = (
         (content) => ({ ...content, matchFields: { homeScore } }),
         "score",
       ),
-    rerender,
+    /** TTA confirms what the tab shows now. */
+    publish: () => {
+      const { content, markPublished } = result.current;
+      act(() => markPublished({ content, presencesFingerprint: presences }));
+    },
+    show: (changes: Partial<EditorInput>) => rerender({ ...input, ...changes }),
     unmount,
   };
 };
 
 const confirmGoal = (content: ReviewContent) =>
   editEvent(content, GOAL.id, { resolvedCapNumber: 7 });
+
+/** Browsers send this event to every tab but the one that has changed the storage. */
+const reportStorageChange = (key: string | null = ITEM) =>
+  act(() => {
+    globalThis.dispatchEvent(new StorageEvent("storage", { key }));
+  });
 
 beforeEach(() => {
   localStorage.clear();
@@ -153,7 +180,7 @@ describe("useReviewEdits: storage", () => {
 
   it.each([
     ["another revision", NEXT_REVISION],
-    ["another analysis", { ...DRAFT, draftId: "draft-2" }],
+    ["another analysis", NEXT_ANALYSIS],
   ])("discards the edits of %s", (_name, draft) => {
     const { edit, unmount } = renderEditor();
     edit("Player #7", confirmGoal);
@@ -169,10 +196,10 @@ describe("useReviewEdits: storage", () => {
   });
 
   it("starts again when the draft gets another revision", () => {
-    const { get, edit, rerender } = renderEditor();
+    const { get, edit, show } = renderEditor();
     edit("Player #7", confirmGoal);
 
-    rerender(NEXT_REVISION);
+    show({ draft: NEXT_REVISION });
 
     expect(get()).toMatchObject({
       notice: "discarded",
@@ -183,11 +210,22 @@ describe("useReviewEdits: storage", () => {
   });
 
   it("says nothing about another revision if there were no edits", () => {
-    const { get, rerender } = renderEditor();
+    const { get, show } = renderEditor();
 
-    rerender(NEXT_REVISION);
+    show({ draft: NEXT_REVISION });
 
     expect(get().notice).toBeNull();
+  });
+
+  it("knows about earlier edits before the draft is loaded", () => {
+    const { edit, unmount } = renderEditor();
+    edit("Player #7", confirmGoal);
+    unmount();
+
+    expect(renderEditor(null).get()).toMatchObject({
+      hasEdits: true,
+      hasUnpublishedEdits: false,
+    });
   });
 
   it.each(["{", "[]", '{"version":2}', '{"version":1,"draftId":"draft-1"}'])(
@@ -227,13 +265,13 @@ describe("useReviewEdits: storage", () => {
   });
 
   it("waits for a draft", () => {
-    const { get, rerender } = renderEditor(null);
+    const { get, show } = renderEditor(null);
     expect(get()).toMatchObject({
       content: { events: [], timeAnchors: [], matchFields: {} },
       hasEdits: false,
     });
 
-    rerender(DRAFT);
+    show({ draft: DRAFT });
 
     expect(get().content.events).toEqual(DRAFT.events);
   });
@@ -241,10 +279,10 @@ describe("useReviewEdits: storage", () => {
 
 describe("useReviewEdits: publishing", () => {
   it("has nothing left to publish until the next change", () => {
-    const { get, edit } = renderEditor();
+    const { get, edit, publish } = renderEditor();
     edit("Player #7", confirmGoal);
 
-    act(() => get().markPublished(get().content));
+    publish();
     expect(get()).toMatchObject({ hasEdits: true, hasUnpublishedEdits: false });
     edit("Delete", (content) => deleteEvents(content, [GOAL.id]));
     expect(get().hasUnpublishedEdits).toBe(true);
@@ -254,9 +292,9 @@ describe("useReviewEdits: publishing", () => {
   });
 
   it("remembers a published review after a reload", () => {
-    const { get, edit, unmount } = renderEditor();
+    const { edit, publish, unmount } = renderEditor();
     edit("Player #7", confirmGoal);
-    act(() => get().markPublished(get().content));
+    publish();
     unmount();
 
     expect(renderEditor().get()).toMatchObject({
@@ -264,5 +302,198 @@ describe("useReviewEdits: publishing", () => {
       hasEdits: true,
       hasUnpublishedEdits: false,
     });
+  });
+
+  it("still knows after a reset what TTA has", () => {
+    const { get, edit, publish, unmount } = renderEditor();
+    edit("Player #7", confirmGoal);
+    publish();
+
+    act(() => get().reset());
+    const expected = {
+      hasEdits: false,
+      hasUnpublishedEdits: true,
+      undoLabel: null,
+      notice: null,
+    };
+    expect(get()).toMatchObject(expected);
+    unmount();
+
+    expect(renderEditor().get()).toMatchObject(expected);
+  });
+
+  it("compares the content with TTA, however it came about", () => {
+    const { get, typeScore, publish, unmount } = renderEditor();
+    typeScore("4");
+    publish();
+    typeScore("5");
+    expect(get().hasUnpublishedEdits).toBe(true);
+    typeScore("4");
+    expect(get().hasUnpublishedEdits).toBe(false);
+    unmount();
+
+    expect(renderEditor().get().hasUnpublishedEdits).toBe(false);
+  });
+
+  it("notices other players in the water than TTA has", () => {
+    const { get, publish, show, unmount } = renderEditor();
+    publish();
+    expect(get().hasUnpublishedEdits).toBe(false);
+
+    show({ presences: "a substitution" });
+    expect(get()).toMatchObject({ hasEdits: false, hasUnpublishedEdits: true });
+    show({ presences: PRESENCES });
+    expect(get().hasUnpublishedEdits).toBe(false);
+    unmount();
+
+    // The substitutions that were published had not been saved in the engine.
+    const reopened = renderEditor(DRAFT, PROJECT_ID, "saved earlier").get();
+    expect(reopened).toMatchObject({
+      hasEdits: false,
+      hasUnpublishedEdits: true,
+      notice: null,
+    });
+  });
+
+  it("forgets what TTA has with the revision, without speaking of edits", () => {
+    const { publish, unmount } = renderEditor();
+    publish();
+    expect(localStorage.getItem(ITEM)).not.toBeNull();
+    unmount();
+
+    const { get } = renderEditor(NEXT_REVISION);
+
+    expect(get()).toMatchObject({ notice: null, hasUnpublishedEdits: false });
+    expect(localStorage.getItem(ITEM)).toBeNull();
+  });
+});
+
+describe("useReviewEdits: two tabs", () => {
+  it("leaves the edits of another tab alone", () => {
+    const first = renderEditor();
+    const second = renderEditor();
+    second.typeScore("4");
+    const item = localStorage.getItem(ITEM);
+
+    first.edit("Player #7", confirmGoal);
+    expect(localStorage.getItem(ITEM)).toBe(item);
+    expect(first.get()).toMatchObject({
+      hasStorageConflict: true,
+      isStored: false,
+      hasEdits: true,
+    });
+    act(() => first.get().reset());
+    expect(localStorage.getItem(ITEM)).toBe(item);
+
+    second.typeScore("45");
+    expect(second.get()).toMatchObject({
+      hasStorageConflict: false,
+      isStored: true,
+    });
+    expect(renderEditor().get().content.matchFields).toEqual({
+      homeScore: "45",
+    });
+  });
+
+  it("does not let a late answer of TTA overwrite them", () => {
+    const first = renderEditor();
+    first.edit("Player #7", confirmGoal);
+    const { content, markPublished } = first.get();
+    const second = renderEditor();
+    second.typeScore("4");
+    const item = localStorage.getItem(ITEM);
+
+    act(() => markPublished({ content, presencesFingerprint: PRESENCES }));
+
+    expect(localStorage.getItem(ITEM)).toBe(item);
+    expect(first.get()).toMatchObject({
+      hasStorageConflict: true,
+      hasUnpublishedEdits: false,
+    });
+  });
+
+  it("does not bring back what another tab has taken back", () => {
+    const first = renderEditor();
+    first.edit("Player #7", confirmGoal);
+    const second = renderEditor();
+    act(() => second.get().reset());
+    expect(localStorage.getItem(ITEM)).toBeNull();
+
+    first.typeScore("4");
+
+    expect(localStorage.getItem(ITEM)).toBeNull();
+    expect(first.get().hasStorageConflict).toBe(true);
+  });
+
+  it("notices at once what another tab stores", () => {
+    const first = renderEditor();
+    first.typeScore("3");
+    reportStorageChange();
+    expect(first.get().hasStorageConflict).toBe(false);
+    renderEditor().typeScore("4");
+
+    reportStorageChange("another-item");
+    expect(first.get().hasStorageConflict).toBe(false);
+    reportStorageChange();
+
+    expect(first.get().hasStorageConflict).toBe(true);
+    expect(first.get().content.matchFields).toEqual({ homeScore: "3" });
+  });
+
+  it("notices that the whole storage was cleared", () => {
+    const { get, typeScore } = renderEditor();
+    typeScore("3");
+    localStorage.clear();
+
+    reportStorageChange(null);
+
+    expect(get().hasStorageConflict).toBe(true);
+  });
+
+  it.each([
+    ["revision", NEXT_REVISION],
+    ["analysis", NEXT_ANALYSIS],
+  ])("keeps the edits of a later %s", (_name, laterDraft) => {
+    renderEditor(laterDraft).typeScore("4");
+    const item = localStorage.getItem(ITEM);
+
+    const { get, edit } = renderEditor(DRAFT);
+    expect(get()).toMatchObject({
+      hasStorageConflict: true,
+      hasEdits: false,
+      notice: null,
+    });
+    edit("Player #7", confirmGoal);
+
+    expect(localStorage.getItem(ITEM)).toBe(item);
+  });
+
+  it("starts without a conflict with the next revision", () => {
+    const first = renderEditor();
+    renderEditor().typeScore("4");
+    first.edit("Player #7", confirmGoal);
+    expect(first.get().hasStorageConflict).toBe(true);
+
+    first.show({ draft: NEXT_REVISION });
+    first.typeScore("5");
+
+    expect(first.get()).toMatchObject({
+      hasStorageConflict: false,
+      isStored: true,
+    });
+  });
+
+  it("only removes the outdated record that was read", () => {
+    renderEditor().typeScore("4");
+    const item = localStorage.getItem(ITEM);
+
+    removeStoredReview(PROJECT_ID, "token of an earlier record");
+    expect(localStorage.getItem(ITEM)).toBe(item);
+    removeStoredReview(PROJECT_ID, null);
+    expect(localStorage.getItem(ITEM)).toBe(item);
+
+    localStorage.setItem(ITEM, "not readable");
+    removeStoredReview(PROJECT_ID, null);
+    expect(localStorage.getItem(ITEM)).toBeNull();
   });
 });

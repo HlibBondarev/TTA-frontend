@@ -38,7 +38,8 @@ const NOTICES: Readonly<Record<ReviewNotice, string>> = {
 /** Takes changes back and tells where they are kept. */
 const ReviewToolbar: React.FC<{ editor: ReviewEditor }> = ({ editor }) => {
   const confirm = useStudioConfirm();
-  const { hasEdits, hasUnpublishedEdits, isStored, notice, undoLabel } = editor;
+  const { hasEdits, hasUnpublishedEdits, notice, undoLabel } = editor;
+  const { isStored, hasStorageConflict } = editor;
   const requestReset = () =>
     confirm({
       title: "Reset Review Edits",
@@ -79,7 +80,7 @@ const ReviewToolbar: React.FC<{ editor: ReviewEditor }> = ({ editor }) => {
           {NOTICES[notice]}
         </StudioNotice>
       )}
-      {hasEdits && !isStored && (
+      {hasEdits && !isStored && !hasStorageConflict && (
         <StudioNotice tone="warning">
           This browser cannot store your edits. Publish the match before you
           close or reload the page.
@@ -88,6 +89,16 @@ const ReviewToolbar: React.FC<{ editor: ReviewEditor }> = ({ editor }) => {
     </div>
   );
 };
+
+/** Stays in view, because it matters for every edit, wherever on the page that is made. */
+const StorageConflictNotice: React.FC = () => (
+  <div className="sticky top-2 z-10 rounded-xl bg-gray-950">
+    <StudioNotice tone="warning">
+      Another tab updated this review. Reload the page before making further
+      changes to avoid overwriting its edits.
+    </StudioNotice>
+  </div>
+);
 
 const isShownNow = (
   target: { videoTimeSec: number } | null,
@@ -109,8 +120,8 @@ export interface FinalReviewStepProps {
   onOpenMyMatches: () => void;
 }
 
-interface FinalReviewWorkspaceProps
-  extends Omit<FinalReviewStepProps, "draftState"> {
+interface FinalReviewWorkspaceProps extends FinalReviewStepProps {
+  /** The latest draft that could be loaded. */
   draft: StudioAnalysisDraft;
 }
 
@@ -120,6 +131,7 @@ const FinalReviewWorkspace: React.FC<FinalReviewWorkspaceProps> = ({
   project,
   studio,
   draft,
+  draftState,
   editor,
   isActive,
   onOpenStep,
@@ -167,6 +179,7 @@ const FinalReviewWorkspace: React.FC<FinalReviewWorkspaceProps> = ({
   return (
     <section ref={containerRef} aria-label={STEP_TITLE} className="space-y-4">
       <ReviewToolbar editor={editor} />
+      {editor.hasStorageConflict && <StorageConflictNotice />}
       <div className="grid grid-cols-[minmax(0,6fr)_minmax(0,5fr)] items-start gap-4">
         <div className="space-y-4">
           <StudioVideoPlayer
@@ -217,6 +230,7 @@ const FinalReviewWorkspace: React.FC<FinalReviewWorkspaceProps> = ({
         editor={editor}
         project={project}
         studio={studio}
+        draftState={draftState}
         onShowEvent={showEvent}
         onOpenMyMatches={onOpenMyMatches}
       />
@@ -225,15 +239,12 @@ const FinalReviewWorkspace: React.FC<FinalReviewWorkspaceProps> = ({
 };
 
 /** Fourth and fifth step: checks the events of both teams against the video and publishes them. */
-export const FinalReviewStep: React.FC<FinalReviewStepProps> = ({
-  draftState,
-  ...props
-}) => (
+export const FinalReviewStep: React.FC<FinalReviewStepProps> = (props) => (
   <DraftStep
     title={STEP_TITLE}
     description="Check the events of both teams against the video and publish them to TTA."
     project={props.project}
-    draftState={draftState}
+    draftState={props.draftState}
     onOpenStep={props.onOpenStep}
   >
     {(draft) => (

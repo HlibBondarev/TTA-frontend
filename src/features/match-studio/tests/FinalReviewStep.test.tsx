@@ -64,6 +64,9 @@ const LEAD = "Led to a goal";
 const USE_VIDEO_TIME = "Use Video Time";
 const UNDO = "Undo Last Change";
 const LOUPE_AREA = "Loupe area on the video";
+const REVIEW_ITEM = `tta-match-studio-review:${PROJECT_ID}`;
+const TAB_CONFLICT =
+  "Another tab updated this review. Reload the page before making further changes to avoid overwriting its edits.";
 
 const pressKey = (init: KeyboardEventInit, target: Element = document.body) =>
   fireEvent.keyDown(target, init);
@@ -423,6 +426,20 @@ describe("final review: pairs and deletions", () => {
     expect(getRows()).toEqual(ALL_ROWS);
   });
 
+  it("goes on from the place to which a deleted event was moved", async () => {
+    await renderFinalReview();
+    selectRow(/Steal Lions/);
+    scrubTo(150);
+    clickIn(USE_VIDEO_TIME);
+    expect(getRows()[2]).toMatch(/^P1 2:30\.0 4 Steal Lions/);
+    clickIn("Delete");
+
+    pressKey({ key: "]" });
+
+    // The goal at 1:40 waits for a review, too, but it is behind that place.
+    expect(getInspector()).toHaveTextContent(/^Exclusion/);
+  });
+
   it("asks before it deletes what the protocol names", async () => {
     await renderFinalReview({
       draft: {
@@ -504,6 +521,53 @@ describe("final review: new events", () => {
     expect(getRows()).toContain("P1 6:40.0 1 Timeout Lions Team");
   });
 
+  it("are not added for a player who has just left the water", async () => {
+    await renderFinalReview({
+      project: {
+        presences: [
+          createPresence("home", 2, 10, 580),
+          createPresence("home", 4, 10, 100),
+        ],
+      },
+    });
+    scrubTo(99.9);
+    clickText("+ Add Event");
+    const creator = screen.getByLabelText("New event");
+    changeField("New Event Definition", IDS.turnover);
+    clickText("Player4", creator);
+    // The video plays, but the page has not noticed yet that the player has left.
+    getVideo().currentTime = 100.1;
+
+    clickText(ADD);
+    expect(getRows()).toEqual(ALL_ROWS);
+    expect(creator).toBeInTheDocument();
+    getVideo().currentTime = 99.8;
+    clickText(ADD);
+
+    expect(getRows()).toContain("P1 1:39.8 4 Turnover Lions");
+    expect(creator).not.toBeInTheDocument();
+  });
+
+  it("of a whole team go to somebody who is in the water at that moment", async () => {
+    await renderFinalReview({
+      project: {
+        presences: [
+          createPresence("home", 1, 10, 100),
+          createPresence("home", 2, 10, 580),
+        ],
+      },
+    });
+    scrubTo(99.9);
+    clickText("+ Add Event");
+    changeField("New Event Definition", IDS.timeout);
+    expect(screen.getByText(/stored for #1 Player1/)).toBeInTheDocument();
+    getVideo().currentTime = 100.1;
+
+    clickText(ADD);
+
+    expect(getRows()).toContain("P1 1:40.1 2 Timeout Lions Team");
+  });
+
   it("of a team without players cannot be added", async () => {
     await renderFinalReview({
       project: { studioSnapshot: createMatchSnapshot({ guestLineup: [] }) },
@@ -565,6 +629,21 @@ describe("final review: anchors and substitutions", () => {
     ).toBeDisabled();
     clickText(UNDO);
     expect(getAnchor("P1 Period Start at 0:10.0")).toBeInTheDocument();
+  });
+
+  it("checks the exact moment of the video before it moves an anchor", async () => {
+    await openAnchors();
+    scrubTo(599.9);
+    // The video has entered the second period, but the page has not noticed that yet.
+    getVideo().currentTime = 600.1;
+
+    clickText(USE_VIDEO_TIME, getAnchor("P1 Period End at 9:40.0"));
+
+    expect(getAnchor("P1 Period End at 9:40.0")).toBeInTheDocument();
+    expect(screen.getByText(UNDO)).toBeDisabled();
+    getVideo().currentTime = 599.8;
+    clickText(USE_VIDEO_TIME, getAnchor("P1 Period End at 9:40.0"));
+    expect(getAnchor("P1 Period End at 9:59.8")).toBeInTheDocument();
   });
 
   it("shows, confirms and deletes an anchor", async () => {
@@ -768,6 +847,33 @@ describe("final review: Loupe", () => {
 
     expect(screen.queryByLabelText(LOUPE_AREA)).not.toBeInTheDocument();
     expect(getInspector()).toBeInTheDocument();
+  });
+
+  it("forgets a drag that Escape has interrupted", async () => {
+    vi.spyOn(Element.prototype, "getBoundingClientRect").mockReturnValue(
+      new DOMRect(0, 0, 960, 540),
+    );
+    const { client } = await renderFinalReview();
+    const getSelectedBoxes = () =>
+      document.querySelectorAll("rect.stroke-amber-400");
+    clickText("Select Loupe Area");
+    const area = screen.getByLabelText(LOUPE_AREA);
+    fireEvent.pointerDown(area, { clientX: 96, clientY: 54 });
+    fireEvent.pointerMove(area, { clientX: 480, clientY: 270 });
+    expect(getSelectedBoxes()).toHaveLength(1);
+
+    pressKey({ key: "Escape" });
+    expect(getSelectedBoxes()).toHaveLength(0);
+    clickText("Select Loupe Area");
+    expect(getSelectedBoxes()).toHaveLength(0);
+    await settle(() => {
+      fireEvent.pointerUp(screen.getByLabelText(LOUPE_AREA), {
+        clientX: 480,
+        clientY: 270,
+      });
+    });
+
+    expect(client.fetchNativeCrop).not.toHaveBeenCalled();
   });
 
   it("explains a failure and repeats the request", async () => {
@@ -991,6 +1097,30 @@ describe("final review: edits", () => {
     expect(
       screen.getByText(/This browser cannot store your edits/),
     ).toBeInTheDocument();
+  });
+
+  it("leave those of another tab alone and ask for a reload", async () => {
+    await renderFinalReview();
+    selectRow(/ Goal Lions/);
+    clickPlayer(6);
+    expect(screen.queryByText(TAB_CONFLICT)).not.toBeInTheDocument();
+    const ownRecord: object = JSON.parse(
+      localStorage.getItem(REVIEW_ITEM) ?? "{}",
+    );
+    const foreignItem = JSON.stringify({
+      ...ownRecord,
+      writeToken: "another-tab",
+    });
+    localStorage.setItem(REVIEW_ITEM, foreignItem);
+
+    clickPlayer(3);
+
+    expect(localStorage.getItem(REVIEW_ITEM)).toBe(foreignItem);
+    expect(screen.getByText(TAB_CONFLICT)).toBeInTheDocument();
+    // The storage works, so nobody has to publish the match because of it.
+    expect(
+      screen.queryByText(/This browser cannot store your edits/),
+    ).not.toBeInTheDocument();
   });
 
   it("survive a visit of another step, which pauses the video", async () => {

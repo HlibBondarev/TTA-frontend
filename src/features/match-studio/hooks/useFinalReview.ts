@@ -78,6 +78,8 @@ function useEventList(events: StudioDraftEvent[]): EventList & {
   const rows = useMemo(() => filterEvents(events, filter), [events, filter]);
   const scope = filterEvents(events, { ...filter, status: "all" });
   const selected = events.find(({ id }) => id === cursor?.id) ?? null;
+  // That place is the last one of the event, not the one at which it was selected.
+  if (selected !== null && selected !== cursor) setCursor(selected);
 
   return {
     events,

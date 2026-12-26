@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type {
   StudioAnalysisDraft,
   StudioDraftEvent,
+  StudioPresence,
   StudioProject,
 } from "../types/studioEngineTypes";
 import { WATER_POLO_EVENT_IDS as IDS } from "../utils/eventDefinitionIds";
@@ -10,6 +11,7 @@ import {
   checkMatchFields,
   formatTimeSpan,
   getDefaultMatchFields,
+  getPresencesFingerprint,
   parseMatchFields,
   type MatchResult,
 } from "../utils/publishRequestUtils";
@@ -254,6 +256,46 @@ describe("players in the water of the request", () => {
         timeOutVideoSec: 200.25,
       },
     ]);
+  });
+});
+
+describe("fingerprint of the players in the water", () => {
+  const presences = [
+    createPresence("home", 1, 10, 580),
+    createPresence("guest", 2, 10, 200),
+  ];
+  const getFingerprint = (changes: Partial<StudioProject> = {}) =>
+    getPresencesFingerprint(createAnalyzedProject({ presences, ...changes }));
+
+  it("does not depend on their order or on what the engine derives", () => {
+    const [first, second] = presences;
+
+    expect(
+      getFingerprint({ presences: [second, { ...first, confidence: 0.5 }] }),
+    ).toBe(getFingerprint());
+  });
+
+  it.each<[string, Partial<StudioPresence>]>([
+    ["id", { id: "another" }],
+    ["player", { matchLineupId: getLineupId("home", 3) }],
+    ["period", { periodNumber: 2 }],
+    ["start", { timeInVideoSec: 11 }],
+    ["end", { timeOutVideoSec: 579 }],
+  ])("changes with the %s", (_name, changes) => {
+    const [first, second] = presences;
+
+    expect(
+      getFingerprint({ presences: [{ ...first, ...changes }, second] }),
+    ).not.toBe(getFingerprint());
+  });
+
+  it("ignores players of a team that is not published", () => {
+    const [first] = presences;
+    const mode = { mode: "single_team", singleTeamSide: "home" } as const;
+
+    expect(getFingerprint(mode)).toBe(
+      getFingerprint({ ...mode, presences: [first] }),
+    );
   });
 });
 

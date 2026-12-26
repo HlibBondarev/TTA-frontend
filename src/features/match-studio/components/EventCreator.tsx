@@ -35,22 +35,36 @@ export const EventCreator: React.FC<EventCreatorProps> = ({
   const [lineupId, setLineupId] = useState<string | null>(null);
   const [isLeadChosen, setIsLeadChosen] = useState(false);
 
-  const roster = getRosterAt(
-    source,
-    side,
-    createVideoMoment(periodNumber, playback.currentSec),
-  );
-  const activePlayers = getActivePlayers(roster);
   const definition = eventDefinitions.find(({ id }) => id === definitionId);
   const isTeamEvent = definition?.isTeamEvent === true;
   const isGoal = isGoalRole(definitionId);
   const isLeadToGoal = isLeadChosen && !isGoal;
-  const player = isTeamEvent
-    ? findTeamRepresentative(project, side, periodNumber, roster)
-    : activePlayers.find((item) => item.lineupId === lineupId);
   const capColor = getCapColor(draft, side);
 
+  /** Players in the water at a moment, and the one of them who gets the event. */
+  const findPlayers = (period: number, videoTimeSec: number) => {
+    const roster = getRosterAt(
+      source,
+      side,
+      createVideoMoment(period, videoTimeSec),
+    );
+    const activePlayers = getActivePlayers(roster);
+    return {
+      activePlayers,
+      player: isTeamEvent
+        ? findTeamRepresentative(project, side, period, roster)
+        : activePlayers.find((item) => item.lineupId === lineupId),
+    };
+  };
+  const { activePlayers, player: shownPlayer } = findPlayers(
+    periodNumber,
+    playback.currentSec,
+  );
+
   const add = () => {
+    // The video may have moved on since its position was shown, and the player may have left.
+    const moment = readMoment();
+    const { player } = findPlayers(moment.periodNumber, moment.videoTimeSec);
     if (!definition || !player) return;
     onAdd(
       createManualEvent({
@@ -60,7 +74,7 @@ export const EventCreator: React.FC<EventCreatorProps> = ({
         capColor,
         player,
         isLeadToGoal,
-        moment: readMoment(),
+        moment,
       }),
     );
     onClose();
@@ -111,8 +125,8 @@ export const EventCreator: React.FC<EventCreatorProps> = ({
       </div>
       {isTeamEvent ? (
         <p className="text-xs text-gray-400">
-          {player
-            ? `An event of the whole team, stored for #${player.capNumber} ${player.lastName}.`
+          {shownPlayer
+            ? `An event of the whole team, stored for #${shownPlayer.capNumber} ${shownPlayer.lastName}.`
             : "Nobody of the team can stand for it at this moment."}
         </p>
       ) : (
@@ -143,7 +157,7 @@ export const EventCreator: React.FC<EventCreatorProps> = ({
       <div className="flex gap-2">
         <StudioButton
           variant="primary"
-          disabled={!definition || !player}
+          disabled={!definition || !shownPlayer}
           onClick={add}
         >
           Add Event at Video Time

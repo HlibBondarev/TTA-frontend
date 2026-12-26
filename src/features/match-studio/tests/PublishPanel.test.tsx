@@ -7,19 +7,27 @@ import {
 } from "../../../services/studioBackendService";
 import { MatchReportModal } from "../../matches/components/MatchReportModal";
 import {
+  createReviewDraft,
+  EXCLUSION,
   getInspector,
   getRows,
   NOW,
   renderFinalReview,
   selectRow,
+  TIMEOUT,
 } from "./fixtures/finalReview";
-import { createMatchSnapshot, VIDEO_START } from "./fixtures/draftFixtures";
+import {
+  createMatchSnapshot,
+  createStartingPresences,
+  VIDEO_START,
+} from "./fixtures/draftFixtures";
 import { installMediaElement } from "./fixtures/mediaElement";
 import {
   createProtocol,
   createSnapshot,
   getLineupId,
   MATCH_ID,
+  PROJECT_ID,
 } from "./fixtures/studioFixtures";
 import {
   changeField,
@@ -47,8 +55,13 @@ const WARNINGS = "Check this before publishing";
 const { teams } = createSnapshot();
 const publishMatchStudio = vi.mocked(studioBackendService.publishMatchStudio);
 
+const UNPUBLISHED = "Unpublished edits";
+const NO_UNPUBLISHED = "No unpublished edits";
+const REPORTS = "View Match Reports";
+
 const RESPONSE: PublishMatchStudioResponse = {
   matchId: MATCH_ID,
+  publishedTeamIds: [teams.home.id, teams.guest.id],
   normalizedTeamIds: [teams.home.id, teams.guest.id],
   syncedEventIds: ["1", "2", "3", "4", "5", "6", "7"],
   syncedAnchorIds: ["1", "2"],
@@ -76,6 +89,11 @@ const renderReadyReview = async (
 
 const confirmPublish = () =>
   act(async () => clickText(CONFIRM, getDialog()));
+
+const publishMatch = () => {
+  clickText(PUBLISH);
+  return confirmPublish();
+};
 
 /** What was sent last, with every part that has to be there. */
 const getRequest = () => {
@@ -170,6 +188,46 @@ describe("issues before publishing", () => {
     expect(screen.queryByLabelText(BLOCKERS)).not.toBeInTheDocument();
   });
 
+  it("wait for the draft of a new analysis, while the previous one is shown", async () => {
+    const { client, completeAnalysis } = await renderReadyReview();
+    expect(getPublishButton()).toBeEnabled();
+    let sendDraft = () => {};
+    client.getDraft.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          sendDraft = () =>
+            resolve(createReviewDraft({ draftId: "draft-2", events: [TIMEOUT] }));
+        }),
+    );
+
+    completeAnalysis();
+    expect(getRows()).toHaveLength(7);
+    expect(getIssues(BLOCKERS)).toEqual([
+      "A new draft is being loaded. Wait until it is shown.",
+    ]);
+    expect(getPublishButton()).toBeDisabled();
+    await act(async () => sendDraft());
+
+    expect(getRows()).toHaveLength(1);
+    expect(screen.queryByLabelText(BLOCKERS)).not.toBeInTheDocument();
+    expect(getPublishButton()).toBeEnabled();
+  });
+
+  it("stay until the draft of a new analysis could be loaded", async () => {
+    const { client, completeAnalysis } = await renderReadyReview();
+    client.getDraft.mockRejectedValueOnce(new Error("The engine is busy."));
+
+    await act(async () => completeAnalysis());
+    expect(getRows()).toHaveLength(7);
+    expect(getIssues(BLOCKERS)).toEqual([
+      "The latest draft could not be loaded, so the events may be outdated: The engine is busy. Retry that at the top of this step.",
+    ]);
+    expect(getPublishButton()).toBeDisabled();
+    await act(async () => clickText("Retry"));
+
+    expect(screen.queryByLabelText(BLOCKERS)).not.toBeInTheDocument();
+  });
+
   it("wait for a request that changes the project", async () => {
     await renderReadyReview({ studio: { pendingAction: "reattribute" } });
 
@@ -220,10 +278,9 @@ describe("publishing a match", () => {
     changeField("Guest Score (Sharks)", "1");
     changeField("Review Video URL", " https://example.com/video ");
     fireEvent.click(screen.getByLabelText("Normalize clean time"));
-    expect(screen.getByText("Unpublished edits")).toBeInTheDocument();
+    expect(screen.getByText(UNPUBLISHED)).toBeInTheDocument();
 
-    clickText(PUBLISH);
-    await confirmPublish();
+    await publishMatch();
 
     expect(publishMatchStudio).toHaveBeenCalledExactlyOnceWith(
       MATCH_ID,
@@ -250,24 +307,22 @@ describe("publishing a match", () => {
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     expect(
       screen.getByText(
-        "Published for Lions and Sharks · 7 events · 2 time anchors · 1 stays in the water · clean time of 2 of 2 team(s) normalized · final score 2:1",
+        "Published for Lions and Sharks · 7 events · 2 time anchors · 1 stays in the water · clean time normalized for Lions and Sharks · final score 2:1",
       ),
     ).toBeInTheDocument();
-    expect(screen.getByText("No unpublished edits")).toBeInTheDocument();
+    expect(screen.getByText(NO_UNPUBLISHED)).toBeInTheDocument();
     expect(getRows()[1]).toBe("P1 1:40.0 6 Goal Lions");
   });
 
   it("can be repeated after another change", async () => {
     await renderReadyReview();
-    clickText(PUBLISH);
-    await confirmPublish();
+    await publishMatch();
     const firstIds = new Set(getRequest().anchors.map(({ id }) => id));
 
     selectRow(/Steal Sharks/);
     clickText("Delete", getInspector());
-    expect(screen.getByText("Unpublished edits")).toBeInTheDocument();
-    clickText(PUBLISH);
-    await confirmPublish();
+    expect(screen.getByText(UNPUBLISHED)).toBeInTheDocument();
+    await publishMatch();
 
     const { events, anchors } = getRequest();
     expect(events).toHaveLength(6);
@@ -321,7 +376,7 @@ describe("publishing a match", () => {
     expect(within(getDialog()).getByRole("alert")).toHaveTextContent(
       "One or more validation errors occurred. Period must exist. A is wrong. B is wrong. C is wrong. D is wrong. And 1 more.",
     );
-    expect(screen.getByText("Unpublished edits")).toBeInTheDocument();
+    expect(screen.getByText(UNPUBLISHED)).toBeInTheDocument();
     const [, firstRequest] = publishMatchStudio.mock.calls[0];
     await confirmPublish();
 
@@ -329,38 +384,115 @@ describe("publishing a match", () => {
     expect(screen.getByText(/^Published for/)).toBeInTheDocument();
   });
 
-  it("shows why the database has refused the match", async () => {
-    publishMatchStudio.mockRejectedValue(
-      new ApiError("An event belongs to another match.", 409),
-    );
-    await renderReadyReview();
-    clickText(PUBLISH);
+  it.each([400, 401, 403, 404, 409, 422])(
+    "only shows why TTA has refused the match (%d)",
+    async (status) => {
+      publishMatchStudio.mockRejectedValue(
+        new ApiError("An event belongs to another match.", status),
+      );
+      await renderReadyReview();
 
-    await confirmPublish();
+      await publishMatch();
+
+      expect(within(getDialog()).getByRole("alert")).toHaveTextContent(
+        /^An event belongs to another match\.$/,
+      );
+    },
+  );
+
+  it.each([
+    ["no answer", new Error("It failed.")],
+    ["a request timeout", new ApiError("It failed.", 408)],
+    ["a server error", new ApiError("It failed.", 500)],
+    ["a bad gateway", new ApiError("It failed.", 502)],
+    ["a gateway timeout", new ApiError("It failed.", 504)],
+  ])("says that the result is unknown after %s", async (_name, err) => {
+    publishMatchStudio.mockRejectedValue(err);
+    await renderReadyReview();
+
+    await publishMatch();
 
     expect(within(getDialog()).getByRole("alert")).toHaveTextContent(
-      /^An event belongs to another match\.$/,
+      /^It failed\. TTA may have stored the match all the same\. Publishing it again is safe/,
     );
   });
 
-  it("says that nothing is lost when the answer does not arrive", async () => {
-    publishMatchStudio.mockRejectedValue(new Error("Request timed out."));
+  it("keeps what another tab has stored while TTA was answering", async () => {
+    const reviewItem = `tta-match-studio-review:${PROJECT_ID}`;
+    let foreignItem = "";
+    publishMatchStudio.mockImplementation(() => {
+      const ownRecord: object = JSON.parse(
+        localStorage.getItem(reviewItem) ?? "{}",
+      );
+      foreignItem = JSON.stringify({
+        ...ownRecord,
+        writeToken: "another-tab",
+        matchFields: { temperature: "30" },
+      });
+      localStorage.setItem(reviewItem, foreignItem);
+      return Promise.resolve(RESPONSE);
+    });
     await renderReadyReview();
-    clickText(PUBLISH);
 
-    await confirmPublish();
+    await publishMatch();
 
-    expect(within(getDialog()).getByRole("alert")).toHaveTextContent(
-      /^Request timed out\. TTA may have stored the match all the same\. Publishing it again is safe/,
-    );
+    expect(localStorage.getItem(reviewItem)).toBe(foreignItem);
+    expect(screen.getByText(/^Published for/)).toBeInTheDocument();
+    expect(
+      screen.getByText(/^Another tab updated this review\./),
+    ).toBeInTheDocument();
+  });
+});
+
+describe("edits after publishing", () => {
+  it("are still published after a reset", async () => {
+    await renderReadyReview();
+    await publishMatch();
+    expect(screen.getByText(NO_UNPUBLISHED)).toBeInTheDocument();
+
+    clickText("Reset Review Edits");
+    clickText("Reset Edits", screen.getByRole("dialog"));
+
+    expect(screen.getByText(UNPUBLISHED)).toBeInTheDocument();
+  });
+
+  it("are remembered when a field gets its first value again", async () => {
+    // Nothing else is edited, so the review equals the draft in the end.
+    const setup = { draft: { events: [EXCLUSION, TIMEOUT] } };
+    const { unmount } = await renderFinalReview(setup);
+    changeField("Temperature (°C)", "25");
+    await publishMatch();
+    expect(screen.getByText(NO_UNPUBLISHED)).toBeInTheDocument();
+    changeField("Temperature (°C)", "");
+    expect(screen.getByText(UNPUBLISHED)).toBeInTheDocument();
+    unmount();
+
+    await renderFinalReview(setup);
+
+    expect(screen.getByText(UNPUBLISHED)).toBeInTheDocument();
+    expect(screen.queryByText(/earlier visit/)).not.toBeInTheDocument();
+  });
+
+  it("include substitutions that were published without saving them", async () => {
+    const { unmount } = await renderReadyReview({ studio: { isDirty: true } });
+    await publishMatch();
+    expect(screen.getByText(NO_UNPUBLISHED)).toBeInTheDocument();
+    unmount();
+
+    // The engine only knows the substitutions of the last time the project was saved.
+    await renderFinalReview({
+      project: { presences: createStartingPresences("home") },
+    });
+
+    expect(getRows()[1]).toBe("P1 1:40.0 6 Goal Lions");
+    expect(screen.getByText(UNPUBLISHED)).toBeInTheDocument();
   });
 });
 
 describe("after publishing", () => {
   const publish = async (setup?: Parameters<typeof renderFinalReview>[0]) => {
     const view = await renderReadyReview(setup);
-    clickText(PUBLISH);
-    await confirmPublish();
+    await publishMatch();
     return view;
   };
 
@@ -373,7 +505,7 @@ describe("after publishing", () => {
         }),
       },
     });
-    const button = screen.getByText("View Match Reports");
+    const button = screen.getByText(REPORTS);
 
     fireEvent.click(button);
     expect(vi.mocked(MatchReportModal).mock.lastCall?.[0]).toMatchObject({
@@ -395,12 +527,19 @@ describe("after publishing", () => {
 
   it("only opens the report of the team that was published", async () => {
     const mode = { mode: "single_team", singleTeamSide: "guest" } as const;
+    publishMatchStudio.mockResolvedValue({
+      ...RESPONSE,
+      publishedTeamIds: [teams.guest.id],
+      normalizedTeamIds: [],
+    });
     await renderFinalReview({ project: mode, draft: mode });
-    clickText(PUBLISH);
-    await confirmPublish();
+    await publishMatch();
     expect(getRequest().teamIds).toEqual([teams.guest.id]);
+    expect(
+      screen.getByText(/^Published for Sharks · .* · clean time not normalized/),
+    ).toBeInTheDocument();
 
-    clickText("View Match Reports");
+    clickText(REPORTS);
 
     expect(vi.mocked(MatchReportModal).mock.lastCall?.[0]).toMatchObject({
       teamId: teams.guest.id,
@@ -416,15 +555,64 @@ describe("after publishing", () => {
     expect(onOpenMyMatches).toHaveBeenCalledTimes(1);
   });
 
-  it("shows an answer without details", async () => {
-    publishMatchStudio.mockResolvedValue({ matchId: MATCH_ID });
+  it("names the team whose clean time was not computed", async () => {
+    publishMatchStudio.mockResolvedValue({
+      ...RESPONSE,
+      normalizedTeamIds: [teams.guest.id],
+    });
 
     await publish();
 
     expect(
       screen.getByText(
-        "Published for Lions and Sharks · 0 events · 0 time anchors · 0 stays in the water · clean time of 0 of 2 team(s) normalized",
+        / · clean time normalized for Sharks, but not for Lions · /,
       ),
     ).toBeInTheDocument();
+    expect(screen.getByText(NO_UNPUBLISHED)).toBeInTheDocument();
+  });
+
+  it("only counts and opens what TTA has confirmed", async () => {
+    publishMatchStudio.mockResolvedValue({
+      ...RESPONSE,
+      publishedTeamIds: [teams.guest.id],
+    });
+
+    await publish();
+
+    const result = screen.getByText(
+      /^Published for Sharks, but TTA has not confirmed Lions · 7 events · .* · clean time normalized for Sharks · /,
+    );
+    expect(result).toHaveTextContent(
+      "TTA may not have the data of every team. Publish the match again.",
+    );
+    expect(result.closest("output")).toHaveClass("text-amber-100");
+    expect(screen.getByText(UNPUBLISHED)).toBeInTheDocument();
+    clickText(REPORTS);
+    expect(vi.mocked(MatchReportModal).mock.lastCall?.[0]).toMatchObject({
+      teamId: teams.guest.id,
+      teamName: "Sharks",
+      guestTeamId: undefined,
+    });
+  });
+
+  it("does not claim that an answer without teams has published them", async () => {
+    publishMatchStudio.mockResolvedValueOnce({ matchId: MATCH_ID });
+
+    await publish();
+
+    expect(
+      screen.getByText(
+        /^TTA has not confirmed Lions and Sharks · 0 events · 0 time anchors · 0 stays in the water/,
+      ),
+    ).toBeInTheDocument();
+    expect(screen.getByText(UNPUBLISHED)).toBeInTheDocument();
+    expect(screen.queryByText(REPORTS)).not.toBeInTheDocument();
+    await publishMatch();
+
+    expect(
+      screen.getByText(/^Published for Lions and Sharks · /),
+    ).toBeInTheDocument();
+    expect(screen.getByText(NO_UNPUBLISHED)).toBeInTheDocument();
+    expect(screen.getByText(REPORTS)).toBeInTheDocument();
   });
 });

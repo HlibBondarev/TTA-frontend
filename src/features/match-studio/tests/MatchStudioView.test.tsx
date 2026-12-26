@@ -19,6 +19,7 @@ import { NOW } from "./fixtures/finalReview";
 import { installMediaElement } from "./fixtures/mediaElement";
 import {
   createEngineClientMock,
+  createSnapshot,
   createSummary,
   getLineupId,
   MATCH_ID,
@@ -180,9 +181,13 @@ describe("MatchStudioView on a desktop screen", () => {
     client.getDraft.mockResolvedValue(
       createDraft({ events: createGoalPair(5, 100) }),
     );
+    const { teams } = createSnapshot();
     const publish = vi
       .spyOn(studioBackendService, "publishMatchStudio")
-      .mockResolvedValue({ matchId: MATCH_ID });
+      .mockResolvedValue({
+        matchId: MATCH_ID,
+        publishedTeamIds: [teams.home.id, teams.guest.id],
+      });
     const getView = await renderView();
     await clickButtonAndSettle("Open Lions vs Sharks");
     await act(async () => clickText(/^4\. Final Review/));

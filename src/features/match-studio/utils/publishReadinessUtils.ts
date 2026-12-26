@@ -58,6 +58,10 @@ export interface PublishContext {
   nowMs: number;
   /** Whether a request that changes the project is running. */
   isActionPending: boolean;
+  /** Whether a newer draft than the reviewed one is on its way. */
+  isDraftLoading: boolean;
+  /** Why the newer draft could not be loaded; `null` if the reviewed one is the latest. */
+  draftError: string | null;
   isProjectDirty: boolean;
   /** Protocol events whose player was not in the water. */
   substitutionWarningCount: number;
@@ -204,6 +208,17 @@ const checkJobs: Check = ({ project, isActionPending }) =>
     "The project is being processed. Wait until that has finished.",
   );
 
+/** The previous draft can still be looked at, but its events are outdated. */
+const checkDraft: Check = ({ isDraftLoading, draftError }) => {
+  if (isDraftLoading) {
+    return [{ message: "A new draft is being loaded. Wait until it is shown." }];
+  }
+  return reportIf(
+    draftError !== null,
+    `The latest draft could not be loaded, so the events may be outdated: ${draftError} Retry that at the top of this step.`,
+  );
+};
+
 /** A team that was never analyzed would lose all of its data in TTA. */
 const checkAnalyzedTeams: Check = ({ teams, draft }) => {
   const analyzedSides = getBoardSides(draft);
@@ -284,6 +299,7 @@ const checkForm: Check = ({ matchFields }) =>
 
 const BLOCKER_CHECKS: readonly Check[] = [
   checkJobs,
+  checkDraft,
   checkAnalyzedTeams,
   checkPlayers,
   checkLineups,
