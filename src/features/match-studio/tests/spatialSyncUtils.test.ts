@@ -116,6 +116,43 @@ describe("partner of an event", () => {
     expect(findSpatialPartner([steal, turnover], steal)).toBe(turnover);
   });
 
+  it("is only found by time if both are the closest to each other", () => {
+    const laterSteal = createDraftEvent(IDS.steal, "home", 6, 101);
+    const turnover = createTurnover(101);
+    const events = [steal, laterSteal, turnover];
+
+    expect(findSpatialPartner(events, steal)).toBeNull();
+    expect(findSpatialPartner(events, laterSteal)).toBe(turnover);
+    expect(findSpatialPartner(events, turnover)).toBe(laterSteal);
+  });
+
+  it("does not depend on the order of the list if two are equally close", () => {
+    const turnover = createTurnover(101);
+    const laterSteal = createDraftEvent(IDS.steal, "home", 6, 102);
+    const twinSteal = { ...steal, id: `${steal.id}-twin` };
+
+    for (const events of [
+      [twinSteal, laterSteal, steal, turnover],
+      [turnover, steal, laterSteal, twinSteal],
+    ]) {
+      // The earlier one wins, and then the first id.
+      expect(findSpatialPartner(events, turnover)).toBe(steal);
+      expect(findSpatialPartner(events, steal)).toBe(turnover);
+      expect(findSpatialPartner(events, laterSteal)).toBeNull();
+      expect(findSpatialPartner(events, twinSteal)).toBeNull();
+    }
+  });
+
+  it("stays the linked one if an event without a link is closer", () => {
+    const turnover = createTurnover(101, { mirroredEventId: steal.id });
+    const closerSteal = createDraftEvent(IDS.steal, "home", 6, 101);
+    const events = [closerSteal, steal, turnover];
+
+    expect(findSpatialPartner(events, turnover)).toBe(steal);
+    expect(findSpatialPartner(events, steal)).toBe(turnover);
+    expect(findSpatialPartner(events, closerSteal)).toBeNull();
+  });
+
   it("is only looked up by time for steals and turnovers with a time", () => {
     const unseen = { ...steal, videoTimeSec: null };
     const exclusion = createDraftEvent(IDS.exclusion, "home", 4, 100);
@@ -242,6 +279,44 @@ describe("placeEvent", () => {
     expect(getPlaces(placed)).toEqual([
       [30, 40],
       [70, 60],
+    ]);
+  });
+
+  it("keeps a steal and its turnover together when another steal is placed", () => {
+    const early = createDraftEvent(IDS.steal, "home", 4, 100);
+    const late = createDraftEvent(IDS.steal, "home", 6, 101);
+    const turnover = createDraftEvent(IDS.turnover, "guest", 5, 101);
+    const place = (
+      current: ReviewContent,
+      { id }: StudioDraftEvent,
+      x: number,
+      y: number,
+    ) => {
+      const event = current.events.find((item) => item.id === id);
+      if (!event) throw new Error("The event is missing.");
+      const partner = findSpatialPartner(current.events, event);
+      return placeEvent(current, event, assignLocation(x, y), partner);
+    };
+    const start = { ...content, events: [early, late, turnover] };
+
+    const paired = place(start, late, 30, 40);
+    expect(getPlaces(paired)).toEqual([
+      [null, null],
+      [30, 40],
+      [70, 60],
+    ]);
+    const withEarly = place(paired, early, 10, 20);
+    expect(getPlaces(withEarly)).toEqual([
+      [10, 20],
+      [30, 40],
+      [70, 60],
+    ]);
+    const moved = place(withEarly, turnover, 55, 45);
+
+    expect(getPlaces(moved)).toEqual([
+      [10, 20],
+      [45, 55],
+      [55, 45],
     ]);
   });
 

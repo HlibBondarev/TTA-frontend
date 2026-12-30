@@ -3,6 +3,7 @@ import type { PublishMatchStudioResponse } from "../../../services/studioBackend
 import { MatchReportModal } from "../../matches/components/MatchReportModal";
 import { useStudioDialog } from "../hooks/studioConfirmContext";
 import type { FinalReview } from "../hooks/useFinalReview";
+import { useLiveValue } from "../hooks/useLiveValue";
 import { usePublishReadiness, type DraftStatus } from "../hooks/useMatchPublish";
 import type { ReviewEditor } from "../hooks/useReviewEdits";
 import type { UseStudioProjectResult } from "../hooks/useStudioProject";
@@ -283,6 +284,7 @@ export const PublishPanel: React.FC<PublishPanelProps> = ({
 }) => {
   const { draft, matchFields, defaultMatchFields } = review;
   const openDialog = useStudioDialog();
+  const isReviewStored = useLiveValue(editor.isStored);
   const { blockers, warnings } = usePublishReadiness(
     review,
     project,
@@ -318,7 +320,7 @@ export const PublishPanel: React.FC<PublishPanelProps> = ({
         project={project}
         request={request}
         warnings={warnings}
-        isReviewStored={editor.isStored}
+        isReviewStored={isReviewStored}
         onPublished={showResult}
         onClose={close}
       />

@@ -58,6 +58,7 @@ const publishMatchStudio = vi.mocked(studioBackendService.publishMatchStudio);
 const UNPUBLISHED = "Unpublished edits";
 const NO_UNPUBLISHED = "No unpublished edits";
 const REPORTS = "View Match Reports";
+const REVIEW_ITEM = `tta-match-studio-review:${PROJECT_ID}`;
 
 const RESPONSE: PublishMatchStudioResponse = {
   matchId: MATCH_ID,
@@ -420,6 +421,30 @@ describe("publishing a match", () => {
   describe("with an expired sign-in", () => {
     const EXPIRED = new ApiError("API Request failed: 401", 401);
     const getAlert = () => within(getDialog()).getByRole("alert");
+    /** Another tab stores other edits; the browser reports that to this one. */
+    const changeInAnotherTab = () => {
+      const ownRecord: object = JSON.parse(
+        localStorage.getItem(REVIEW_ITEM) ?? "{}",
+      );
+      localStorage.setItem(
+        REVIEW_ITEM,
+        JSON.stringify({ ...ownRecord, writeToken: "another-tab" }),
+      );
+      act(() => {
+        globalThis.dispatchEvent(
+          new StorageEvent("storage", { key: REVIEW_ITEM }),
+        );
+      });
+    };
+    /** The notice must neither calm the reviewer nor promise a way that may not work. */
+    const expectUnsavedNotice = () => {
+      expect(getAlert()).toHaveTextContent(
+        /Nothing was published, and this browser does not hold the final review edits of this tab\. Do not reload or close this tab while you still need them: reloading to sign in again discards these unsaved edits\./,
+      );
+      expect(getAlert()).not.toHaveTextContent(
+        /saved in this browser|Reload this page|come back here|once more/,
+      );
+    };
 
     it("tells how to sign in again, and that the edits are safe", async () => {
       publishMatchStudio.mockRejectedValueOnce(EXPIRED);
@@ -431,7 +456,7 @@ describe("publishing a match", () => {
         /^Your TTA sign-in has expired \(401\)\./,
       );
       expect(getAlert()).toHaveTextContent(
-        /edits are safely saved in this browser \(localStorage\)\. Reload this page or open TTA in a new tab/,
+        /edits are safely saved in this browser \(localStorage\)\. Reload this page to sign in again, or open TTA in a new tab, sign in and open this project there\. Then choose "Replace and Publish" once more\.$/,
       );
       // Neither the raw message nor the doubt about the result helps here.
       expect(getDialog()).not.toHaveTextContent("API Request failed");
@@ -454,10 +479,34 @@ describe("publishing a match", () => {
 
       await publishMatch();
 
-      expect(getAlert()).toHaveTextContent(
-        /could not save your final review edits\. Do not reload or close this tab.*Sign in to TTA in a new tab, then come back here and choose "Replace and Publish" once more\.$/,
-      );
-      expect(getAlert()).not.toHaveTextContent("safely saved");
+      expectUnsavedNotice();
+    });
+
+    it("notices that another tab has replaced the edits while it was open", async () => {
+      publishMatchStudio.mockRejectedValue(EXPIRED);
+      await renderReadyReview();
+      clickText(PUBLISH);
+
+      changeInAnotherTab();
+      await confirmPublish();
+
+      expectUnsavedNotice();
+    });
+
+    it("corrects its notice when another tab replaces the edits later", async () => {
+      publishMatchStudio.mockRejectedValue(EXPIRED);
+      await renderReadyReview();
+      await publishMatch();
+      expect(getAlert()).toHaveTextContent("safely saved");
+
+      changeInAnotherTab();
+
+      expectUnsavedNotice();
+      // The dialog still publishes what it was opened with.
+      await confirmPublish();
+      const [[, firstRequest], [, secondRequest]] =
+        publishMatchStudio.mock.calls;
+      expect(secondRequest).toBe(firstRequest);
     });
 
     it("gives way to the reason of the next failure", async () => {
@@ -475,25 +524,24 @@ describe("publishing a match", () => {
   });
 
   it("keeps what another tab has stored while TTA was answering", async () => {
-    const reviewItem = `tta-match-studio-review:${PROJECT_ID}`;
     let foreignItem = "";
     publishMatchStudio.mockImplementation(() => {
       const ownRecord: object = JSON.parse(
-        localStorage.getItem(reviewItem) ?? "{}",
+        localStorage.getItem(REVIEW_ITEM) ?? "{}",
       );
       foreignItem = JSON.stringify({
         ...ownRecord,
         writeToken: "another-tab",
         matchFields: { temperature: "30" },
       });
-      localStorage.setItem(reviewItem, foreignItem);
+      localStorage.setItem(REVIEW_ITEM, foreignItem);
       return Promise.resolve(RESPONSE);
     });
     await renderReadyReview();
 
     await publishMatch();
 
-    expect(localStorage.getItem(reviewItem)).toBe(foreignItem);
+    expect(localStorage.getItem(REVIEW_ITEM)).toBe(foreignItem);
     expect(screen.getByText(/^Published for/)).toBeInTheDocument();
     expect(
       screen.getByText(/^Another tab updated this review\./),

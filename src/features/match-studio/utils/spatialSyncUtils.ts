@@ -64,8 +64,20 @@ const isPair = (
 
 // ------------------------------------------------------------------ partner
 
-/** Finds the steal of a turnover, or the turnover of a steal, by its time. */
-const findPossessionPartner = (
+/** The event of the other team to which an event is linked. */
+const findLinkedPartner = (
+  events: readonly StudioDraftEvent[],
+  { mirroredEventId, teamSide }: StudioDraftEvent,
+): StudioDraftEvent | null =>
+  events.find(
+    (event) => event.id === mirroredEventId && event.teamSide !== teamSide,
+  ) ?? null;
+
+/**
+ * Finds the turnover that is the closest one to a steal, or the other way round. If two are equally
+ * close, it is the earlier one and then the one with the first id, whatever the order of the list.
+ */
+const findClosestCounterpart = (
   events: readonly StudioDraftEvent[],
   { id, eventDefinitionId, teamSide, periodNumber, videoTimeSec }: StudioDraftEvent,
 ): StudioDraftEvent | null => {
@@ -84,8 +96,29 @@ const findPossessionPartner = (
         (event.mirroredEventId === null || event.mirroredEventId === id) &&
         getDistanceSec(event) <= ONE_MOMENT_SEC,
     )
-    .toSorted((a, b) => getDistanceSec(a) - getDistanceSec(b));
+    .toSorted(
+      (a, b) =>
+        getDistanceSec(a) - getDistanceSec(b) ||
+        (a.videoTimeSec ?? 0) - (b.videoTimeSec ?? 0) ||
+        a.id.localeCompare(b.id),
+    );
   return closest ?? null;
+};
+
+/**
+ * Finds the steal of a turnover, or the turnover of a steal, by its time. Both have to choose each
+ * other: a turnover that belongs to a closer steal must not move together with another one.
+ */
+const findPossessionPartner = (
+  events: readonly StudioDraftEvent[],
+  event: StudioDraftEvent,
+): StudioDraftEvent | null => {
+  const candidate = findClosestCounterpart(events, event);
+  if (!candidate) return null;
+  const choice =
+    findLinkedPartner(events, candidate) ??
+    findClosestCounterpart(events, candidate);
+  return choice?.id === event.id ? candidate : null;
 };
 
 /** Finds the event of the other team that belongs to the same action. */
@@ -93,10 +126,7 @@ export const findSpatialPartner = (
   events: readonly StudioDraftEvent[],
   event: StudioDraftEvent,
 ): StudioDraftEvent | null =>
-  events.find(
-    ({ id, teamSide }) =>
-      id === event.mirroredEventId && teamSide !== event.teamSide,
-  ) ?? findPossessionPartner(events, event);
+  findLinkedPartner(events, event) ?? findPossessionPartner(events, event);
 
 // ------------------------------------------------------------------ changes
 

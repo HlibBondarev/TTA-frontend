@@ -10,6 +10,8 @@ const IDLE_HINTS = {
     "Select the corner where substitutes enter the water and save it, so that one click enlarges it from then on.",
 } as const;
 
+const CLEAR_LABEL = "Clear Re-entry Box";
+
 /** Original video beside the boards. It only takes a few lines until something is enlarged. */
 export const ReentryLoupePanel: React.FC<{ reentry: ReentryLoupe }> = ({
   reentry,
@@ -33,7 +35,7 @@ export const ReentryLoupePanel: React.FC<{ reentry: ReentryLoupe }> = ({
           Save as Re-entry Box
         </StudioButton>
         {preset.box && (
-          <StudioButton onClick={removePreset}>Clear Re-entry Box</StudioButton>
+          <StudioButton onClick={removePreset}>{CLEAR_LABEL}</StudioButton>
         )}
         {loupe.region && (
           <StudioButton title="Closes the enlarged area" onClick={loupe.clear}>
@@ -41,10 +43,15 @@ export const ReentryLoupePanel: React.FC<{ reentry: ReentryLoupe }> = ({
           </StudioButton>
         )}
       </LoupeToolbar>
-      {!preset.isStored && (
+      {!preset.isStored && !preset.isRemovalFailed && (
         <StudioNotice tone="warning">
           This browser cannot store the re-entry box, so it is lost when you
           close or reload the page.
+        </StudioNotice>
+      )}
+      {preset.isRemovalFailed && (
+        <StudioNotice tone="warning">
+          {`This browser could not remove the stored re-entry box, so it may come back after a reload. Choose "${CLEAR_LABEL}" to try again.`}
         </StudioNotice>
       )}
       <LoupeViewer

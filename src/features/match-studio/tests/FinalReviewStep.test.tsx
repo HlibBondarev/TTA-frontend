@@ -1128,6 +1128,25 @@ describe("final review: paired events", () => {
     expect(screen.getByText(UNDO)).toBeDisabled();
   });
 
+  it("are announced politely when another event or map is chosen", async () => {
+    await openMaps(/ Goal Lions/);
+    const status = within(getPanel("Spatial Maps")).getByRole("status");
+    expect(status).toHaveTextContent(/^Goal Conceded #1 .*mirrored position/);
+    expect(status).toHaveAttribute("aria-live", "polite");
+    // The checkbox still has it as its description.
+    expect(screen.getByLabelText(SYNC)).toHaveAccessibleDescription(
+      status.textContent,
+    );
+
+    showGoalMap();
+    expect(status).toHaveTextContent(/is no shot in this match/);
+    selectRow(/Steal Lions/);
+
+    // A live region only announces changes of an element that stays.
+    expect(status).toBeInTheDocument();
+    expect(status).toHaveTextContent("The other team has no paired event.");
+  });
+
   it("are placed alone if the reviewer wants that", async () => {
     await openMaps(/ Goal Lions/);
 

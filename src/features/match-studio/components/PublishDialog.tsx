@@ -1,9 +1,10 @@
-import React from "react";
+import React, { useSyncExternalStore } from "react";
 import type {
   PublishMatchStudioRequest,
   PublishMatchStudioResponse,
 } from "../../../services/studioBackendService";
 import { ModalDialog } from "../../matches/components/ModalDialog";
+import type { LiveValue } from "../hooks/useLiveValue";
 import { useMatchPublish } from "../hooks/useMatchPublish";
 import type { StudioProject } from "../types/studioEngineTypes";
 import type { PublishIssue } from "../utils/publishReadinessUtils";
@@ -53,23 +54,28 @@ interface SessionExpiredNoticeProps {
   isReviewStored: boolean;
 }
 
-/** Tells how to sign in again without losing the review. */
+/**
+ * Tells how to sign in again without losing the review. The sign-in is kept in the memory of a tab,
+ * so another tab cannot be relied on to renew the one of this tab.
+ */
 const SessionExpiredNotice: React.FC<SessionExpiredNoticeProps> = ({
   isReviewStored,
 }) => (
   <StudioNotice tone="error">
     <strong className="block">Your TTA sign-in has expired (401).</strong>
     {isReviewStored
-      ? `Nothing was published. All your final review edits are safely saved in this browser (localStorage). Reload this page or open TTA in a new tab, sign in again, open this project and choose "${CONFIRM_LABEL}" once more.`
-      : `Nothing was published, and this browser could not save your final review edits. Do not reload or close this tab, or they are lost. Sign in to TTA in a new tab, then come back here and choose "${CONFIRM_LABEL}" once more.`}
+      ? `Nothing was published. All your final review edits are safely saved in this browser (localStorage). Reload this page to sign in again, or open TTA in a new tab, sign in and open this project there. Then choose "${CONFIRM_LABEL}" once more.`
+      : "Nothing was published, and this browser does not hold the final review edits of this tab. Do not reload or close this tab while you still need them: reloading to sign in again discards these unsaved edits. Signing in in another tab may not renew the sign-in of this one."}
   </StudioNotice>
 );
 
-export interface PublishDialogProps extends SessionExpiredNoticeProps {
+export interface PublishDialogProps {
   project: StudioProject;
   request: PublishMatchStudioRequest;
   /** Things that may be wrong but do not prevent publishing. */
   warnings: readonly PublishIssue[];
+  /** `ReviewEditor.isStored`, which another tab can change while the dialog is open. */
+  isReviewStored: LiveValue<boolean>;
   onPublished: (response: PublishMatchStudioResponse) => void;
   onClose: () => void;
 }
@@ -86,6 +92,10 @@ export const PublishDialog: React.FC<PublishDialogProps> = ({
   const teamNames = getPublishedTeams(project)
     .map(({ name }) => name)
     .join(" and ");
+  const isStoredNow = useSyncExternalStore(
+    isReviewStored.subscribe,
+    isReviewStored.getSnapshot,
+  );
   const { isPublishing, errorMessages, isSessionExpired, publish } =
     useMatchPublish(project.matchId, request, (response) => {
       onPublished(response);
@@ -128,7 +138,7 @@ export const PublishDialog: React.FC<PublishDialogProps> = ({
           </ul>
         )}
         {isSessionExpired && (
-          <SessionExpiredNotice isReviewStored={isReviewStored} />
+          <SessionExpiredNotice isReviewStored={isStoredNow} />
         )}
         {errorMessages.length > 0 && (
           <StudioNotice tone="error">{errorMessages.join(" ")}</StudioNotice>

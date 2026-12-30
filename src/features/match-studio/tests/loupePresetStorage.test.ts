@@ -21,7 +21,7 @@ describe("re-entry box", () => {
 
     expect(loadReentryBox(PROJECT_ID)).toEqual(BOX);
     expect(loadReentryBox("another-project")).toBeNull();
-    clearReentryBox(PROJECT_ID);
+    expect(clearReentryBox(PROJECT_ID)).toBe(true);
     expect(loadReentryBox(PROJECT_ID)).toBeNull();
     expect(localStorage).toHaveLength(0);
   });
@@ -81,6 +81,20 @@ describe("re-entry box", () => {
 
     expect(loadReentryBox(PROJECT_ID)).toBeNull();
     expect(saveReentryBox(PROJECT_ID, BOX)).toBe(false);
-    expect(() => clearReentryBox(PROJECT_ID)).not.toThrow();
+    expect(clearReentryBox(PROJECT_ID)).toBe(false);
+  });
+
+  it("tells that a box could not be removed, which is still stored then", () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    saveReentryBox(PROJECT_ID, BOX);
+    vi.spyOn(Storage.prototype, "removeItem").mockImplementationOnce(() => {
+      throw new DOMException("Blocked", "SecurityError");
+    });
+
+    expect(clearReentryBox(PROJECT_ID)).toBe(false);
+    expect(loadReentryBox(PROJECT_ID)).toEqual(BOX);
+    expect(clearReentryBox(PROJECT_ID)).toBe(true);
+
+    expect(loadReentryBox(PROJECT_ID)).toBeNull();
   });
 });

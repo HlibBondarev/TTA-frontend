@@ -982,6 +982,96 @@ describe("Loupe of the substitutions", () => {
     expect(screen.queryByText(/cannot store/)).not.toBeInTheDocument();
   });
 
+  it("can store the same box again after a failure", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    await renderWorkspace(withStarters());
+    await selectMiddle();
+    vi.spyOn(Storage.prototype, "setItem").mockImplementationOnce(() => {
+      throw new DOMException("Full", "QuotaExceededError");
+    });
+    clickText(SAVE);
+    expect(screen.getByText(/cannot store the re-entry box/)).toBeVisible();
+    expect(localStorage.getItem(ITEM)).toBeNull();
+    expect(screen.getByText(SAVE)).toBeEnabled();
+
+    clickText(SAVE);
+
+    expect(JSON.parse(localStorage.getItem(ITEM) ?? "null")).toEqual({
+      x: 0.4,
+      y: 0.4,
+      w: 0.2,
+      h: 0.2,
+    });
+    expect(screen.queryByText(/cannot store/)).not.toBeInTheDocument();
+    // There is nothing left to store.
+    expect(screen.getByText(SAVE)).toBeDisabled();
+  });
+
+  it("warns until the stored box could be removed", async () => {
+    const WARNING =
+      /could not remove the stored re-entry box, so it may come back after a reload/;
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    localStorage.setItem(ITEM, JSON.stringify(BOX));
+    await renderWorkspace(withStarters());
+    const removeItem = vi
+      .spyOn(Storage.prototype, "removeItem")
+      .mockImplementation(() => {
+        throw new DOMException("Blocked", "SecurityError");
+      });
+
+    clickText(CLEAR_BOX);
+    expect(screen.getByText(WARNING)).toBeVisible();
+    clickText(CLEAR_BOX);
+    expect(screen.getByText(WARNING)).toBeVisible();
+    expect(removeItem).toHaveBeenCalledTimes(2);
+    expect(localStorage.getItem(ITEM)).toBe(JSON.stringify(BOX));
+    // The box is still there, so it can still be used.
+    expect(screen.getByText(ZOOM)).toBeEnabled();
+    removeItem.mockRestore();
+    clickText(CLEAR_BOX);
+
+    expect(localStorage.getItem(ITEM)).toBeNull();
+    expect(screen.queryByText(WARNING)).not.toBeInTheDocument();
+    expect(screen.queryByText(CLEAR_BOX)).not.toBeInTheDocument();
+    expect(screen.getByText(ZOOM)).toBeDisabled();
+  });
+
+  it("does not call a box lost that may come back", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    localStorage.setItem(ITEM, JSON.stringify(BOX));
+    await renderWorkspace(withStarters());
+    await selectMiddle();
+    const refuse = () => {
+      throw new DOMException("Blocked", "SecurityError");
+    };
+    vi.spyOn(Storage.prototype, "setItem").mockImplementation(refuse);
+    vi.spyOn(Storage.prototype, "removeItem").mockImplementation(refuse);
+    clickText(SAVE);
+    expect(screen.getByText(/cannot store the re-entry box/)).toBeVisible();
+
+    clickText(CLEAR_BOX);
+
+    expect(screen.getByText(/could not remove the stored/)).toBeVisible();
+    expect(screen.queryByText(/cannot store/)).not.toBeInTheDocument();
+  });
+
+  it("forgets a failed removal once another box is stored", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    localStorage.setItem(ITEM, JSON.stringify(BOX));
+    await renderWorkspace(withStarters());
+    vi.spyOn(Storage.prototype, "removeItem").mockImplementationOnce(() => {
+      throw new DOMException("Blocked", "SecurityError");
+    });
+    clickText(CLEAR_BOX);
+    expect(screen.getByText(/could not remove the stored/)).toBeVisible();
+    await selectMiddle();
+
+    clickText(SAVE);
+
+    expect(screen.queryByText(/could not remove/)).not.toBeInTheDocument();
+    expect(localStorage.getItem(ITEM)).toContain('"x":0.4');
+  });
+
   it("stops selecting with Escape before it forgets the player", async () => {
     await renderWorkspace(withStarters());
     clickCaps(4);

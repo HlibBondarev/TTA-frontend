@@ -59,6 +59,10 @@ export const saveReentryBox = (
   );
 };
 
-export const clearReentryBox = (projectId: string): void => {
+/**
+ * Removes the box of a project.
+ *
+ * @returns Whether it is gone; otherwise it may come back after a reload of the page.
+ */
+export const clearReentryBox = (projectId: string): boolean =>
   writeItem("localStorage", getItemName(projectId), "");
-};

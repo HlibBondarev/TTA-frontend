@@ -43,7 +43,12 @@ const PairSync: React.FC<PairSyncProps> = ({ status, isEnabled, onChange }) => {
         />
         <label htmlFor={inputId}>Sync paired event</label>
       </span>
-      <span id={statusId} className="text-[11px] text-gray-400">
+      <span
+        id={statusId}
+        role="status"
+        aria-live="polite"
+        className="text-[11px] text-gray-400"
+      >
         {status}
       </span>
     </div>
