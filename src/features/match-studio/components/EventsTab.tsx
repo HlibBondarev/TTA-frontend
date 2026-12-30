@@ -5,7 +5,7 @@ import type {
   StudioSnapshot,
   TeamSide,
 } from "../types/studioEngineTypes";
-import { getEventLabel } from "../utils/eventDefinitionIds";
+import type { EventLabeler } from "../utils/eventDefinitionRules";
 import { SIDE_LABELS } from "../utils/lineupUtils";
 import { REVIEW_REASONS } from "../utils/reviewEditUtils";
 import type { ReviewStatusFilter } from "../utils/reviewTimelineUtils";
@@ -110,6 +110,7 @@ interface EventRowProps {
   event: StudioDraftEvent;
   teamName: string;
   isSelected: boolean;
+  labelEvent: EventLabeler;
   onSelect: (eventId: string) => void;
 }
 
@@ -117,6 +118,7 @@ const EventRowView: React.FC<EventRowProps> = ({
   event,
   teamName,
   isSelected,
+  labelEvent,
   onSelect,
 }) => {
   const rowRef = useRef<HTMLButtonElement>(null);
@@ -143,9 +145,7 @@ const EventRowView: React.FC<EventRowProps> = ({
         ) : (
           <CapNumber capColor={capColor} capNumber={resolvedCapNumber} />
         )}{" "}
-        <span className="font-bold">
-          {getEventLabel(event.eventDefinitionId, event.eventName)}
-        </span>{" "}
+        <span className="font-bold">{labelEvent(event)}</span>{" "}
         <span className="text-gray-400">{teamName}</span>{" "}
         <EventBadges event={event} />
       </button>
@@ -155,7 +155,8 @@ const EventRowView: React.FC<EventRowProps> = ({
 
 const EventRow = memo(EventRowView);
 
-interface EventListProps extends Pick<EventRowProps, "onSelect"> {
+interface EventListProps
+  extends Pick<EventRowProps, "labelEvent" | "onSelect"> {
   rows: readonly StudioDraftEvent[];
   selectedId: string | undefined;
   teams: StudioSnapshot["teams"];
@@ -165,6 +166,7 @@ const EventListView: React.FC<EventListProps> = ({
   rows,
   selectedId,
   teams,
+  labelEvent,
   onSelect,
 }) => (
   // Low enough to leave room for the selected event beside the video.
@@ -175,6 +177,7 @@ const EventListView: React.FC<EventListProps> = ({
         event={event}
         teamName={teams[event.teamSide].name}
         isSelected={event.id === selectedId}
+        labelEvent={labelEvent}
         onSelect={onSelect}
       />
     ))}
@@ -195,12 +198,16 @@ const useStableSelect = (
   return useCallback((eventId) => latestRef.current(eventId), []);
 };
 
-export interface EventsTabProps extends FilterBarProps {
-  teams: StudioSnapshot["teams"];
-}
+export interface EventsTabProps
+  extends FilterBarProps,
+    Pick<EventListProps, "teams" | "labelEvent"> {}
 
 /** Events of both teams in match order. */
-export const EventsTab: React.FC<EventsTabProps> = ({ teams, ...filterBar }) => {
+export const EventsTab: React.FC<EventsTabProps> = ({
+  teams,
+  labelEvent,
+  ...filterBar
+}) => {
   const { rows, events, selected, select } = filterBar.selection;
   const onSelect = useStableSelect(select);
   return (
@@ -216,6 +223,7 @@ export const EventsTab: React.FC<EventsTabProps> = ({ teams, ...filterBar }) => 
           rows={rows}
           selectedId={selected?.id}
           teams={teams}
+          labelEvent={labelEvent}
           onSelect={onSelect}
         />
       )}

@@ -8,7 +8,6 @@ import type {
   StudioProject,
   TeamSide,
 } from "../types/studioEngineTypes";
-import { WATER_POLO_EVENT_IDS as IDS } from "../utils/eventDefinitionIds";
 import { setGoalkeeper } from "../utils/lineupUtils";
 import type { StudioProjectEdits } from "../utils/projectEditUtils";
 import {
@@ -41,6 +40,7 @@ import {
   getCap,
   getPanel,
 } from "./fixtures/studioInteractions";
+import { WATER_POLO_EVENT_IDS as IDS } from "./fixtures/waterPoloCatalog";
 
 const SET_STARTERS = "Set Starting 7";
 const UNDO = "Undo Last Change";

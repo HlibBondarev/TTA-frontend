@@ -153,10 +153,14 @@ const FinalReviewWorkspace: React.FC<FinalReviewWorkspaceProps> = ({
   const [tab, setTab] = useState<ReviewTab>("events");
   const review = useFinalReview(client, project, draft, editor);
   const { playback, video, selection, evidence, sighting, timeline } = review;
+  const { labelEvent } = review;
+  const { sportConfiguration, eventDefinitionPairs } = project.studioSnapshot;
+  const pairs = eventDefinitionPairs ?? [];
   const { selected } = selection;
   const { videoRef, currentSec } = playback;
   const { region } = evidence.loupe;
-  const partner = selected && findSpatialPartner(selection.events, selected);
+  const partner =
+    selected && findSpatialPartner(selection.events, selected, pairs);
 
   useEffect(() => {
     if (!isActive) videoRef.current?.pause();
@@ -169,7 +173,7 @@ const FinalReviewWorkspace: React.FC<FinalReviewWorkspaceProps> = ({
   ) => {
     if (!selected) return;
     editor.edit(
-      `${label} · ${describeEvent(selected)}`,
+      `${label} · ${describeEvent(selected, labelEvent)}`,
       (content) => change(content, selected),
       mergeKey && `${selected.id}/${mergeKey}`,
     );
@@ -185,7 +189,7 @@ const FinalReviewWorkspace: React.FC<FinalReviewWorkspaceProps> = ({
     changeSelected(
       label,
       (content, event) =>
-        placeEvent(content, event, changes, isSynced ? partner : null),
+        placeEvent(content, event, changes, isSynced ? partner : null, pairs),
       map,
     );
   useReviewShortcuts(containerRef, {
@@ -234,7 +238,9 @@ const FinalReviewWorkspace: React.FC<FinalReviewWorkspaceProps> = ({
           <SpatialMapsPanel
             event={selected}
             partner={partner}
-            configuration={project.studioSnapshot.sportConfiguration}
+            pairs={pairs}
+            labelEvent={labelEvent}
+            configuration={sportConfiguration}
             onPlace={placeSelected}
           />
         </div>

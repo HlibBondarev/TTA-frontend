@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { StudioDraftEvent } from "../types/studioEngineTypes";
-import { WATER_POLO_EVENT_IDS as IDS } from "../utils/eventDefinitionIds";
+import { createEventLabeler } from "../utils/eventDefinitionRules";
 import {
   assignLocation,
   assignShotLocation,
@@ -11,8 +11,31 @@ import {
   findSpatialPartner,
   getPartnerChanges,
   placeEvent,
+  type SpatialSyncInput,
 } from "../utils/spatialSyncUtils";
 import { createDraftEvent, createGoalPair } from "./fixtures/draftFixtures";
+import {
+  WATER_POLO_DEFINITIONS,
+  WATER_POLO_EVENT_IDS as IDS,
+  WATER_POLO_PAIRS,
+} from "./fixtures/waterPoloCatalog";
+
+const labelEvent = createEventLabeler(WATER_POLO_DEFINITIONS);
+
+const findPartner = (
+  events: readonly StudioDraftEvent[],
+  event: StudioDraftEvent,
+) => findSpatialPartner(events, event, WATER_POLO_PAIRS);
+
+const getChanges = (
+  event: StudioDraftEvent,
+  partner: StudioDraftEvent,
+  changes: Parameters<typeof getPartnerChanges>[2],
+) => getPartnerChanges(event, partner, changes, WATER_POLO_PAIRS);
+
+const describeSync = (
+  input: Omit<SpatialSyncInput, "pairs" | "labelEvent">,
+) => describeSpatialSync({ ...input, pairs: WATER_POLO_PAIRS, labelEvent });
 
 /** The same action as the home and as the guest team sees it. */
 const createPair = (
@@ -31,6 +54,7 @@ const createPair = (
 const SHOT_PAIRS: [string, string, string][] = [
   ["Goal and Goal Conceded", IDS.goal, IDS.goalConceded],
   ["Shot on Goal and Save", IDS.shotOnGoal, IDS.save],
+  ["Weak Shot on Goal and Save", IDS.weakShotOnGoal, IDS.save],
   ["Penalty Missed and Save", IDS.penaltyMissed, IDS.save],
 ];
 const OTHER_PAIRS: [string, string, string][] = [
@@ -51,21 +75,21 @@ describe("partner of an event", () => {
     const [goal, conceded] = createGoalPair(4, 100);
     const late = { ...conceded, videoTimeSec: 160 };
 
-    expect(findSpatialPartner([goal, late], goal)).toBe(late);
-    expect(findSpatialPartner([goal, late], late)).toBe(goal);
+    expect(findPartner([goal, late], goal)).toBe(late);
+    expect(findPartner([goal, late], late)).toBe(goal);
   });
 
   it("is never an event of the same team", () => {
     const [goal, conceded] = createGoalPair(4, 100);
     const wrong: StudioDraftEvent = { ...conceded, teamSide: "home" };
 
-    expect(findSpatialPartner([goal, wrong], goal)).toBeNull();
+    expect(findPartner([goal, wrong], goal)).toBeNull();
   });
 
   it("does not exist if the link leads nowhere", () => {
     const [goal] = createGoalPair(4, 100);
 
-    expect(findSpatialPartner([goal], goal)).toBeNull();
+    expect(findPartner([goal], goal)).toBeNull();
   });
 
   it("is the closest turnover of a steal, and the other way round", () => {
@@ -73,8 +97,8 @@ describe("partner of an event", () => {
     const close = createTurnover(101);
     const events = [far, steal, close];
 
-    expect(findSpatialPartner(events, steal)).toBe(close);
-    expect(findSpatialPartner(events, close)).toBe(steal);
+    expect(findPartner(events, steal)).toBe(close);
+    expect(findPartner(events, close)).toBe(steal);
   });
 
   it("prefers a link to a closer moment", () => {
@@ -82,7 +106,7 @@ describe("partner of an event", () => {
     const linked = createTurnover(101.5, { mirroredEventId: steal.id });
     const linkedSteal = { ...steal, mirroredEventId: linked.id };
 
-    expect(findSpatialPartner([linkedSteal, close, linked], linkedSteal)).toBe(
+    expect(findPartner([linkedSteal, close, linked], linkedSteal)).toBe(
       linked,
     );
   });
@@ -95,7 +119,7 @@ describe("partner of an event", () => {
   ])("is at most two seconds away: %d (%s)", (videoTimeSec, isPartner) => {
     const turnover = createTurnover(videoTimeSec);
 
-    expect(findSpatialPartner([steal, turnover], steal)).toBe(
+    expect(findPartner([steal, turnover], steal)).toBe(
       isPartner ? turnover : null,
     );
   });
@@ -107,13 +131,13 @@ describe("partner of an event", () => {
     ["that has another partner", createTurnover(100, { mirroredEventId: "x" })],
     ["with another meaning", createDraftEvent(IDS.badPass, "guest", 5, 100)],
   ])("is no turnover %s", (_name, event) => {
-    expect(findSpatialPartner([steal, event], steal)).toBeNull();
+    expect(findPartner([steal, event], steal)).toBeNull();
   });
 
   it("is a turnover that is linked back to the steal", () => {
     const turnover = createTurnover(101, { mirroredEventId: steal.id });
 
-    expect(findSpatialPartner([steal, turnover], steal)).toBe(turnover);
+    expect(findPartner([steal, turnover], steal)).toBe(turnover);
   });
 
   it("is only found by time if both are the closest to each other", () => {
@@ -121,9 +145,9 @@ describe("partner of an event", () => {
     const turnover = createTurnover(101);
     const events = [steal, laterSteal, turnover];
 
-    expect(findSpatialPartner(events, steal)).toBeNull();
-    expect(findSpatialPartner(events, laterSteal)).toBe(turnover);
-    expect(findSpatialPartner(events, turnover)).toBe(laterSteal);
+    expect(findPartner(events, steal)).toBeNull();
+    expect(findPartner(events, laterSteal)).toBe(turnover);
+    expect(findPartner(events, turnover)).toBe(laterSteal);
   });
 
   it("does not depend on the order of the list if two are equally close", () => {
@@ -136,10 +160,10 @@ describe("partner of an event", () => {
       [turnover, steal, laterSteal, twinSteal],
     ]) {
       // The earlier one wins, and then the first id.
-      expect(findSpatialPartner(events, turnover)).toBe(steal);
-      expect(findSpatialPartner(events, steal)).toBe(turnover);
-      expect(findSpatialPartner(events, laterSteal)).toBeNull();
-      expect(findSpatialPartner(events, twinSteal)).toBeNull();
+      expect(findPartner(events, turnover)).toBe(steal);
+      expect(findPartner(events, steal)).toBe(turnover);
+      expect(findPartner(events, laterSteal)).toBeNull();
+      expect(findPartner(events, twinSteal)).toBeNull();
     }
   });
 
@@ -148,9 +172,9 @@ describe("partner of an event", () => {
     const closerSteal = createDraftEvent(IDS.steal, "home", 6, 101);
     const events = [closerSteal, steal, turnover];
 
-    expect(findSpatialPartner(events, turnover)).toBe(steal);
-    expect(findSpatialPartner(events, steal)).toBe(turnover);
-    expect(findSpatialPartner(events, closerSteal)).toBeNull();
+    expect(findPartner(events, turnover)).toBe(steal);
+    expect(findPartner(events, steal)).toBe(turnover);
+    expect(findPartner(events, closerSteal)).toBeNull();
   });
 
   it("is only looked up by time for steals and turnovers with a time", () => {
@@ -158,8 +182,8 @@ describe("partner of an event", () => {
     const exclusion = createDraftEvent(IDS.exclusion, "home", 4, 100);
     const earned = createDraftEvent(IDS.exclusionEarned, "guest", 5, 100);
 
-    expect(findSpatialPartner([unseen, createTurnover(100)], unseen)).toBeNull();
-    expect(findSpatialPartner([exclusion, earned], exclusion)).toBeNull();
+    expect(findPartner([unseen, createTurnover(100)], unseen)).toBeNull();
+    expect(findPartner([exclusion, earned], exclusion)).toBeNull();
   });
 });
 
@@ -171,15 +195,15 @@ describe("place of the partner on the field", () => {
       const changes = assignLocation(30, 12.5);
       const mirrored = { locationX: 70, locationY: 87.5 };
 
-      expect(getPartnerChanges(home, guest, changes)).toEqual(mirrored);
-      expect(getPartnerChanges(guest, home, changes)).toEqual(mirrored);
+      expect(getChanges(home, guest, changes)).toEqual(mirrored);
+      expect(getChanges(guest, home, changes)).toEqual(mirrored);
     },
   );
 
   it("is cleared together with the other one", () => {
     const [home, guest] = createPair(IDS.sprintWon, IDS.sprintLost);
 
-    expect(getPartnerChanges(home, guest, assignLocation(null, null))).toEqual({
+    expect(getChanges(home, guest, assignLocation(null, null))).toEqual({
       locationX: null,
       locationY: null,
     });
@@ -190,7 +214,7 @@ describe("place of the partner on the field", () => {
     const wrong: number[] = [];
     for (let hundredths = 0; hundredths <= 10_000; hundredths += 1) {
       const value = hundredths / 100;
-      const { locationX, locationY } = getPartnerChanges(
+      const { locationX, locationY } = getChanges(
         home,
         guest,
         assignLocation(value, 100 - value),
@@ -207,7 +231,7 @@ describe("place of the partner on the field", () => {
     const [home, guest] = createPair(IDS.goal, IDS.goalConceded);
 
     expect(
-      getPartnerChanges(home, guest, { locationX: 33.33333, locationY: 120 }),
+      getChanges(home, guest, { locationX: 33.33333, locationY: 120 }),
     ).toEqual({ locationX: 66.67, locationY: 0 });
   });
 
@@ -219,8 +243,8 @@ describe("place of the partner on the field", () => {
     const [home, guest] = createPair(homeId, guestId, { isShot: true });
     const changes = { ...assignLocation(30, 40), ...assignShotLocation(1, 2) };
 
-    expect(getPartnerChanges(home, guest, changes)).toEqual({});
-    expect(getPartnerChanges(guest, home, changes)).toEqual({});
+    expect(getChanges(home, guest, changes)).toEqual({});
+    expect(getChanges(guest, home, changes)).toEqual({});
   });
 });
 
@@ -230,14 +254,14 @@ describe("place of the partner on the shot map", () => {
     const shooter = { ...home, isShot: true };
     const changes = assignShotLocation(30, 12.5);
 
-    expect(getPartnerChanges(shooter, guest, changes)).toEqual(changes);
-    expect(getPartnerChanges(guest, shooter, changes)).toEqual(changes);
+    expect(getChanges(shooter, guest, changes)).toEqual(changes);
+    expect(getChanges(guest, shooter, changes)).toEqual(changes);
   });
 
   it.each(OTHER_PAIRS)("does not exist for %s", (_name, homeId, guestId) => {
     const [home, guest] = createPair(homeId, guestId, { isShot: true });
 
-    expect(getPartnerChanges(home, guest, assignShotLocation(1, 2))).toEqual({});
+    expect(getChanges(home, guest, assignShotLocation(1, 2))).toEqual({});
   });
 
   it("is not stored for a partner that is no shot, but can be cleared", () => {
@@ -245,14 +269,14 @@ describe("place of the partner on the shot map", () => {
     const placed = { ...save, shotLocationY: 5 };
     const cleared = assignShotLocation(null, null);
 
-    expect(getPartnerChanges(home, save, assignShotLocation(1, 2))).toEqual({});
-    expect(getPartnerChanges(home, placed, assignShotLocation(1, 2))).toEqual(
+    expect(getChanges(home, save, assignShotLocation(1, 2))).toEqual({});
+    expect(getChanges(home, placed, assignShotLocation(1, 2))).toEqual(
       {},
     );
-    expect(getPartnerChanges(home, save, cleared)).toEqual({});
-    expect(getPartnerChanges(home, placed, cleared)).toEqual(cleared);
+    expect(getChanges(home, save, cleared)).toEqual({});
+    expect(getChanges(home, placed, cleared)).toEqual(cleared);
     expect(
-      getPartnerChanges(home, { ...save, isShot: true }, cleared),
+      getChanges(home, { ...save, isShot: true }, cleared),
     ).toEqual(cleared);
   });
 });
@@ -274,7 +298,13 @@ describe("placeEvent", () => {
     events.map(({ locationX, locationY }) => [locationX, locationY]);
 
   it("places both events at once", () => {
-    const placed = placeEvent(content, goal, assignLocation(30, 40), conceded);
+    const placed = placeEvent(
+      content,
+      goal,
+      assignLocation(30, 40),
+      conceded,
+      WATER_POLO_PAIRS,
+    );
 
     expect(getPlaces(placed)).toEqual([
       [30, 40],
@@ -294,8 +324,14 @@ describe("placeEvent", () => {
     ) => {
       const event = current.events.find((item) => item.id === id);
       if (!event) throw new Error("The event is missing.");
-      const partner = findSpatialPartner(current.events, event);
-      return placeEvent(current, event, assignLocation(x, y), partner);
+      const partner = findPartner(current.events, event);
+      return placeEvent(
+        current,
+        event,
+        assignLocation(x, y),
+        partner,
+        WATER_POLO_PAIRS,
+      );
     };
     const start = { ...content, events: [early, late, turnover] };
 
@@ -320,8 +356,42 @@ describe("placeEvent", () => {
     ]);
   });
 
+  it("gives a save the place of a weak shot on both maps at once", () => {
+    const [shot, save] = createPair(IDS.weakShotOnGoal, IDS.save).map(
+      (event) => ({ ...event, isShot: true }),
+    );
+    const changes = {
+      ...assignLocation(80, 35),
+      ...assignShotLocation(62.5, 20),
+    };
+    const place = (event: StudioDraftEvent, partner: StudioDraftEvent) =>
+      placeEvent(
+        { ...content, events: [shot, save] },
+        event,
+        changes,
+        partner,
+        WATER_POLO_PAIRS,
+      ).events;
+    const mirrored = { ...changes, ...assignLocation(20, 65) };
+
+    expect(place(shot, save)).toEqual([
+      { ...shot, ...changes },
+      { ...save, ...mirrored },
+    ]);
+    expect(place(save, shot)).toEqual([
+      { ...shot, ...mirrored },
+      { ...save, ...changes },
+    ]);
+  });
+
   it("leaves the other team alone without a partner", () => {
-    const placed = placeEvent(content, goal, assignLocation(30, 40), null);
+    const placed = placeEvent(
+      content,
+      goal,
+      assignLocation(30, 40),
+      null,
+      WATER_POLO_PAIRS,
+    );
 
     expect(getPlaces(placed)).toEqual([
       [30, 40],
@@ -344,26 +414,28 @@ describe("message about the partner", () => {
     ["goal", conceded, true, /is no shot in this match/],
     ["field", null, true, /^The other team has no paired event\.$/],
   ] as const)("on the %s map (%#)", (map, partner, isEnabled, expected) => {
-    expect(
-      describeSpatialSync({ map, event: goal, partner, isEnabled }),
-    ).toMatch(expected);
+    expect(describeSync({ map, event: goal, partner, isEnabled })).toMatch(
+      expected,
+    );
   });
 
-  it("says that both ends of a block stay independent", () => {
-    for (const [event, partner] of [
-      [blocked, block],
-      [block, blocked],
-      [blocked, null],
-    ] as const) {
+  it.each(["field", "goal"] as const)(
+    "says that both ends of a block stay independent on the %s map",
+    (map) => {
       expect(
-        describeSpatialSync({ map: "field", event, partner, isEnabled: true }),
-      ).toMatch(/field positions stay independent/);
-    }
-  });
+        describeSync({ map, event: blocked, partner: block, isEnabled: true }),
+      ).toBe(
+        "Field Block #5 of the other team is never synced: the positions of these two events are independent.",
+      );
+      expect(
+        describeSync({ map, event: block, partner: blocked, isEnabled: true }),
+      ).toMatch(/^Shot Blocked #4 of the other team is never synced/);
+    },
+  );
 
   it("names a partner whose place has nothing to do with the event", () => {
     expect(
-      describeSpatialSync({
+      describeSync({
         map: "field",
         event: exclusion,
         partner: steal,

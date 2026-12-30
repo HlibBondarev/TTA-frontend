@@ -14,7 +14,11 @@ import type {
   StudioProject,
   TeamSide,
 } from "../types/studioEngineTypes";
-import { isGoalRole } from "./eventDefinitionIds";
+import {
+  indexDefinitions,
+  isScoringEvent,
+  type DefinitionIndex,
+} from "./eventDefinitionRules";
 import { getSortedLineup } from "./lineupUtils";
 import { roundCoordinate, type MatchFields } from "./reviewEditUtils";
 import { getBoardSides, getCapColor } from "./teamBoardUtils";
@@ -219,7 +223,10 @@ type PresenceRequest = NonNullable<
   PublishMatchStudioRequest["presences"]
 >[number];
 
-const toEventRequest = (event: StudioDraftEvent): EventRequest => {
+const toEventRequest = (
+  event: StudioDraftEvent,
+  definitionsById: DefinitionIndex,
+): EventRequest => {
   const { normalizedMatchTimeSec: cleanSec } = event;
   const hasCleanTime = isCleanTime(cleanSec);
   return {
@@ -228,7 +235,7 @@ const toEventRequest = (event: StudioDraftEvent): EventRequest => {
     eventDefinitionId: event.eventDefinitionId,
     periodNumber: event.periodNumber,
     eventTimestamp: event.eventTimestamp,
-    isLeadToGoal: event.isLeadToGoal && !isGoalRole(event.eventDefinitionId),
+    isLeadToGoal: event.isLeadToGoal && !isScoringEvent(event, definitionsById),
     locationX: roundCoordinate(event.locationX),
     locationY: roundCoordinate(event.locationY),
     shotLocationX: roundCoordinate(event.shotLocationX),
@@ -287,11 +294,14 @@ export const buildPublishMatchStudioRequest = (
 ): PublishMatchStudioRequest => {
   const teams = getPublishedTeams(match.project);
   const { videoStartUtc } = match.draft.videoMetadata;
+  const definitionsById = indexDefinitions(
+    match.project.studioSnapshot.eventDefinitions,
+  );
   return {
     teamIds: teams.map(({ id }) => id),
     events: teams
       .flatMap((team) => getTeamEvents(match, team))
-      .map((event) => toEventRequest(event)),
+      .map((event) => toEventRequest(event, definitionsById)),
     anchors: toAnchorRequests(match.draft, teams, createId),
     presences: teams
       .flatMap((team) => getTeamPresences(match, team))

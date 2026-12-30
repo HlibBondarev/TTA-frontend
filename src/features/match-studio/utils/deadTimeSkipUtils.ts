@@ -3,8 +3,14 @@ import type {
   StoppageReason,
   StudioDraftEvent,
   StudioDraftTimeAnchor,
+  StudioEventDefinition,
 } from "../types/studioEngineTypes";
-import { WATER_POLO_EVENT_IDS } from "./eventDefinitionIds";
+import {
+  indexDefinitions,
+  isConcededDefinition,
+  isScoringDefinition,
+  type DefinitionIndex,
+} from "./eventDefinitionRules";
 import { isProtocolEvent } from "./reviewTimelineUtils";
 import { getStoppagesByPeriod, type PeriodBounds } from "./videoTimeUtils";
 
@@ -166,39 +172,44 @@ const getWhistledBreaks = (
 const hasScorerEvent = (
   conceded: StudioDraftEvent,
   events: readonly StudioDraftEvent[],
+  definitionsById: DefinitionIndex,
 ): boolean =>
-  events.some(
-    ({ id, eventDefinitionId, mirroredEventId }) =>
-      eventDefinitionId === WATER_POLO_EVENT_IDS.goal &&
-      (id === conceded.mirroredEventId || mirroredEventId === conceded.id),
-  );
+  events.some(({ id, eventDefinitionId, mirroredEventId }) => {
+    const isLinked =
+      id === conceded.mirroredEventId || mirroredEventId === conceded.id;
+    if (!isLinked) return false;
+    const definition = definitionsById.get(eventDefinitionId);
+    return definition?.isPositive === true && isScoringDefinition(definition);
+  });
 
 /**
  * What a protocol event says about a break; `null` if it says nothing. Both teams have an event of
  * the same goal, so a conceded one only counts if the draft leaves out the team that has scored.
+ * Nobody else has an event of an own goal.
  */
 const getBreakKind = (
   event: StudioDraftEvent,
   events: readonly StudioDraftEvent[],
+  definitionsById: DefinitionIndex,
 ): BreakKind | null => {
   if (!isProtocolEvent(event)) return null;
-  switch (event.eventDefinitionId) {
-    case WATER_POLO_EVENT_IDS.goal:
-      return "goal";
-    case WATER_POLO_EVENT_IDS.goalConceded:
-      return hasScorerEvent(event, events) ? null : "goal";
-    case WATER_POLO_EVENT_IDS.timeout:
-      return "timeout";
-    default:
-      return null;
-  }
+  const definition = definitionsById.get(event.eventDefinitionId);
+  if (event.isTeamEvent || definition?.isTeamEvent) return "timeout";
+  if (!definition || !isScoringDefinition(definition)) return null;
+  const isRepeated =
+    isConcededDefinition(definition) &&
+    hasScorerEvent(event, events, definitionsById);
+  return isRepeated ? null : "goal";
 };
 
 /** Goals and timeouts of the protocol that the recording shows. */
-const getProtocolBreaks = (events: readonly StudioDraftEvent[]): MatchBreak[] =>
+const getProtocolBreaks = (
+  events: readonly StudioDraftEvent[],
+  definitionsById: DefinitionIndex,
+): MatchBreak[] =>
   events.flatMap((event) => {
     const { id, periodNumber, videoTimeSec } = event;
-    const kind = getBreakKind(event, events);
+    const kind = getBreakKind(event, events, definitionsById);
     return kind && videoTimeSec !== null
       ? [{ id: `protocol-${id}`, kind, periodNumber, startSec: videoTimeSec }]
       : [];
@@ -274,17 +285,21 @@ const toProtocolTarget = ({
  *
  * @param events - Events of the draft. The protocol also knows goals and timeouts for which the
  *   video analysis has found no stoppage.
+ * @param definitions - Event definitions of the match, which tell what a goal or a timeout is.
  */
 export const getRestartTargets = (
   anchors: readonly StudioDraftTimeAnchor[],
-  events: readonly StudioDraftEvent[] = [],
+  events: readonly StudioDraftEvent[],
+  definitions: readonly StudioEventDefinition[],
 ): JumpTarget[] => {
   const whistled = getWhistledBreaks(anchors);
+  const protocolBreaks = getProtocolBreaks(
+    events,
+    indexDefinitions(definitions),
+  );
   return [
     ...whistled.map(toRestartTarget),
-    ...withoutWhistled(getProtocolBreaks(events), whistled).map(
-      toProtocolTarget,
-    ),
+    ...withoutWhistled(protocolBreaks, whistled).map(toProtocolTarget),
   ].toSorted((a, b) => a.timeSec - b.timeSec);
 };
 

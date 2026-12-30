@@ -4,7 +4,6 @@ import type {
   StudioDraftTimeAnchor,
   StudioProject,
 } from "../types/studioEngineTypes";
-import { WATER_POLO_EVENT_IDS as IDS } from "../utils/eventDefinitionIds";
 import {
   hasActivePlay,
   validatePublishReadiness,
@@ -21,6 +20,7 @@ import {
   createStartingPresences,
 } from "./fixtures/draftFixtures";
 import { createAnalysisState, getLineupId } from "./fixtures/studioFixtures";
+import { WATER_POLO_EVENT_IDS as IDS } from "./fixtures/waterPoloCatalog";
 
 const NOW_MS = Date.parse("2026-12-06T12:00:00Z");
 /** The home team wins 1:0, and everything about the match is known. */
@@ -355,7 +355,7 @@ describe("warnings", () => {
     ],
     [
       "a score that the goals contradict",
-      "The final score of Lions is 3, but the list has 1 goal.",
+      "The final score of Lions is 3, but the events in the list add up to 1.",
       withFields({ homeScore: "3" }),
     ],
   ])("include %s", (_name, message, changes) => {

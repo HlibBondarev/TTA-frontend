@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type {
   OffCameraSubstitutionWarning,
   StudioDraftEvent,
+  StudioDraftTimeAnchor,
 } from "../types/studioEngineTypes";
 import {
   findDeadInterval,
@@ -13,7 +14,6 @@ import {
   getWarningSeekSec,
   keepWatchedInterval,
 } from "../utils/deadTimeSkipUtils";
-import { WATER_POLO_EVENT_IDS as IDS } from "../utils/eventDefinitionIds";
 import { getPeriodBounds } from "../utils/videoTimeUtils";
 import {
   createAnchor,
@@ -23,6 +23,16 @@ import {
   createMatchVideo,
 } from "./fixtures/draftFixtures";
 import { getLineupId } from "./fixtures/studioFixtures";
+import {
+  WATER_POLO_DEFINITIONS,
+  WATER_POLO_EVENT_IDS as IDS,
+} from "./fixtures/waterPoloCatalog";
+
+/** Jumps of a water polo match. */
+const getTargets = (
+  anchors: readonly StudioDraftTimeAnchor[],
+  events: readonly StudioDraftEvent[] = [],
+) => getRestartTargets(anchors, events, WATER_POLO_DEFINITIONS);
 
 const { segmentMap } = createMatchVideo();
 const periods = getPeriodBounds(createAnchors(), segmentMap, 1200);
@@ -143,7 +153,7 @@ describe("quick jumps", () => {
     ];
 
     const title = "Jumps to 3 seconds before the restart";
-    expect(getRestartTargets(anchors)).toEqual([
+    expect(getTargets(anchors)).toEqual([
       {
         id: "restart-1-100",
         label: "Goal",
@@ -224,12 +234,12 @@ describe("quick jumps of the protocol", () => {
   const getTimes = (
     events: readonly StudioDraftEvent[],
     anchors = createAnchors(),
-  ) => getRestartTargets(anchors, events).map(({ timeSec }) => timeSec);
+  ) => getTargets(anchors, events).map(({ timeSec }) => timeSec);
 
   it("fill in goals and timeouts without a stoppage in the order of time", () => {
     const events = [createTimeout(450), createGoal(220)];
 
-    expect(getRestartTargets(createAnchors(), events)).toMatchObject([
+    expect(getTargets(createAnchors(), events)).toMatchObject([
       { label: "Goal", timeSec: 157 },
       {
         id: `protocol-${events[1].id}`,

@@ -1,6 +1,7 @@
 import type {
   OffCameraSubstitutionReason,
   OffCameraSubstitutionWarning,
+  PossessionChange,
   StudioAnalysisDraft,
   StudioDraftEvent,
   StudioEventDefinition,
@@ -9,7 +10,7 @@ import type {
   TeamSide,
   VisualSubstitutionHint,
 } from "../types/studioEngineTypes";
-import { WATER_POLO_EVENT_IDS } from "./eventDefinitionIds";
+import { indexDefinitions, isScoringDefinition } from "./eventDefinitionRules";
 import { ACTION_UNKNOWN } from "./protocolConstants";
 import { appendToGroup } from "./protocolSheet";
 import {
@@ -82,34 +83,28 @@ const OPPONENTS: Readonly<Record<TeamSide, TeamSide>> = {
   guest: "home",
 };
 
-type Beneficiary = "own" | "opponent";
-type BeneficiaryTable = Readonly<Partial<Record<string, Beneficiary>>>;
-
-const SCORING_TEAM: BeneficiaryTable = {
-  [WATER_POLO_EVENT_IDS.goal]: "own",
-  [WATER_POLO_EVENT_IDS.goalConceded]: "opponent",
-  [WATER_POLO_EVENT_IDS.ownGoal]: "opponent",
-};
-
-/**
- * Team that wins the ball. A save, a block and a miss are left out on purpose: the attackers often
- * keep the ball with a corner throw or a rebound.
- */
-const BALL_WINNING_TEAM: BeneficiaryTable = {
-  [WATER_POLO_EVENT_IDS.steal]: "own",
-  [WATER_POLO_EVENT_IDS.turnover]: "opponent",
-  [WATER_POLO_EVENT_IDS.offensiveFoul]: "opponent",
-  [WATER_POLO_EVENT_IDS.badPass]: "opponent",
-  [WATER_POLO_EVENT_IDS.ballUnder]: "opponent",
-};
-
-const getBeneficiary = (
-  table: BeneficiaryTable,
-  { eventDefinitionId, teamSide }: StudioDraftEvent,
+/** Team that has scored. A negative event with a score is a goal of the opponent. */
+const getScoringSide = (
+  definition: StudioEventDefinition,
+  side: TeamSide,
 ): TeamSide | null => {
-  const beneficiary = table[eventDefinitionId];
-  if (!beneficiary) return null;
-  return beneficiary === "own" ? teamSide : OPPONENTS[teamSide];
+  if (!isScoringDefinition(definition)) return null;
+  return definition.isPositive ? side : OPPONENTS[side];
+};
+
+/** Both accept the number of a possession change as well as its name. */
+const GAINED_POSSESSION: ReadonlySet<PossessionChange | number | undefined> =
+  new Set(["Gained", 1]);
+const LOST_POSSESSION: ReadonlySet<PossessionChange | number | undefined> =
+  new Set(["Lost", 2]);
+
+/** Team that has the ball because of an event; `null` if the event does not decide that. */
+const getBallWinningSide = (
+  { possessionChange }: StudioEventDefinition,
+  side: TeamSide,
+): TeamSide | null => {
+  if (GAINED_POSSESSION.has(possessionChange)) return side;
+  return LOST_POSSESSION.has(possessionChange) ? OPPONENTS[side] : null;
 };
 
 type FoulImpact = StudioEventDefinition["foulImpact"];
@@ -127,19 +122,21 @@ const DISQUALIFYING_IMPACTS: ReadonlySet<FoulImpact> = new Set([
 ]);
 
 /**
- * Returns how much play time an excluded player misses: the duration of the `Exclusion` in the
- * snapshot. A disqualifying event does not count, because its player never returns.
+ * Play time that the player of an event misses; `null` if the event does not exclude anybody for a
+ * while. The time of a disqualifying foul only tells how long the team is a player short.
  */
+const getTimedExclusionSec = ({
+  foulImpact,
+  penaltyDurationSeconds,
+}: StudioEventDefinition): number | null =>
+  DISQUALIFYING_IMPACTS.has(foulImpact) ? null : penaltyDurationSeconds;
+
+/** Returns the most play time that an excluded player can miss by the rules of the match. */
 export const getExclusionDurationSec = (
   definitions: readonly StudioEventDefinition[],
 ): number => {
   const durations = definitions
-    .filter(
-      ({ id, foulImpact }) =>
-        id === WATER_POLO_EVENT_IDS.exclusion &&
-        !DISQUALIFYING_IMPACTS.has(foulImpact),
-    )
-    .map((definition) => definition.penaltyDurationSeconds)
+    .map((definition) => getTimedExclusionSec(definition))
     .filter((duration) => duration !== null);
   return durations.length > 0 ? Math.max(...durations) : DEFAULT_EXCLUSION_SEC;
 };
@@ -196,31 +193,24 @@ class FoulBook {
   readonly exclusions = new Map<string, Exclusion[]>();
   readonly disqualifications = new Map<string, MatchMoment>();
   private readonly personalFouls = new Map<string, number>();
-  private readonly definitions: ReadonlyMap<string, StudioEventDefinition>;
-  private readonly exclusionSec: number;
   private readonly maxPersonalFouls: number | null;
 
-  constructor({ eventDefinitions, sportConfiguration }: StudioSnapshot) {
-    this.definitions = new Map(eventDefinitions.map((item) => [item.id, item]));
-    this.exclusionSec = getExclusionDurationSec(eventDefinitions);
+  constructor({ sportConfiguration }: StudioSnapshot) {
     this.maxPersonalFouls = sportConfiguration.maxPersonalFouls;
   }
 
-  record(lineupId: string, definitionId: string, moment: MatchMoment): void {
-    const definition = this.definitions.get(definitionId);
-    if (definitionId === WATER_POLO_EVENT_IDS.exclusion) {
-      appendToGroup(this.exclusions, lineupId, {
-        start: moment,
-        durationSec: definition?.penaltyDurationSeconds ?? this.exclusionSec,
-      });
+  record(
+    lineupId: string,
+    definition: StudioEventDefinition,
+    moment: MatchMoment,
+  ): void {
+    const durationSec = getTimedExclusionSec(definition);
+    if (durationSec !== null) {
+      appendToGroup(this.exclusions, lineupId, { start: moment, durationSec });
     }
-    const impact = definition?.foulImpact ?? 0;
-    if (
-      definitionId === WATER_POLO_EVENT_IDS.redCard ||
-      DISQUALIFYING_IMPACTS.has(impact)
-    ) {
+    if (DISQUALIFYING_IMPACTS.has(definition.foulImpact)) {
       this.disqualify(lineupId, moment);
-    } else if (PERSONAL_FOUL_IMPACTS.has(impact)) {
+    } else if (PERSONAL_FOUL_IMPACTS.has(definition.foulImpact)) {
       this.addPersonalFoul(lineupId, moment);
     }
   }
@@ -240,12 +230,16 @@ class FoulBook {
   }
 }
 
-/** Reads the fouls, goals and changes of possession from the events of a draft. */
+/**
+ * Reads the fouls, goals and changes of possession from the events of a draft. An event whose
+ * definition the match does not know means nothing.
+ */
 export const createMatchRecord = (
   snapshot: StudioSnapshot,
   draft: StudioAnalysisDraft,
 ): MatchRecord => {
   const videoStartUs = parseTimestampUs(draft.videoMetadata.videoStartUtc);
+  const definitionsById = indexDefinitions(snapshot.eventDefinitions);
   const fouls = new FoulBook(snapshot);
   const goals: Record<TeamSide, MatchMoment[]> = { home: [], guest: [] };
   const ballWins: Record<TeamSide, MatchMoment[]> = { home: [], guest: [] };
@@ -254,12 +248,14 @@ export const createMatchRecord = (
     .toSorted((a, b) => a.moment.orderUs - b.moment.orderUs);
 
   for (const { event, moment } of entries) {
-    const scorer = getBeneficiary(SCORING_TEAM, event);
+    const definition = definitionsById.get(event.eventDefinitionId);
+    if (!definition) continue;
+    const scorer = getScoringSide(definition, event.teamSide);
     if (scorer) goals[scorer].push(moment);
-    const ballWinner = getBeneficiary(BALL_WINNING_TEAM, event);
+    const ballWinner = getBallWinningSide(definition, event.teamSide);
     if (ballWinner) ballWins[ballWinner].push(moment);
     if (event.matchLineupId !== null && !event.isTeamEvent) {
-      fouls.record(event.matchLineupId, event.eventDefinitionId, moment);
+      fouls.record(event.matchLineupId, definition, moment);
     }
   }
   return {

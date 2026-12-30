@@ -79,12 +79,12 @@ const EventsArea: React.FC<EventsAreaProps> = ({
   onEditEvent,
 }) => {
   const [isCreating, setIsCreating] = useState(false);
-  const { selection, timeline, draft } = review;
+  const { selection, timeline, draft, labelEvent } = review;
   const { sides, source } = timeline;
   const { selected } = selection;
 
   const add = (event: StudioDraftEvent) => {
-    editor.edit(`Add ${describeEvent(event)}`, (content) =>
+    editor.edit(`Add ${describeEvent(event, labelEvent)}`, (content) =>
       addEvent(content, event),
     );
     // The video already shows the moment of the new event.
@@ -103,6 +103,7 @@ const EventsArea: React.FC<EventsAreaProps> = ({
         sides={sides}
         periodNumbers={getPeriodNumbers(review)}
         teams={source.project.studioSnapshot.teams}
+        labelEvent={labelEvent}
       />
       {isCreating ? (
         <EventCreator

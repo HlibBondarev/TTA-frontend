@@ -3177,7 +3177,13 @@ describe("Hydration Service", () => {
         buildEvent("e-legacy"),
       ])
       .mockResolvedValueOnce([
-        { id: "def-1", name: "Timeout", isTeamEvent: true },
+        {
+          id: "def-1",
+          name: "Timeout",
+          isTeamEvent: true,
+          possessionChange: "Gained",
+          isOwnGoal: false,
+        },
         { id: "def-legacy", name: "Legacy" },
       ])
       .mockResolvedValueOnce({
@@ -3226,8 +3232,14 @@ describe("Hydration Service", () => {
 
     const [definitions] = vi.mocked(db.eventdefinitions.bulkPut).mock
       .calls[0] as unknown as [EventDefinitionLookup[]];
-    expect(definitions[0].isTeamEvent).toBe(true);
+    expect(definitions[0]).toMatchObject({
+      isTeamEvent: true,
+      possessionChange: "Gained",
+      isOwnGoal: false,
+    });
     expect(definitions[1]).not.toHaveProperty("isTeamEvent");
+    expect(definitions[1]).not.toHaveProperty("possessionChange");
+    expect(definitions[1]).not.toHaveProperty("isOwnGoal");
   });
 
   describe("mapTimeAnchorResponseToLocal", () => {

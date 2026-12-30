@@ -10,9 +10,6 @@ import type {
   TeamSide,
 } from "../types/studioEngineTypes";
 
-/** System id of the water polo goalkeeper position. */
-export const GOALKEEPER_POSITION_ID = "6f2e8f1a-7b3c-4d5e-8f9a-0b1c2d3e4f61";
-
 export const TEAM_SIDES: readonly TeamSide[] = ["home", "guest"];
 
 export const SIDE_LABELS: Readonly<Record<TeamSide, string>> = {
@@ -44,8 +41,9 @@ export const getSortedLineup = (
 export const formatLineupPlayer = (player: StudioLineupPlayer): string =>
   `#${player.number} ${formatPlayerName(player)}`;
 
+/** The database marks the position of a goalkeeper; some sports have none. */
 export const isGoalkeeper = (player: StudioLineupPlayer): boolean =>
-  player.positionId === GOALKEEPER_POSITION_ID;
+  Boolean(player.isGoalkeeper);
 
 /** Lineup entries of both teams by id. */
 export const indexPlayers = (
@@ -90,7 +88,7 @@ export const copyFirstPeriodGoalkeepers = (
   };
 };
 
-/** Suggested goalkeeper of a team: the lowest cap number with the goalkeeper position. */
+/** Suggested goalkeeper of a team: the lowest cap number with a goalkeeper position. */
 export const suggestGoalkeeper = (
   snapshot: StudioSnapshot,
   side: TeamSide,

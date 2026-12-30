@@ -4781,6 +4781,8 @@ export interface components {
             /** Format: int32 */
             penaltyDurationSeconds?: number | null;
             isTeamEvent?: boolean;
+            possessionChange?: components["schemas"]["PossessionChange"];
+            isOwnGoal?: boolean;
         };
         CreateGameEventRequest: {
             /** Format: uuid */
@@ -4895,6 +4897,8 @@ export interface components {
             /** Format: int32 */
             penaltyDurationSeconds?: number | null;
             isTeamEvent?: boolean;
+            possessionChange?: components["schemas"]["PossessionChange"];
+            isOwnGoal?: boolean;
             isCustom?: boolean;
             isEnabled?: boolean;
             /** Format: int32 */
@@ -4952,6 +4956,15 @@ export interface components {
             /** Format: double */
             timeInVideoSec?: number | null;
         };
+        MatchAnalysisEventDefinitionPairResponse: {
+            /** Format: uuid */
+            firstEventDefinitionId?: string;
+            /** Format: uuid */
+            secondEventDefinitionId?: string;
+            syncFieldMirrored?: boolean;
+            syncShotLocation?: boolean;
+            inferByProximity?: boolean;
+        };
         MatchAnalysisEventDefinitionResponse: {
             /** Format: uuid */
             id?: string;
@@ -4966,6 +4979,8 @@ export interface components {
             /** Format: int32 */
             penaltyDurationSeconds?: number | null;
             isTeamEvent?: boolean;
+            possessionChange?: components["schemas"]["PossessionChange"];
+            isOwnGoal?: boolean;
         };
         MatchAnalysisLineupPlayerResponse: {
             /** Format: uuid */
@@ -4980,6 +4995,7 @@ export interface components {
             positionId?: string;
             positionName?: string | null;
             positionShortName?: string | null;
+            isGoalkeeper?: boolean;
         };
         MatchAnalysisMatchResponse: {
             /** Format: uuid */
@@ -5006,6 +5022,7 @@ export interface components {
             sportConfiguration?: components["schemas"]["MatchAnalysisSportConfigurationResponse"];
             lineup?: components["schemas"]["MatchAnalysisLineupPlayerResponse"][] | null;
             eventDefinitions?: components["schemas"]["MatchAnalysisEventDefinitionResponse"][] | null;
+            eventDefinitionPairs?: components["schemas"]["MatchAnalysisEventDefinitionPairResponse"][] | null;
         };
         MatchAnalysisSportConfigurationResponse: {
             /** Format: uuid */
@@ -5073,6 +5090,7 @@ export interface components {
             homeLineup?: components["schemas"]["MatchAnalysisLineupPlayerResponse"][] | null;
             guestLineup?: components["schemas"]["MatchAnalysisLineupPlayerResponse"][] | null;
             eventDefinitions?: components["schemas"]["MatchAnalysisEventDefinitionResponse"][] | null;
+            eventDefinitionPairs?: components["schemas"]["MatchAnalysisEventDefinitionPairResponse"][] | null;
         };
         MatchStudioTeamsResponse: {
             home?: components["schemas"]["MatchAnalysisTeamResponse"];
@@ -5177,6 +5195,8 @@ export interface components {
             /** Format: date-span */
             dirtyTimeInMatch?: string;
         };
+        /** @enum {string} */
+        PossessionChange: "None" | "Gained" | "Lost";
         ProblemDetails: {
             type?: string | null;
             title?: string | null;

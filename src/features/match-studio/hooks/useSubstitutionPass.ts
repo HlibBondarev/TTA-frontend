@@ -43,11 +43,12 @@ export function useSubstitutionPass(
   onEdit: (changes: StudioProjectEdits) => void,
 ): UseSubstitutionPassResult {
   const { timeAnchors, events } = draft;
+  const { eventDefinitions } = project.studioSnapshot;
   const timeline = useMatchTimeline(project, draft);
   const { sides, periods, deadIntervals, source } = timeline;
   const restarts = useMemo(
-    () => getRestartTargets(timeAnchors, events),
-    [timeAnchors, events],
+    () => getRestartTargets(timeAnchors, events, eventDefinitions),
+    [timeAnchors, events, eventDefinitions],
   );
 
   const playback = useStudioPlayback(deadIntervals);

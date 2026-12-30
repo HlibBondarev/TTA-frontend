@@ -19,9 +19,11 @@ import type {
   StudioStitchState,
   TeamSide,
 } from "../../types/studioEngineTypes";
-import { GOALKEEPER_POSITION_ID } from "../../utils/lineupUtils";
 import { revalidateProtocol } from "../../utils/protocolChecksumUtils";
-import { EVENT_DEFINITION_ID_BY_ACTION } from "../../utils/protocolConstants";
+import {
+  WATER_POLO_DEFINITIONS,
+  WATER_POLO_EVENT_IDS,
+} from "./waterPoloCatalog";
 
 /** Synthetic data of a small match: two periods, five players per team. */
 
@@ -52,9 +54,10 @@ export const createLineup = (
       firstName: side === "home" ? "Leo" : "Finn",
       lastName: `Player${number}`,
       number,
-      positionId: isGoalkeeper ? GOALKEEPER_POSITION_ID : createId(6, 1),
+      positionId: createId(6, isGoalkeeper ? 2 : 1),
       positionName: isGoalkeeper ? "Goalkeeper" : "Field Player",
       positionShortName: isGoalkeeper ? "GK" : "FP",
+      isGoalkeeper,
     };
   });
 
@@ -95,19 +98,10 @@ export const createSnapshot = (
   },
   homeLineup: createLineup("home"),
   guestLineup: createLineup("guest"),
-  eventDefinitions: [
-    {
-      id: EVENT_DEFINITION_ID_BY_ACTION["Г"] ?? "",
-      name: "Goal",
-      shortName: "G",
-      isPositive: true,
-      isShot: true,
-      score: 1,
-      foulImpact: 0,
-      penaltyDurationSeconds: null,
-      isTeamEvent: false,
-    },
-  ],
+  eventDefinitions: WATER_POLO_DEFINITIONS.filter(
+    ({ id }) => id === WATER_POLO_EVENT_IDS.goal,
+  ),
+  eventDefinitionPairs: [],
   ...changes,
 });
 

@@ -14,6 +14,8 @@ export type MatchStudioSnapshotResponse =
 export type CapColor = "white" | "blue";
 export type TeamSide = "home" | "guest";
 export type GoalSide = "left" | "right";
+/** Which team has the ball after an event, from the view of the team of the event. */
+export type PossessionChange = "None" | "Gained" | "Lost";
 
 export interface StudioMatchInfo {
   id: string;
@@ -64,6 +66,8 @@ export interface StudioLineupPlayer {
   positionId: string;
   positionName: string;
   positionShortName: string;
+  /** Missing in older projects; the engine then returns `null`. */
+  isGoalkeeper?: boolean | null;
 }
 
 export interface StudioEventDefinition {
@@ -77,6 +81,25 @@ export interface StudioEventDefinition {
   foulImpact: number | string;
   penaltyDurationSeconds: number | null;
   isTeamEvent: boolean;
+  /** A name or, like the foul impact, its number; missing in older projects. */
+  possessionChange?: PossessionChange | number;
+  /** The score counts for the opponent, who has no event of its own; missing in older projects. */
+  isOwnGoal?: boolean;
+}
+
+/**
+ * Two events that describe one action from the view of both teams. The order does not tell which
+ * team acted.
+ */
+export interface StudioEventDefinitionPair {
+  firstEventDefinitionId: string;
+  secondEventDefinitionId: string;
+  /** Both happen at one place of the field, which is `(100 - x, 100 - y)` for the other team. */
+  syncFieldMirrored: boolean;
+  /** Both have the same place on the shot map. */
+  syncShotLocation: boolean;
+  /** Events without a link belong together if they are close in time. */
+  inferByProximity: boolean;
 }
 
 export interface StudioSnapshot {
@@ -87,6 +110,8 @@ export interface StudioSnapshot {
   homeLineup: StudioLineupPlayer[];
   guestLineup: StudioLineupPlayer[];
   eventDefinitions: StudioEventDefinition[];
+  /** Missing in older projects. */
+  eventDefinitionPairs?: StudioEventDefinitionPair[];
 }
 
 // ------------------------------------------------------------------ paper protocol

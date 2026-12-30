@@ -7,7 +7,7 @@ import type {
   TeamSide,
   TimeAnchorType,
 } from "../types/studioEngineTypes";
-import { isGoalRole } from "./eventDefinitionIds";
+import { isScoringDefinition } from "./eventDefinitionRules";
 
 /** Changes of the final review. None of them modifies its input, so every step can be undone. */
 
@@ -188,7 +188,7 @@ export const assignDefinition = (
   isPositive: definition.isPositive,
   isShot: definition.isShot,
   isTeamEvent: definition.isTeamEvent,
-  ...(isGoalRole(definition.id) && assignLeadToGoal(false)),
+  ...(isScoringDefinition(definition) && assignLeadToGoal(false)),
 });
 
 /**
@@ -295,7 +295,7 @@ export const createManualEvent = ({
   matchLineupId: player.lineupId,
   resolvedCapNumber: player.capNumber,
   needsReview: false,
-  ...(isGoalRole(definition.id) && assignLeadToGoal(false)),
+  ...(isScoringDefinition(definition) && assignLeadToGoal(false)),
 });
 
 /** Border of a period or a stoppage that the reviewer has seen. */

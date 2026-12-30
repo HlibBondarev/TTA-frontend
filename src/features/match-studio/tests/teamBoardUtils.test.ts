@@ -4,7 +4,6 @@ import type {
   StudioProject,
   TeamSide,
 } from "../types/studioEngineTypes";
-import { WATER_POLO_EVENT_IDS as IDS } from "../utils/eventDefinitionIds";
 import { setGoalkeeper } from "../utils/lineupUtils";
 import { createMatchRecord, indexPresences } from "../utils/rosterStatusUtils";
 import {
@@ -21,6 +20,7 @@ import {
   createStartingPresences,
 } from "./fixtures/draftFixtures";
 import { getLineupId } from "./fixtures/studioFixtures";
+import { WATER_POLO_EVENT_IDS as IDS } from "./fixtures/waterPoloCatalog";
 
 const home = (capNumber: number) => getLineupId("home", capNumber);
 
@@ -156,9 +156,8 @@ const withKeepers = (first: number, second: number) =>
 /** A match in which cap 9 of the home team is a goalkeeper by position, like cap 1. */
 const createTwoKeeperSnapshot = () => {
   const snapshot = createAnalyzedProject().studioSnapshot;
-  const [keeper] = snapshot.homeLineup;
   const homeLineup = snapshot.homeLineup.map((player) =>
-    player.number === 9 ? { ...player, positionId: keeper.positionId } : player,
+    player.number === 9 ? { ...player, isGoalkeeper: true } : player,
   );
   return { ...snapshot, homeLineup };
 };

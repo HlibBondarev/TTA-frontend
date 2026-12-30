@@ -5,7 +5,10 @@ import {
   findTeamRepresentative,
   getActivePlayers,
 } from "../utils/attributionUtils";
-import { getEventLabel, isGoalRole } from "../utils/eventDefinitionIds";
+import {
+  getEventLabel,
+  isScoringDefinition,
+} from "../utils/eventDefinitionRules";
 import { createManualEvent } from "../utils/reviewEditUtils";
 import { createVideoMoment } from "../utils/rosterStatusUtils";
 import { getCapColor, getRosterAt } from "../utils/teamBoardUtils";
@@ -37,7 +40,7 @@ export const EventCreator: React.FC<EventCreatorProps> = ({
 
   const definition = eventDefinitions.find(({ id }) => id === definitionId);
   const isTeamEvent = definition?.isTeamEvent === true;
-  const isGoal = isGoalRole(definitionId);
+  const isGoal = isScoringDefinition(definition);
   const isLeadToGoal = isLeadChosen && !isGoal;
   const capColor = getCapColor(draft, side);
 
@@ -105,9 +108,9 @@ export const EventCreator: React.FC<EventCreatorProps> = ({
           value={definitionId}
           options={[
             { value: "", label: "Choose an event…" },
-            ...eventDefinitions.map(({ id, name }) => ({
-              value: id,
-              label: getEventLabel(id, name),
+            ...eventDefinitions.map((item) => ({
+              value: item.id,
+              label: getEventLabel(item, eventDefinitions),
             })),
           ]}
           onChange={setDefinitionId}
