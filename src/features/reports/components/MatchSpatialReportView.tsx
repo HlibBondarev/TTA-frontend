@@ -2,6 +2,7 @@ import React, { useId, useRef } from "react";
 import { useSpatialReport } from "../hooks/useSpatialReport";
 import { MatchSpatialMap } from "./MatchSpatialMap";
 import { MatchShotMap } from "./MatchShotMap";
+import type { PlayVideoHandler } from "../utils/videoClipUtils";
 
 export interface MatchSpatialReportViewProps {
   matchId: string;
@@ -9,6 +10,10 @@ export interface MatchSpatialReportViewProps {
   playground?: string | null;
   shotMap?: string | null;
   onBack?: () => void;
+  /** Opens the clip of an event; omitted if the match has no video that can be played. */
+  onPlayVideo?: PlayVideoHandler;
+  /** Whether such a clip is open. */
+  isVideoOpen?: boolean;
 }
 
 export const MatchSpatialReportView: React.FC<MatchSpatialReportViewProps> = ({
@@ -17,6 +22,8 @@ export const MatchSpatialReportView: React.FC<MatchSpatialReportViewProps> = ({
   playground,
   shotMap,
   onBack,
+  onPlayVideo,
+  isVideoOpen = false,
 }) => {
   const {
     events,
@@ -146,6 +153,8 @@ export const MatchSpatialReportView: React.FC<MatchSpatialReportViewProps> = ({
             events={filteredEvents}
             eventDefinitionsMap={eventDefinitionsMap}
             shotMap={effectiveShotMap}
+            onPlayVideo={onPlayVideo}
+            isVideoOpen={isVideoOpen}
           />
         );
       }
@@ -164,6 +173,8 @@ export const MatchSpatialReportView: React.FC<MatchSpatialReportViewProps> = ({
         playground={effectivePlayground}
         shotMap={effectiveShotMap}
         showGoalLeadVectors={filters.showGoalLeadVectors}
+        onPlayVideo={onPlayVideo}
+        isVideoOpen={isVideoOpen}
       />
     );
   };

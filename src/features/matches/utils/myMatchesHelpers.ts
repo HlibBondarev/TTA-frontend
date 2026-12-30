@@ -237,6 +237,7 @@ export const toCachedMatchRecord = (
   temperature: match.temperature ?? null,
   homeScore: match.homeScore,
   guestScore: match.guestScore,
+  reviewVideoUrl: match.reviewVideoUrl ?? null,
   createdAt: resolveCreatedAt(match, existing),
   trackedTeamId: match.trackedTeamIds[0],
   isLocalDraft: false,

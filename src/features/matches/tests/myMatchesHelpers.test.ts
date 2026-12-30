@@ -254,10 +254,25 @@ describe("myMatchesHelpers", () => {
         temperature: 25,
         homeScore: 8,
         guestScore: 6,
+        reviewVideoUrl: null,
         createdAt: "2026-08-25T14:00:00.000Z",
         trackedTeamId: HOME_ID,
         isLocalDraft: false,
       });
+    });
+
+    it("should keep the review video URL of the server, even when it was removed there", () => {
+      const reviewVideoUrl = "https://cdn.example.com/match.mp4";
+      const cached = toCachedMatchRecord(
+        buildGroupedMatch([HOME_ID], { reviewVideoUrl }),
+      );
+      expect(cached.reviewVideoUrl).toBe(reviewVideoUrl);
+
+      const updated = toCachedMatchRecord(
+        buildGroupedMatch([HOME_ID], { reviewVideoUrl: null }),
+        cached,
+      );
+      expect(updated.reviewVideoUrl).toBeNull();
     });
 
     it("should preserve local-only fields of an existing record", () => {

@@ -34,6 +34,7 @@ import {
 export interface FinalizedMatchContext extends SportConfigSvgs {
   matchId: string;
   teamId: string;
+  reviewVideoUrl: string | null;
 }
 
 export interface UseMatchResultFormOptions {
@@ -70,16 +71,22 @@ type TeamSides = Pick<MatchLookup, "homeTeamId" | "guestTeamId">;
 
 /** Current result status of a match, resolved before any submission. */
 type MatchResultStatus =
-  | { kind: "recorded"; result: RecordedMatchResult }
+  | {
+      kind: "recorded";
+      result: RecordedMatchResult;
+      reviewVideoUrl: string | null;
+    }
   | {
       kind: "absent";
       teams: TeamSides;
       storedTemperature: number | null | undefined;
+      reviewVideoUrl: string | null;
     }
   | { kind: "unknown" };
 
 interface ResultInitializationHandlers {
   isCancelled: () => boolean;
+  onReviewVideoUrl: (reviewVideoUrl: string | null) => void;
   onRecordedResult: (result: RecordedMatchResult) => void;
   onAbsentResult: (storedTemperature: number | null | undefined) => void;
   onEventScores: (scores: ScoreTotals | null) => void;
@@ -165,20 +172,27 @@ const lookupMatchResultStatus = async (
 ): Promise<MatchResultStatus> => {
   const localMatch = await db.matches.get(matchId);
   if (hasRecordedMatchResult(localMatch)) {
-    return { kind: "recorded", result: toRecordedMatchResult(localMatch) };
+    return {
+      kind: "recorded",
+      result: toRecordedMatchResult(localMatch),
+      reviewVideoUrl: localMatch.reviewVideoUrl ?? null,
+    };
   }
 
   const remoteMatch = await fetchServerMatch(matchId);
+  const reviewVideoUrl =
+    remoteMatch.reviewVideoUrl ?? localMatch?.reviewVideoUrl ?? null;
   if (hasRecordedMatchResult(remoteMatch)) {
     const result = toRecordedMatchResult(remoteMatch);
     await persistDraftMatchResult(matchId, result);
-    return { kind: "recorded", result };
+    return { kind: "recorded", result, reviewVideoUrl };
   }
 
   return {
     kind: "absent",
     teams: localMatch ?? remoteMatch,
     storedTemperature: remoteMatch.temperature ?? localMatch?.temperature,
+    reviewVideoUrl,
   };
 };
 
@@ -215,6 +229,7 @@ const initializeMatchResult = async (
     return;
   }
 
+  handlers.onReviewVideoUrl(status.reviewVideoUrl);
   if (status.kind === "recorded") {
     handlers.onRecordedResult(status.result);
     return;
@@ -280,6 +295,8 @@ export const useMatchResultForm = ({
   // result check never overwrites scores the user already entered.
   const hasUserEditedScoresRef = useRef(false);
   const isMountedRef = useRef(true);
+  // Kept from the result check, because finalization purges the local match.
+  const reviewVideoUrlRef = useRef<string | null>(null);
   const fallbackScoresRef = useRef<ScoreTotals>(
     toFallbackScores(homeScore, guestScore),
   );
@@ -315,6 +332,9 @@ export const useMatchResultForm = ({
 
     void initializeMatchResult(activeMatchId, activeTeamId, {
       isCancelled: () => isCancelled,
+      onReviewVideoUrl: (reviewVideoUrl) => {
+        reviewVideoUrlRef.current = reviewVideoUrl;
+      },
       onRecordedResult: (result) => {
         applyRecordedResult(result);
         setIsCheckingResult(false);
@@ -418,7 +438,12 @@ export const useMatchResultForm = ({
         userId: currentUserId,
         skipResultUpdate: isResultAlreadyRecorded,
       });
-      onFinalized({ matchId, teamId, ...svgs });
+      onFinalized({
+        matchId,
+        teamId,
+        reviewVideoUrl: reviewVideoUrlRef.current,
+        ...svgs,
+      });
     } catch (err) {
       await handleFinalizationFailure(matchId, err);
     }

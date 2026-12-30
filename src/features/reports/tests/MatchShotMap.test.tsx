@@ -1,8 +1,9 @@
-import { render, screen, fireEvent } from "@testing-library/react";
-import { describe, it, expect } from "vitest";
+import { act, render, screen, fireEvent } from "@testing-library/react";
+import { afterEach, beforeEach, describe, it, expect, vi } from "vitest";
 import { MatchShotMap } from "../components/MatchShotMap";
 import type { GameEventResponse } from "../../../services/reportService";
 import type { EventDefinitionLookup } from "../../../db/ttaDatabase";
+import type { PlayVideoHandler } from "../utils/videoClipUtils";
 
 describe("MatchShotMap Component", () => {
   const goalDefId = "def-goal";
@@ -675,5 +676,226 @@ describe("MatchShotMap Component", () => {
     // Click marker 2 again -> cycles back to marker 2
     fireEvent.click(marker2);
     expect(screen.getByText(/Player Two/)).toBeInTheDocument();
+  });
+
+  describe("clips of the shots", () => {
+    const AUTO_DISMISS_MS = 3500;
+    const HOVER_DELAY_MS = 150;
+    const TIMED_SHOT = { ...mockEvents[0], videoTimeSec: 95.5 };
+    const UNTIMED_SHOT = { ...mockEvents[1], videoTimeSec: null };
+    const clipEvents = [TIMED_SHOT, UNTIMED_SHOT];
+    const onPlayVideo = vi.fn<PlayVideoHandler>();
+
+    const renderShots = (isVideoOpen = false, handler = true) => {
+      const createMap = (isOpen: boolean) => (
+        <>
+          <MatchShotMap
+            events={clipEvents}
+            eventDefinitionsMap={mockDefinitionsMap}
+            shotMap={defaultSvgLayout}
+            onPlayVideo={handler ? onPlayVideo : undefined}
+            isVideoOpen={isOpen}
+          />
+          <button type="button">Outside</button>
+        </>
+      );
+      const { rerender } = render(createMap(isVideoOpen));
+      return (isOpen: boolean) => rerender(createMap(isOpen));
+    };
+
+    const getMarker = (name: RegExp) => screen.getByRole("button", { name });
+    const getTimedMarker = () => getMarker(/Player #7/);
+    const getUntimedMarker = () => getMarker(/Player #10/);
+    const getWatchButton = () =>
+      screen.getByRole("button", { name: "Watch Clip" });
+    const getTooltip = (text: RegExp) => {
+      const tooltip = screen.getByText(text).closest("div.absolute");
+      if (!tooltip) throw new Error("The text is in no tooltip.");
+      return tooltip;
+    };
+    const getTimedTooltip = () => getTooltip(/Forward/);
+    const passTime = (milliseconds: number) =>
+      act(() => {
+        vi.advanceTimersByTime(milliseconds);
+      });
+    const focus = (element: Element) =>
+      act(() => (element as HTMLElement).focus());
+
+    beforeEach(() => {
+      vi.useFakeTimers();
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it("are offered in the tooltip of a shot with a video time", () => {
+      renderShots();
+      fireEvent.click(getTimedMarker());
+
+      expect(getTimedTooltip()).toHaveClass("pointer-events-auto");
+      fireEvent.click(getWatchButton());
+
+      expect(onPlayVideo).toHaveBeenCalledExactlyOnceWith({
+        eventName: "Goal",
+        isPositive: true,
+        playerLabel: "#7 Forward",
+        periodNumber: 1,
+        matchTime: "02:15",
+        videoTimeSec: 95.5,
+      });
+      expect(getWatchButton()).toHaveFocus();
+    });
+
+    it("are not offered for a shot without a video time, whose tooltip works as before", () => {
+      renderShots();
+      fireEvent.mouseEnter(getUntimedMarker());
+
+      const tooltip = getTooltip(/Driver/);
+      expect(screen.queryByText("Watch Clip")).not.toBeInTheDocument();
+      expect(tooltip).toHaveClass("pointer-events-none", "opacity-100");
+      fireEvent.mouseLeave(getUntimedMarker());
+      expect(tooltip).toHaveClass("invisible");
+    });
+
+    it("are not offered without a video, and the tooltip dismisses itself as before", () => {
+      renderShots(false, false);
+      focus(getTimedMarker());
+      fireEvent.keyDown(getTimedMarker(), { key: "Enter" });
+
+      const tooltip = getTimedTooltip();
+      expect(screen.queryByText("Watch Clip")).not.toBeInTheDocument();
+      expect(tooltip).toHaveClass("pointer-events-none", "opacity-100");
+      expect(fireEvent.keyDown(getTimedMarker(), { key: "Tab" })).toBe(true);
+      expect(fireEvent.keyDown(getTimedMarker(), { key: "Escape" })).toBe(true);
+      passTime(AUTO_DISMISS_MS);
+      expect(tooltip).toHaveClass("invisible");
+    });
+
+    it("can be reached with the pointer", () => {
+      renderShots();
+      fireEvent.mouseEnter(getTimedMarker());
+      const tooltip = getTimedTooltip();
+
+      fireEvent.mouseLeave(getTimedMarker());
+      passTime(HOVER_DELAY_MS - 1);
+      fireEvent.mouseEnter(tooltip);
+      passTime(AUTO_DISMISS_MS);
+      expect(tooltip).not.toHaveClass("invisible");
+
+      fireEvent.mouseLeave(tooltip);
+      passTime(HOVER_DELAY_MS);
+      expect(tooltip).toHaveClass("invisible", "pointer-events-none");
+    });
+
+    it("keep a selected shot open while the pointer or the focus is in its tooltip", () => {
+      renderShots();
+      fireEvent.click(getTimedMarker());
+      const tooltip = getTimedTooltip();
+
+      fireEvent.mouseEnter(tooltip);
+      passTime(2 * AUTO_DISMISS_MS);
+      focus(getWatchButton());
+      fireEvent.mouseLeave(tooltip);
+      passTime(2 * AUTO_DISMISS_MS);
+      expect(tooltip).not.toHaveClass("invisible");
+
+      focus(screen.getByRole("button", { name: "Outside" }));
+      passTime(AUTO_DISMISS_MS - 1);
+      expect(tooltip).not.toHaveClass("invisible");
+      passTime(1);
+      expect(tooltip).toHaveClass("invisible");
+    });
+
+    it("can be reached with Tab and left with Shift+Tab", () => {
+      renderShots();
+      focus(getTimedMarker());
+      fireEvent.keyDown(getTimedMarker(), { key: "Enter" });
+      passTime(2 * AUTO_DISMISS_MS);
+
+      expect(fireEvent.keyDown(getTimedMarker(), { key: "Tab" })).toBe(false);
+      expect(getWatchButton()).toHaveFocus();
+      expect(
+        fireEvent.keyDown(getWatchButton(), { key: "Tab", shiftKey: true }),
+      ).toBe(false);
+      expect(getTimedMarker()).toHaveFocus();
+      // The other marker is not active, so the browser moves the focus.
+      expect(fireEvent.keyDown(getUntimedMarker(), { key: "Tab" })).toBe(true);
+    });
+
+    it("close with Escape, which returns the focus to the marker", () => {
+      renderShots();
+      focus(getTimedMarker());
+      fireEvent.keyDown(getTimedMarker(), { key: "Enter" });
+      fireEvent.keyDown(getTimedMarker(), { key: "Tab" });
+
+      expect(fireEvent.keyDown(getWatchButton(), { key: "Escape" })).toBe(
+        false,
+      );
+
+      expect(getTimedTooltip()).toHaveClass("invisible");
+      expect(getTimedMarker()).toHaveFocus();
+    });
+
+    it("close with a click beside the marker and the tooltip", () => {
+      renderShots();
+      fireEvent.click(getTimedMarker());
+      const tooltip = getTimedTooltip();
+
+      fireEvent.click(screen.getByText("Q1 02:15"));
+      expect(tooltip).not.toHaveClass("invisible");
+      fireEvent.click(screen.getByLabelText("Match Shot Map"));
+
+      expect(tooltip).toHaveClass("invisible");
+    });
+
+    it("keep the tooltip of a selected shot until they are closed", () => {
+      const setVideoOpen = renderShots();
+      fireEvent.click(getTimedMarker());
+      const tooltip = getTimedTooltip();
+
+      setVideoOpen(true);
+      passTime(3 * AUTO_DISMISS_MS);
+      expect(tooltip).not.toHaveClass("invisible");
+
+      setVideoOpen(false);
+      passTime(AUTO_DISMISS_MS - 1);
+      expect(tooltip).not.toHaveClass("invisible");
+      passTime(1);
+      expect(tooltip).toHaveClass("invisible");
+    });
+
+    it("keep the tooltip of a shot under the pointer until the focus has returned and left", () => {
+      const setVideoOpen = renderShots();
+      fireEvent.mouseEnter(getTimedMarker());
+      const tooltip = getTimedTooltip();
+      fireEvent.mouseEnter(tooltip);
+      focus(getWatchButton());
+
+      // The clip covers the pointer and takes the focus.
+      setVideoOpen(true);
+      fireEvent.mouseLeave(tooltip);
+      focus(screen.getByRole("button", { name: "Outside" }));
+      passTime(3 * AUTO_DISMISS_MS);
+      expect(tooltip).not.toHaveClass("invisible");
+
+      focus(getWatchButton());
+      setVideoOpen(false);
+      passTime(AUTO_DISMISS_MS);
+      expect(tooltip).not.toHaveClass("invisible");
+      focus(screen.getByRole("button", { name: "Outside" }));
+      expect(tooltip).toHaveClass("invisible");
+    });
+
+    it("leave no tooltip behind when the focus does not return", () => {
+      const setVideoOpen = renderShots();
+      fireEvent.mouseEnter(getTimedMarker());
+      const tooltip = getTimedTooltip();
+      setVideoOpen(true);
+
+      setVideoOpen(false);
+
+      expect(tooltip).toHaveClass("invisible");
+    });
   });
 });

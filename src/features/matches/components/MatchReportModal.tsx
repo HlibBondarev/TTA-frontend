@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   reportService,
   type TeamMatchSummaryReportResponse,
@@ -7,6 +7,14 @@ import {
 import { TeamSummaryReportView } from "./TeamSummaryReportView";
 import { PlayerDetailedReportView } from "./PlayerDetailedReportView";
 import { MatchSpatialReportView } from "../../reports/components/MatchSpatialReportView";
+import { VideoClipModal } from "../../reports/components/VideoClipModal";
+import { parseReviewVideoSource } from "../../reports/utils/videoClipUrlUtils";
+import type { VideoClip } from "../../reports/utils/videoClipUtils";
+import {
+  EMPTY_SPORT_CONFIG_SVGS,
+  loadTournamentSportConfigSvgs,
+  type SportConfigSvgs,
+} from "../../../db/sportConfigSvgService";
 import { db } from "../../../db/ttaDatabase";
 
 export interface MatchReportModalProps {
@@ -18,31 +26,27 @@ export interface MatchReportModalProps {
   guestTeamName?: string;
   playground?: string | null;
   shotMap?: string | null;
+  /** Review video of the match; read from IndexedDB only if it is omitted, never if it is `null`. */
+  reviewVideoUrl?: string | null;
   onClose: () => void;
 }
 
-async function loadSportConfigFromDb(matchId: string): Promise<{
-  playground: string | null;
-  shotMap: string | null;
-}> {
-  if (!matchId) return { playground: null, shotMap: null };
+interface ReportAssets extends SportConfigSvgs {
+  reviewVideoUrl: string | null;
+}
+
+/** A failure to read the SVGs does not hide the review video, which is known before them. */
+async function loadReportAssetsFromDb(matchId: string): Promise<ReportAssets> {
+  let reviewVideoUrl: string | null = null;
 
   try {
-    const matchDb = await db.matches.get(matchId);
-    if (!matchDb?.tournamentId) return { playground: null, shotMap: null };
-
-    const tournament = await db.tournaments.get(matchDb.tournamentId);
-    if (!tournament?.configurationId)
-      return { playground: null, shotMap: null };
-
-    const config = await db.sportconfigurations.get(tournament.configurationId);
-    return {
-      playground: config?.playground ?? null,
-      shotMap: config?.shotMap ?? null,
-    };
+    const matchDb = matchId ? await db.matches.get(matchId) : undefined;
+    reviewVideoUrl = matchDb?.reviewVideoUrl ?? null;
+    const svgs = await loadTournamentSportConfigSvgs(matchDb?.tournamentId);
+    return { ...svgs, reviewVideoUrl };
   } catch (err) {
     console.error("Failed to load sport configuration SVGs in modal:", err);
-    return { playground: null, shotMap: null };
+    return { ...EMPTY_SPORT_CONFIG_SVGS, reviewVideoUrl };
   }
 }
 
@@ -55,6 +59,7 @@ export const MatchReportModal: React.FC<MatchReportModalProps> = ({
   guestTeamName,
   playground,
   shotMap,
+  reviewVideoUrl,
   onClose,
 }) => {
   const dialogRef = useRef<HTMLDialogElement>(null);
@@ -73,8 +78,27 @@ export const MatchReportModal: React.FC<MatchReportModalProps> = ({
   );
   const [fetchedShotMap, setFetchedShotMap] = useState<string | null>(null);
 
+  const [fetchedReviewVideoUrl, setFetchedReviewVideoUrl] = useState<
+    string | null
+  >(null);
+
   const effectivePlayground = playground ?? fetchedPlayground;
   const effectiveShotMap = shotMap ?? fetchedShotMap;
+  const isReviewVideoUrlOmitted = reviewVideoUrl === undefined;
+  const effectiveReviewVideoUrl = isReviewVideoUrlOmitted
+    ? fetchedReviewVideoUrl
+    : reviewVideoUrl;
+
+  const videoSource = useMemo(
+    () => parseReviewVideoSource(effectiveReviewVideoUrl),
+    [effectiveReviewVideoUrl],
+  );
+  const [activeVideoClip, setActiveVideoClip] = useState<VideoClip | null>(
+    null,
+  );
+  const isVideoOpen = activeVideoClip !== null && videoSource !== null;
+  const closeVideo = () => setActiveVideoClip(null);
+  const onPlayVideo = videoSource ? setActiveVideoClip : undefined;
 
   const [summaryReports, setSummaryReports] = useState<
     TeamMatchSummaryReportResponse[]
@@ -107,29 +131,39 @@ export const MatchReportModal: React.FC<MatchReportModalProps> = ({
       setReportMode("summary");
       setFetchedPlayground(null);
       setFetchedShotMap(null);
+      setFetchedReviewVideoUrl(null);
+      setActiveVideoClip(null);
     }
   }
 
-  // Fallback SVG configuration loader from IndexedDB if props are missing
+  // Fallback loader of the SVGs and the review video from IndexedDB if props are missing
   useEffect(() => {
-    if (!isOpen || (effectivePlayground && effectiveShotMap)) return;
+    const hasSvgs = Boolean(effectivePlayground && effectiveShotMap);
+    if (!isOpen || (hasSvgs && !isReviewVideoUrlOmitted)) return;
 
     let isMounted = true;
 
-    const fetchSvgConfig = async () => {
-      const dbConfig = await loadSportConfigFromDb(matchId);
+    const fetchReportAssets = async () => {
+      const assets = await loadReportAssetsFromDb(matchId);
       if (isMounted) {
-        setFetchedPlayground((prev) => prev ?? dbConfig.playground);
-        setFetchedShotMap((prev) => prev ?? dbConfig.shotMap);
+        setFetchedPlayground((prev) => prev ?? assets.playground);
+        setFetchedShotMap((prev) => prev ?? assets.shotMap);
+        setFetchedReviewVideoUrl((prev) => prev ?? assets.reviewVideoUrl);
       }
     };
 
-    void fetchSvgConfig();
+    void fetchReportAssets();
 
     return () => {
       isMounted = false;
     };
-  }, [isOpen, matchId, effectivePlayground, effectiveShotMap]);
+  }, [
+    isOpen,
+    matchId,
+    effectivePlayground,
+    effectiveShotMap,
+    isReviewVideoUrlOmitted,
+  ]);
 
   useEffect(() => {
     if (isOpen) {
@@ -298,7 +332,12 @@ export const MatchReportModal: React.FC<MatchReportModalProps> = ({
 
   const handleCancel = (e: React.SyntheticEvent<HTMLDialogElement, Event>) => {
     e.preventDefault();
-    onClose();
+    // A close request belongs to the topmost dialog only.
+    if (isVideoOpen) {
+      closeVideo();
+    } else {
+      onClose();
+    }
   };
 
   const getModalTitle = (): string => {
@@ -318,6 +357,7 @@ export const MatchReportModal: React.FC<MatchReportModalProps> = ({
           report={playerReport}
           isLoading={isPlayerLoading}
           onBack={handleBackToSummary}
+          onPlayVideo={onPlayVideo}
         />
       );
     }
@@ -329,6 +369,8 @@ export const MatchReportModal: React.FC<MatchReportModalProps> = ({
           playground={effectivePlayground}
           shotMap={effectiveShotMap}
           onBack={() => setReportMode("summary")}
+          onPlayVideo={onPlayVideo}
+          isVideoOpen={isVideoOpen}
         />
       );
     }
@@ -349,7 +391,10 @@ export const MatchReportModal: React.FC<MatchReportModalProps> = ({
       aria-labelledby="report-modal-title"
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 backdrop-blur-sm p-2 sm:p-4 w-full h-full max-w-none max-h-none border-none m-0"
     >
-      <div className="w-full max-w-sm sm:max-w-lg bg-gray-900 border border-gray-800 text-white rounded-2xl shadow-2xl p-3 sm:p-4 flex flex-col space-y-3 max-h-[94vh] overflow-hidden">
+      <div
+        inert={isVideoOpen}
+        className="w-full max-w-sm sm:max-w-lg bg-gray-900 border border-gray-800 text-white rounded-2xl shadow-2xl p-3 sm:p-4 flex flex-col space-y-3 max-h-[94vh] overflow-hidden"
+      >
         <header className="border-b border-gray-800 pb-2 flex flex-col space-y-2">
           <div className="flex items-center justify-between">
             <h3
@@ -470,6 +515,15 @@ export const MatchReportModal: React.FC<MatchReportModalProps> = ({
           </button>
         </footer>
       </div>
+
+      {/* Inside this dialog, because nothing outside can be shown above the browser's top layer */}
+      {activeVideoClip && videoSource && (
+        <VideoClipModal
+          clip={activeVideoClip}
+          source={videoSource}
+          onClose={closeVideo}
+        />
+      )}
     </dialog>
   );
 };

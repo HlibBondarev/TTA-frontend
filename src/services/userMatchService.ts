@@ -14,6 +14,8 @@ export interface MatchWithDetailsResponse {
   temperature: number | null;
   homeScore: number | null;
   guestScore: number | null;
+  /** Location of the match review video; missing in answers of an older backend. */
+  reviewVideoUrl?: string | null;
   createdAt: string;
   trackedTeamId: string;
 }

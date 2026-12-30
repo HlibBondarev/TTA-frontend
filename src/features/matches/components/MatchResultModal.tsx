@@ -294,6 +294,7 @@ export const MatchResultModal: React.FC<MatchResultModalProps> = ({
         teamId={completedMatch.teamId}
         playground={completedMatch.playground}
         shotMap={completedMatch.shotMap}
+        reviewVideoUrl={completedMatch.reviewVideoUrl}
         onClose={handleReportClose}
       />
     );

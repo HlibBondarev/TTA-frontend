@@ -1,8 +1,9 @@
-import { useState, useMemo, useCallback, useEffect, useRef } from "react";
+import { useState, useMemo, useCallback } from "react";
 import type { GameEventResponse } from "../../../services/reportService";
 import type { EventDefinitionLookup } from "../../../db/ttaDatabase";
 import { isScoringEvent } from "../../../utils/scoreUtils";
 import { parseSvgDimensions } from "../../../utils/svgUtils";
+import { useAutoDismiss } from "./useAutoDismiss";
 
 export type ShotCategory = "goal" | "conceded_goal" | "shot_on_goal" | "miss";
 
@@ -29,24 +30,22 @@ export const useShotMap = ({
 }: UseShotMapParams) => {
   const [selectedEventId, setSelectedEventId] = useState<string | null>(null);
   const [hoveredEventId, setHoveredEventId] = useState<string | null>(null);
-  const autoDismissTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
-    null,
-  );
 
   const dimensions = useMemo(() => parseSvgDimensions(shotMap), [shotMap]);
 
-  const clearAutoDismissTimer = useCallback(() => {
-    if (autoDismissTimerRef.current !== null) {
-      clearTimeout(autoDismissTimerRef.current);
-      autoDismissTimerRef.current = null;
-    }
-  }, []);
+  const clearSelectedEvent = useCallback(() => setSelectedEventId(null), []);
+
+  const {
+    pause: pauseAutoDismiss,
+    resume: resumeAutoDismiss,
+    reset: resetAutoDismiss,
+  } = useAutoDismiss(selectedEventId, clearSelectedEvent);
 
   const handleClearActiveEvent = useCallback(() => {
-    clearAutoDismissTimer();
+    resetAutoDismiss();
     setSelectedEventId(null);
     setHoveredEventId(null);
-  }, [clearAutoDismissTimer]);
+  }, [resetAutoDismiss]);
 
   const validShotEvents = useMemo(() => {
     return events.filter((e) => {
@@ -85,7 +84,7 @@ export const useShotMap = ({
 
   const handleMarkerClick = useCallback(
     (eventId: string) => {
-      clearAutoDismissTimer();
+      resetAutoDismiss();
       setHoveredEventId(null);
 
       setSelectedEventId((prevSelectedId): string | null => {
@@ -108,7 +107,7 @@ export const useShotMap = ({
         return eventId;
       });
     },
-    [clearAutoDismissTimer, events, clusters],
+    [resetAutoDismiss, events, clusters],
   );
 
   const handleMarkerMouseEnter = useCallback((eventId: string) => {
@@ -118,17 +117,6 @@ export const useShotMap = ({
   const handleMarkerMouseLeave = useCallback(() => {
     setHoveredEventId(null);
   }, []);
-
-  useEffect(() => {
-    if (!selectedEventId) return;
-
-    autoDismissTimerRef.current = setTimeout(() => {
-      autoDismissTimerRef.current = null;
-      setSelectedEventId(null);
-    }, 3500);
-
-    return clearAutoDismissTimer;
-  }, [selectedEventId, clearAutoDismissTimer]);
 
   const activeEvent = useMemo(() => {
     const activeId = hoveredEventId ?? selectedEventId;
@@ -244,5 +232,7 @@ export const useShotMap = ({
     handleMarkerMouseEnter,
     handleMarkerMouseLeave,
     handleClearActiveEvent,
+    pauseAutoDismiss,
+    resumeAutoDismiss,
   };
 };

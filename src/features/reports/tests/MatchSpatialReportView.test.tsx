@@ -527,4 +527,32 @@ describe("MatchSpatialReportView Component", () => {
     expect(document.activeElement).toBe(fieldTab);
     expect(mockHookReturnValue.toggleMapMode).toHaveBeenCalledWith("field");
   });
+
+  it.each(["field", "shot"] as const)(
+    "offers the clips of timed events on the %s map",
+    (mapMode) => {
+      const onPlayVideo = vi.fn();
+      vi.mocked(useSpatialReport).mockReturnValue({
+        ...mockHookReturnValue,
+        filteredEvents: [{ ...mockEvents[0], videoTimeSec: 42 }],
+        filters: { ...mockHookReturnValue.filters, mapMode },
+      });
+      const { container } = render(
+        <MatchSpatialReportView
+          matchId="m-1"
+          teamId="t-1"
+          onPlayVideo={onPlayVideo}
+        />,
+      );
+      const marker = container.querySelector('[data-map-marker="true"]');
+      if (!marker) throw new Error("The map shows no event.");
+
+      fireEvent.click(marker);
+      fireEvent.click(screen.getByRole("button", { name: "Watch Clip" }));
+
+      expect(onPlayVideo).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ eventName: "Goal", videoTimeSec: 42 }),
+      );
+    },
+  );
 });

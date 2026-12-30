@@ -47,18 +47,21 @@ vi.mock("../components/MatchReportModal", () => ({
     guestTeamId,
     playground,
     shotMap,
+    reviewVideoUrl,
   }: {
     isOpen: boolean;
     teamId?: string;
     guestTeamId?: string;
     playground?: string | null;
     shotMap?: string | null;
+    reviewVideoUrl?: string | null;
   }) =>
     isOpen ? (
       <div data-testid="report-modal">
         Mock Report Modal (team: {teamId}, guest: {guestTeamId})
         {playground && <span>Playground: {playground}</span>}
         {shotMap && <span>ShotMap: {shotMap}</span>}
+        <span>Video: {String(reviewVideoUrl)}</span>
       </div>
     ) : null,
 }));
@@ -277,6 +280,30 @@ describe("MyMatchesView Component", () => {
       screen.getByText("ShotMap: <svg>Waterpolo Goal</svg>"),
     ).toBeDefined();
   });
+
+  it.each([
+    ["https://cdn.example.com/match.mp4", "https://cdn.example.com/match.mp4"],
+    [null, "null"],
+    [undefined, "null"],
+  ])(
+    "should pass the review video URL %s of the match to the report modal",
+    async (reviewVideoUrl, expected) => {
+      vi.mocked(userMatchService.getCatchedMatches).mockResolvedValueOnce([
+        { ...mockMatches[0], reviewVideoUrl },
+      ]);
+      render(
+        <Provider store={createTestStore()}>
+          <MyMatchesView />
+        </Provider>,
+      );
+
+      fireEvent.click(
+        await screen.findByRole("button", { name: /View Report/i }),
+      );
+
+      expect(await screen.findByText(`Video: ${expected}`)).toBeInTheDocument();
+    },
+  );
 
   it("should untrack a single tracked team directly, delete it from Dexie, and update list", async () => {
     vi.mocked(userMatchService.getCatchedMatches).mockResolvedValueOnce(

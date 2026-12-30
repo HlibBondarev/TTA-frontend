@@ -42,11 +42,13 @@ vi.mock("../components/MatchReportModal", () => ({
     isOpen,
     playground,
     shotMap,
+    reviewVideoUrl,
     onClose,
   }: {
     isOpen: boolean;
     playground?: string | null;
     shotMap?: string | null;
+    reviewVideoUrl?: string | null;
     onClose: () => void;
   }) =>
     isOpen ? (
@@ -56,6 +58,7 @@ vi.mock("../components/MatchReportModal", () => ({
           <span data-testid="modal-playground">Playground: {playground}</span>
         )}
         {shotMap && <span data-testid="modal-shotmap">ShotMap: {shotMap}</span>}
+        <span>Video: {String(reviewVideoUrl)}</span>
         <button type="button" onClick={onClose}>
           Close Report
         </button>
@@ -847,6 +850,73 @@ describe("MatchResultModal Component", () => {
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     expect(mockOnClose).toHaveBeenCalledTimes(1);
   });
+  describe("review video of the report", () => {
+    const LOCAL_MATCH = {
+      id: "test-match-123",
+      homeTeamId: "home-team-id",
+      guestTeamId: "guest-team-id",
+      tournamentId: "tour-1",
+    };
+    const SCORES = { homeScore: 7, guestScore: 5 };
+
+    test.each([
+      {
+        name: "the server",
+        local: { reviewVideoUrl: "https://local.example.com/v" },
+        server: { reviewVideoUrl: "https://server.example.com/v" },
+        expected: "https://server.example.com/v",
+      },
+      {
+        name: "the server that has recorded the result",
+        local: {},
+        server: { ...SCORES, reviewVideoUrl: "https://server.example.com/v" },
+        expected: "https://server.example.com/v",
+      },
+      {
+        name: "the local match if the server has none",
+        local: { reviewVideoUrl: "https://local.example.com/v" },
+        server: {},
+        expected: "https://local.example.com/v",
+      },
+      {
+        name: "the local match with a recorded result",
+        local: { ...SCORES, reviewVideoUrl: "https://local.example.com/v" },
+        server: {},
+        expected: "https://local.example.com/v",
+      },
+      { name: "nobody", local: {}, server: {}, expected: "null" },
+    ])(
+      "should come from $name, although finalization removes the local match",
+      async ({ local, server, expected }) => {
+        vi.mocked(db.matches.get).mockResolvedValue({
+          ...LOCAL_MATCH,
+          ...local,
+        } as unknown as Record<string, unknown>);
+        vi.mocked(apiClient.get).mockResolvedValue({
+          ...UNSCORED_SERVER_MATCH,
+          ...server,
+        });
+        vi.mocked(
+          matchFinalizationService.finalizeMatch,
+        ).mockImplementationOnce(async () => {
+          vi.mocked(db.matches.get).mockResolvedValue(undefined);
+        });
+        render(
+          <Provider store={createTestStore()}>
+            <MatchResultModal isOpen={true} onClose={mockOnClose} />
+          </Provider>,
+        );
+        await waitForResultCheck();
+
+        fireEvent.click(getSubmitButton());
+
+        expect(
+          await screen.findByText(`Video: ${expected}`),
+        ).toBeInTheDocument();
+      },
+    );
+  });
+
   describe("already recorded match result (read-only mode)", () => {
     const recordedMatch = {
       id: "test-match-123",

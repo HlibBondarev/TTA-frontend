@@ -1,12 +1,26 @@
 import React from "react";
 import type { PlayerDetailedMatchReportResponse } from "../../../services/reportService";
 import { formatCleanMatchTime } from "../../../utils/matchTimeUtils";
+import {
+  PlayClipButton,
+  PlaySymbol,
+} from "../../reports/components/WatchClipButton";
+import {
+  toVideoClip,
+  type PlayVideoHandler,
+} from "../../reports/utils/videoClipUtils";
 
 export interface PlayerDetailedReportViewProps {
   report: PlayerDetailedMatchReportResponse | null;
   isLoading: boolean;
   onBack: () => void;
+  /** Opens the clip of an event; omitted if the match has no video that can be played. */
+  onPlayVideo?: PlayVideoHandler;
 }
+
+type PlayerEvent = NonNullable<
+  PlayerDetailedMatchReportResponse["events"]
+>[number];
 
 const formatEventTime = (
   normalizedTime?: string | null,
@@ -21,9 +35,44 @@ const formatEventTime = (
   return "-";
 };
 
+interface EventMomentProps extends Pick<
+  PlayerDetailedReportViewProps,
+  "onPlayVideo"
+> {
+  event: PlayerEvent;
+  playerNumber?: number;
+  playerName: string;
+}
+
+/** Time of an event, with its clip if the review video shows it. */
+const EventMoment: React.FC<EventMomentProps> = ({
+  event,
+  playerNumber,
+  playerName,
+  onPlayVideo,
+}) => {
+  const time = formatEventTime(event.normalizedMatchTime, event.eventTimestamp);
+  const clip = toVideoClip(event, { number: playerNumber, name: playerName });
+  return (
+    <div className="flex items-center gap-1.5 font-mono text-[10px] text-gray-400 shrink-0">
+      {clip && onPlayVideo && (
+        <PlayClipButton
+          clip={clip}
+          onPlayVideo={onPlayVideo}
+          label={`Watch clip: ${clip.eventName} at ${time}`}
+          className="flex h-5 w-5 items-center justify-center rounded-full bg-indigo-600 text-[8px] text-white transition-colors hover:bg-indigo-500 focus-visible:outline-2 focus-visible:outline-white"
+        >
+          <PlaySymbol />
+        </PlayClipButton>
+      )}
+      <span>{time}</span>
+    </div>
+  );
+};
+
 export const PlayerDetailedReportView: React.FC<
   PlayerDetailedReportViewProps
-> = ({ report, isLoading, onBack }) => {
+> = ({ report, isLoading, onBack, onPlayVideo }) => {
   if (isLoading) {
     return (
       <div className="p-8 text-center text-xs sm:text-sm text-gray-400 animate-pulse">
@@ -213,12 +262,12 @@ export const PlayerDetailedReportView: React.FC<
                         </span>
                       )}
                     </div>
-                    <div className="font-mono text-[10px] text-gray-400 shrink-0">
-                      {formatEventTime(
-                        ev.normalizedMatchTime,
-                        ev.eventTimestamp,
-                      )}
-                    </div>
+                    <EventMoment
+                      event={ev}
+                      playerNumber={report.number}
+                      playerName={fullName}
+                      onPlayVideo={onPlayVideo}
+                    />
                   </div>
                 ))}
               </div>

@@ -725,4 +725,34 @@ describe("useShotMap hook", () => {
     expect(p2.cx).toBeCloseTo(0.46625, 5);
     expect(p1.cx).not.toBe(p2.cx);
   });
+
+  it("pauses the auto-dismiss timer and gives the shot its full time again on resume", () => {
+    const { result } = renderHook(() =>
+      useShotMap({
+        events: sampleEvents,
+        eventDefinitionsMap: mockDefinitionsMap,
+        shotMap: defaultShotMap,
+      }),
+    );
+    act(() => result.current.handleMarkerClick("event-1"));
+
+    act(() => {
+      vi.advanceTimersByTime(3000);
+      result.current.pauseAutoDismiss();
+      vi.advanceTimersByTime(10_000);
+    });
+    expect(result.current.selectedEventId).toBe("event-1");
+
+    act(() => {
+      result.current.resumeAutoDismiss();
+      vi.advanceTimersByTime(3499);
+      // A timer that is not paused goes on.
+      result.current.resumeAutoDismiss();
+    });
+    expect(result.current.selectedEventId).toBe("event-1");
+    act(() => {
+      vi.advanceTimersByTime(1);
+    });
+    expect(result.current.selectedEventId).toBeNull();
+  });
 });

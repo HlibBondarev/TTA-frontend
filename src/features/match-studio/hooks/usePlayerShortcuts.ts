@@ -36,7 +36,8 @@ const ACCEPT_CODE = "Digit1";
 export interface PlayerShortcutActions {
   togglePlay: () => void;
   step: (deltaSec: number) => void;
-  clearSelection: () => void;
+  /** Clears the selection of the step, if it has one. */
+  clearSelection?: () => void;
   /** Goes on in the list of the step, if it has one. */
   selectNeighbor?: (direction: NeighborDirection) => void;
   /** Accepts the selected item as it is. */
@@ -136,7 +137,7 @@ export function usePlayerShortcuts(
     }
     if (event.repeat) return;
     if (event.key === "Escape") {
-      actions.clearSelection();
+      actions.clearSelection?.();
       return;
     }
     const listAction = getListAction(event, actions);

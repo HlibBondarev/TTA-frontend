@@ -859,4 +859,87 @@ describe("MatchSpatialMap Component", () => {
     });
     expect(screen.queryByText("John Doe")).not.toBeInTheDocument();
   });
+
+  describe("clips of the events", () => {
+    const onPlayVideo = vi.fn();
+
+    const createMap = (videoTimeSec: number | null, isVideoOpen = false) => (
+      <MatchSpatialMap
+        events={[{ ...mockEvents[0], videoTimeSec }]}
+        eventDefinitionsMap={mockEventDefinitionsMap}
+        playground={defaultPlayground}
+        shotMap={defaultShotMap}
+        onPlayVideo={onPlayVideo}
+        isVideoOpen={isVideoOpen}
+      />
+    );
+
+    it("are offered in the tooltip in both of its modes", () => {
+      render(createMap(64));
+      fireEvent.click(screen.getByText("9"));
+      fireEvent.click(screen.getByRole("button", { name: "Shot" }));
+
+      fireEvent.click(screen.getByRole("button", { name: "Watch Clip" }));
+
+      expect(onPlayVideo).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          eventName: mockEvents[0].eventName,
+          playerLabel: "#9 John Doe",
+          videoTimeSec: 64,
+        }),
+      );
+    });
+
+    it("are not offered without a video or a video time", () => {
+      const { unmount } = render(createMap(null));
+      fireEvent.click(screen.getByText("9"));
+      expect(screen.getByRole("tooltip")).toBeInTheDocument();
+      expect(screen.queryByText("Watch Clip")).not.toBeInTheDocument();
+      unmount();
+
+      render(
+        <MatchSpatialMap
+          events={[{ ...mockEvents[0], videoTimeSec: 64 }]}
+          eventDefinitionsMap={mockEventDefinitionsMap}
+          playground={defaultPlayground}
+        />,
+      );
+      fireEvent.click(screen.getByText("9"));
+      expect(screen.getByRole("tooltip")).toBeInTheDocument();
+      expect(screen.queryByText("Watch Clip")).not.toBeInTheDocument();
+    });
+
+    it("keep the tooltip open until they are closed", () => {
+      vi.useFakeTimers();
+      const { rerender } = render(createMap(64));
+      fireEvent.click(screen.getByText("9"));
+
+      rerender(createMap(64, true));
+      act(() => {
+        vi.advanceTimersByTime(10_000);
+      });
+      expect(screen.getByText("Watch Clip")).toBeInTheDocument();
+
+      rerender(createMap(64));
+      act(() => {
+        vi.advanceTimersByTime(3500);
+      });
+      expect(screen.queryByText("Watch Clip")).not.toBeInTheDocument();
+    });
+
+    it("are left with Escape, which returns the focus to the marker", () => {
+      render(createMap(64));
+      const marker = screen.getByRole("button", { name: /#9/ });
+      marker.focus();
+      fireEvent.keyDown(marker, { key: "Enter" });
+      fireEvent.keyDown(marker, { key: "Tab" });
+      const watchButton = screen.getByRole("button", { name: "Watch Clip" });
+      watchButton.focus();
+
+      fireEvent.keyDown(watchButton, { key: "Escape" });
+
+      expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
+      expect(marker).toHaveFocus();
+    });
+  });
 });
