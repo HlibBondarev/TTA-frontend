@@ -15,7 +15,7 @@ interface ReentryPreset {
   box: NormalizedBox | null;
   /** Whether a reload of the page would bring the box back. */
   isStored: boolean;
-  /** Whether the browser has refused to remove the stored box, which is kept until it does. */
+  /** Whether a box is still stored that the browser has refused to remove. */
   isRemovalFailed: boolean;
 }
 
@@ -58,12 +58,15 @@ export function useReentryLoupe(
     ...selection,
     preset,
     savePreset: canSave
-      ? () =>
-          setPreset({
+      ? () => {
+          const isStored = saveReentryBox(projectId, shownBox);
+          setPreset((current) => ({
             box: shownBox,
-            isStored: saveReentryBox(projectId, shownBox),
-            isRemovalFailed: false,
-          })
+            isStored,
+            // Only a new box replaces the one that could not be removed.
+            isRemovalFailed: current.isRemovalFailed && !isStored,
+          }));
+        }
       : null,
     zoomOnPreset: savedBox && (() => loupe.capture(savedBox)),
     removePreset: () => {

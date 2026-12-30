@@ -43,7 +43,7 @@ export const ReentryLoupePanel: React.FC<{ reentry: ReentryLoupe }> = ({
           </StudioButton>
         )}
       </LoupeToolbar>
-      {!preset.isStored && !preset.isRemovalFailed && (
+      {!preset.isStored && (
         <StudioNotice tone="warning">
           This browser cannot store the re-entry box, so it is lost when you
           close or reload the page.

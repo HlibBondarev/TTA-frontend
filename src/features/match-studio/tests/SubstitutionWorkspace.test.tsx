@@ -1036,7 +1036,7 @@ describe("Loupe of the substitutions", () => {
     expect(screen.getByText(ZOOM)).toBeDisabled();
   });
 
-  it("does not call a box lost that may come back", async () => {
+  it("tells both that a box is not stored and that the old one may come back", async () => {
     vi.spyOn(console, "warn").mockImplementation(() => {});
     localStorage.setItem(ITEM, JSON.stringify(BOX));
     await renderWorkspace(withStarters());
@@ -1052,8 +1052,47 @@ describe("Loupe of the substitutions", () => {
     clickText(CLEAR_BOX);
 
     expect(screen.getByText(/could not remove the stored/)).toBeVisible();
-    expect(screen.queryByText(/cannot store/)).not.toBeInTheDocument();
+    expect(screen.getByText(/cannot store the re-entry box/)).toBeVisible();
   });
+
+  it.each([
+    { action: SAVE, storedX: 0.4 },
+    { action: CLEAR_BOX, storedX: undefined },
+  ])(
+    "keeps the warning of a failed removal after a failed save until $action succeeds",
+    async ({ action, storedX }) => {
+      vi.spyOn(console, "warn").mockImplementation(() => {});
+      localStorage.setItem(ITEM, JSON.stringify(BOX));
+      await renderWorkspace(withStarters());
+      await selectMiddle();
+      const refuse = () => {
+        throw new DOMException("Blocked", "SecurityError");
+      };
+      const spies = [
+        vi.spyOn(Storage.prototype, "setItem").mockImplementation(refuse),
+        vi.spyOn(Storage.prototype, "removeItem").mockImplementation(refuse),
+      ];
+      clickText(CLEAR_BOX);
+      expect(screen.getByText(/could not remove the stored/)).toBeVisible();
+
+      clickText(SAVE);
+
+      // The old box is still stored, and the new one is not.
+      expect(localStorage.getItem(ITEM)).toBe(JSON.stringify(BOX));
+      expect(screen.getByText(/could not remove the stored/)).toBeVisible();
+      expect(screen.getByText(/cannot store the re-entry box/)).toBeVisible();
+
+      for (const spy of spies) spy.mockRestore();
+      clickText(action);
+
+      const stored: { x: number } | null = JSON.parse(
+        localStorage.getItem(ITEM) ?? "null",
+      );
+      expect(stored?.x).toBe(storedX);
+      expect(screen.queryByText(/could not remove/)).not.toBeInTheDocument();
+      expect(screen.queryByText(/cannot store/)).not.toBeInTheDocument();
+    },
+  );
 
   it("forgets a failed removal once another box is stored", async () => {
     vi.spyOn(console, "warn").mockImplementation(() => {});
