@@ -1,19 +1,21 @@
 import React, { useEffect, useRef, useState } from "react";
 import { useStudioConfirm } from "../hooks/studioConfirmContext";
-import { useFinalReview, type FinalReview } from "../hooks/useFinalReview";
-import { usePlayerShortcuts } from "../hooks/usePlayerShortcuts";
+import { useFinalReview } from "../hooks/useFinalReview";
 import type { ReviewEditor, ReviewNotice } from "../hooks/useReviewEdits";
+import { useReviewShortcuts } from "../hooks/useReviewShortcuts";
 import type { UseStudioDraftResult } from "../hooks/useStudioDraft";
 import type { UseStudioProjectResult } from "../hooks/useStudioProject";
 import type { StudioEngineClient } from "../services/studioEngineClient";
 import type {
   StudioAnalysisDraft,
+  StudioDraftEvent,
   StudioProject,
 } from "../types/studioEngineTypes";
 import { findDeadInterval } from "../utils/deadTimeSkipUtils";
-import { getFrameSize } from "../utils/frameGeometry";
-import { editEvent } from "../utils/reviewEditUtils";
+import { getFrameSize, isShownAt } from "../utils/frameGeometry";
+import { editEvent, type ReviewContent } from "../utils/reviewEditUtils";
 import { describeEvent, NO_FILTER } from "../utils/reviewTimelineUtils";
+import { findSpatialPartner, placeEvent } from "../utils/spatialSyncUtils";
 import type { StudioStepId } from "../utils/studioSteps";
 import { DraftStep } from "./DraftStep";
 import type { EditSelectedEvent } from "./EventInspector";
@@ -21,13 +23,16 @@ import { EvidencePanel } from "./EvidencePanel";
 import { FrameOverlay } from "./FrameOverlay";
 import { PublishPanel } from "./PublishPanel";
 import { ReviewPanel, type ReviewTab } from "./ReviewPanel";
-import { SpatialMapsPanel } from "./SpatialMapsPanel";
-import { StudioBadge, StudioButton, StudioNotice } from "./StudioControls";
+import { SpatialMapsPanel, type SpatialPlacement } from "./SpatialMapsPanel";
+import {
+  StudioBadge,
+  StudioButton,
+  StudioKeycap,
+  StudioNotice,
+} from "./StudioControls";
 import { StudioVideoPlayer } from "./StudioVideoPlayer";
 
 const STEP_TITLE = "Final Review & Publish";
-/** A swimmer leaves the box of the analysis within about this time. */
-const SAME_MOMENT_SEC = 0.5;
 
 const NOTICES: Readonly<Record<ReviewNotice, string>> = {
   restored: "Your edits of an earlier visit are back.",
@@ -100,12 +105,19 @@ const StorageConflictNotice: React.FC = () => (
   </div>
 );
 
-const isShownNow = (
-  target: { videoTimeSec: number } | null,
-  { playback }: FinalReview,
-): boolean =>
-  target !== null &&
-  Math.abs(target.videoTimeSec - playback.currentSec) <= SAME_MOMENT_SEC;
+/** The bracket keys have other letters on a Ukrainian keyboard, so their place is told, too. */
+const ShortcutLegend: React.FC = () => (
+  <>
+    <StudioKeycap>[</StudioKeycap> <StudioKeycap>]</StudioKeycap>
+    {" (keys next to P): prev/next review · "}
+    <StudioKeycap>1</StudioKeycap>
+    {": accept top candidate · "}
+    <StudioKeycap>C</StudioKeycap>
+    {": confirm · "}
+    <StudioKeycap>Esc</StudioKeycap>
+    {": clear"}
+  </>
+);
 
 export interface FinalReviewStepProps {
   client: StudioEngineClient;
@@ -142,32 +154,46 @@ const FinalReviewWorkspace: React.FC<FinalReviewWorkspaceProps> = ({
   const review = useFinalReview(client, project, draft, editor);
   const { playback, video, selection, evidence, sighting, timeline } = review;
   const { selected } = selection;
-  const { videoRef } = playback;
+  const { videoRef, currentSec } = playback;
   const { region } = evidence.loupe;
+  const partner = selected && findSpatialPartner(selection.events, selected);
 
-  usePlayerShortcuts(containerRef, {
-    togglePlay: playback.togglePlay,
-    step: playback.step,
-    clearSelection: evidence.isSelecting
-      ? evidence.stopSelecting
-      : selection.clear,
-    selectNeighbor: (direction) => {
-      setTab("events");
-      selection.selectNeighbor(direction);
-    },
-  });
   useEffect(() => {
     if (!isActive) videoRef.current?.pause();
   }, [isActive, videoRef]);
 
-  const editSelected: EditSelectedEvent = (label, changes, mergeKey) => {
+  const changeSelected = (
+    label: string,
+    change: (content: ReviewContent, event: StudioDraftEvent) => ReviewContent,
+    mergeKey?: string,
+  ) => {
     if (!selected) return;
     editor.edit(
       `${label} · ${describeEvent(selected)}`,
-      (content) => editEvent(content, selected.id, changes),
+      (content) => change(content, selected),
       mergeKey && `${selected.id}/${mergeKey}`,
     );
   };
+  const editSelected: EditSelectedEvent = (label, changes, mergeKey) =>
+    changeSelected(
+      label,
+      (content, { id }) => editEvent(content, id, changes),
+      mergeKey,
+    );
+  /** Places the event of the other team in the same step, so `undo` takes back both. */
+  const placeSelected = ({ label, changes, map, isSynced }: SpatialPlacement) =>
+    changeSelected(
+      label,
+      (content, event) =>
+        placeEvent(content, event, changes, isSynced ? partner : null),
+      map,
+    );
+  useReviewShortcuts(containerRef, {
+    review,
+    isListShown: tab === "events",
+    showList: () => setTab("events"),
+    onEdit: editSelected,
+  });
   /** Shows an event that a message names, even if the list is somewhere else. */
   const showEvent = (eventId: string) => {
     setTab("events");
@@ -185,19 +211,14 @@ const FinalReviewWorkspace: React.FC<FinalReviewWorkspaceProps> = ({
           <StudioVideoPlayer
             playback={playback}
             source={video}
-            deadInterval={findDeadInterval(
-              timeline.deadIntervals,
-              playback.currentSec,
-            )}
-            shortcuts="[ ]: previous or next event to review · Esc: clear the selection"
+            deadInterval={findDeadInterval(timeline.deadIntervals, currentSec)}
+            shortcuts={<ShortcutLegend />}
             overlay={
               <FrameOverlay
                 frame={getFrameSize(project, draft)}
                 actorBox={sighting?.box ?? null}
-                isActorShown={isShownNow(sighting, review)}
-                loupeBox={
-                  region && isShownNow(region, review) ? region.box : null
-                }
+                isActorShown={isShownAt(sighting, currentSec)}
+                loupeBox={isShownAt(region, currentSec) ? region.box : null}
                 isSelecting={evidence.isSelecting}
                 onSelect={evidence.captureArea}
               />
@@ -212,8 +233,9 @@ const FinalReviewWorkspace: React.FC<FinalReviewWorkspaceProps> = ({
           />
           <SpatialMapsPanel
             event={selected}
+            partner={partner}
             configuration={project.studioSnapshot.sportConfiguration}
-            onEdit={editSelected}
+            onPlace={placeSelected}
           />
         </div>
         <ReviewPanel

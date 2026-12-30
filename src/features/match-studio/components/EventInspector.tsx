@@ -6,8 +6,10 @@ import type {
   StudioEventDefinition,
 } from "../types/studioEngineTypes";
 import {
+  findTopCandidate,
   getEventPlayers,
   getQuickPicks,
+  isPickNeeded,
   type EventPlayer,
 } from "../utils/attributionUtils";
 import { getEventLabel, isGoalRole } from "../utils/eventDefinitionIds";
@@ -17,6 +19,9 @@ import {
   assignMoment,
   assignPlayer,
   canMoveEvent,
+  CONFIRM_CHANGE,
+  CONFIRM_LABEL,
+  getPlayerLabel,
 } from "../utils/reviewEditUtils";
 import { describeEvent, isProtocolEvent } from "../utils/reviewTimelineUtils";
 import { formatStage } from "../utils/studioFormatUtils";
@@ -26,6 +31,7 @@ import { EventBadges } from "./EventBadges";
 import { StudioButton, StudioSelect } from "./StudioControls";
 
 const PICK_HINT = "names this player";
+const TOP_CANDIDATE_KEY = "1";
 
 const describeCandidate = ({ candidate }: EventPlayer): string =>
   candidate
@@ -36,6 +42,8 @@ interface PlayerGroupProps {
   title: string;
   players: readonly EventPlayer[];
   event: StudioDraftEvent;
+  /** Candidate who can also be accepted with a key. */
+  topCandidate: EventPlayer | undefined;
   onPick: (player: EventPlayer) => void;
 }
 
@@ -43,6 +51,7 @@ const PlayerGroup: React.FC<PlayerGroupProps> = ({
   title,
   players,
   event,
+  topCandidate,
   onPick,
 }) =>
   players.length === 0 ? null : (
@@ -59,6 +68,11 @@ const PlayerGroup: React.FC<PlayerGroupProps> = ({
             hint={describeCandidate(player)}
             isSelected={player.lineupId === event.matchLineupId}
             isBenchShown
+            shortcut={
+              player.lineupId === topCandidate?.lineupId
+                ? TOP_CANDIDATE_KEY
+                : undefined
+            }
             onClick={() => onPick(player)}
           />
         ))}
@@ -75,10 +89,12 @@ interface AttributionProps {
 /** Names the player with one click; mount it anew (`key`) for another event. */
 const Attribution: React.FC<AttributionProps> = ({ event, players, onPick }) => {
   const [isLineupShown, setIsLineupShown] = useState(false);
-  // The player of a team event only stands for the team, so there is rarely a reason to change it.
-  const isPickNeeded = !event.isTeamEvent || event.matchLineupId === null;
-  const picks = isPickNeeded ? getQuickPicks(players, event) : [];
-  const group = { event, onPick };
+  const picks = isPickNeeded(event) ? getQuickPicks(players, event) : [];
+  const group = {
+    event,
+    topCandidate: findTopCandidate(players, event),
+    onPick,
+  };
   return (
     <div className="space-y-2">
       {isLineupShown ? (
@@ -273,7 +289,7 @@ export const EventInspector: React.FC<EventInspectorProps> = ({
         event={event}
         players={getEventPlayers(timeline.source, event)}
         onPick={(player) =>
-          onEdit(`Player #${player.capNumber}`, assignPlayer(player))
+          onEdit(getPlayerLabel(player), assignPlayer(player))
         }
       />
       <DefinitionFields
@@ -285,9 +301,10 @@ export const EventInspector: React.FC<EventInspectorProps> = ({
         <StudioButton
           variant="primary"
           disabled={!event.needsReview}
-          onClick={() => onEdit("Confirm", { needsReview: false })}
+          shortcut="C"
+          onClick={() => onEdit(CONFIRM_LABEL, CONFIRM_CHANGE)}
         >
-          Confirm
+          {CONFIRM_LABEL}
         </StudioButton>
         <StudioButton
           disabled={!isMovable}

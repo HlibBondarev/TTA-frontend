@@ -11,7 +11,8 @@ import { isGoalRole } from "./eventDefinitionIds";
 
 /** Changes of the final review. None of them modifies its input, so every step can be undone. */
 
-const MAX_COORDINATE = 100;
+/** Coordinates are percentages of the field or of the shot map. */
+export const MAX_COORDINATE = 100;
 /** Two decimal places, the precision in which TTA stores a coordinate. */
 const COORDINATE_FACTOR = 100;
 const MANUAL_PROMPT_CODE = "MANUAL";
@@ -164,6 +165,15 @@ export const assignPlayer = ({
   resolvedCapNumber: capNumber,
   needsReview: false,
 });
+
+/** Describes that change for `undo`. */
+export const getPlayerLabel = ({
+  capNumber,
+}: Pick<EventPlayerRef, "capNumber">): string => `Player #${capNumber}`;
+
+export const CONFIRM_LABEL = "Confirm";
+/** Accepts an event as it is. */
+export const CONFIRM_CHANGE: EventChanges = { needsReview: false };
 
 /** Marks what led to a goal; the goal itself is only known from the analysis. */
 export const assignLeadToGoal = (isLeadToGoal: boolean): EventChanges =>

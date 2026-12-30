@@ -10,6 +10,7 @@ import { WATER_POLO_EVENT_IDS as IDS } from "../utils/eventDefinitionIds";
 import {
   createMatchRecord,
   createVideoMoment,
+  findCurrentVisualHints,
   findSubstitutionWarnings,
   getExclusionDurationSec,
   getPlayerStatus,
@@ -26,6 +27,7 @@ import {
   createMatchSnapshot,
   createPresence,
   createStartingPresences,
+  createVisualHint,
   OTHER_EVENT_IDS,
 } from "./fixtures/draftFixtures";
 import { getLineupId } from "./fixtures/studioFixtures";
@@ -213,10 +215,10 @@ describe("early end of an exclusion", () => {
   });
 
   it.each<[string, StudioDraftEvent]>([
-    ["a save", createDraftEvent(OTHER_EVENT_IDS.save, "home", 1, 205)],
+    ["a save", createDraftEvent(IDS.save, "home", 1, 205)],
     [
       "a blocked shot",
-      createDraftEvent(OTHER_EVENT_IDS.shotBlocked, "guest", 5, 205),
+      createDraftEvent(IDS.shotBlocked, "guest", 5, 205),
     ],
     [
       "a missed shot",
@@ -571,5 +573,44 @@ describe("mergeSubstitutionWarnings", () => {
       { eventId: live.eventId },
       { eventId: "later" },
     ]);
+  });
+});
+
+describe("findCurrentVisualHints", () => {
+  const snapshot = createMatchSnapshot();
+  const others = createStartingPresences("home", [1, 2]);
+  const find = (
+    presences: StudioPresence[],
+    events: StudioDraftEvent[] = [],
+  ) =>
+    findCurrentVisualHints(
+      [createVisualHint(8, 200), createVisualHint(4, 100)],
+      createMatchRecord(snapshot, createDraft({ events })),
+      indexPresences(presences, snapshot),
+    ).map(({ capNumber }) => capNumber);
+
+  it("are in the order of the video while the players are on the bench", () => {
+    expect(find(others)).toEqual([4, 8]);
+  });
+
+  it("say nothing until somebody of the team is entered for the period", () => {
+    expect(find([])).toEqual([]);
+    expect(find(createStartingPresences("guest"))).toEqual([]);
+  });
+
+  it("disappear once the player is in the water at that moment", () => {
+    expect(find([...others, createPresence("home", 8, 150, 300)])).toEqual([4]);
+    expect(find([...others, createPresence("home", 8, 210, 300)])).toEqual([
+      4, 8,
+    ]);
+  });
+
+  it("say nothing about a player who is excluded or disqualified", () => {
+    const events = [
+      createDraftEvent(IDS.exclusion, "home", 4, 95),
+      createDraftEvent(IDS.redCard, "home", 8, 150),
+    ];
+
+    expect(find(others, events)).toEqual([]);
   });
 });

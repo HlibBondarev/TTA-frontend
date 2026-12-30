@@ -73,6 +73,25 @@ export const getQuickPicks = (
     .toSorted(compareCandidates);
 
 /**
+ * Tells whether somebody has to be named. The player of a team event only stands for the team, so
+ * there is rarely a reason to change it.
+ */
+export const isPickNeeded = ({
+  isTeamEvent,
+  matchLineupId,
+}: Pick<StudioDraftEvent, "isTeamEvent" | "matchLineupId">): boolean =>
+  !isTeamEvent || matchLineupId === null;
+
+/** The best candidate of the analysis, who can be accepted with one key. */
+export const findTopCandidate = (
+  players: readonly EventPlayer[],
+  event: StudioDraftEvent,
+): EventPlayer | undefined =>
+  isPickNeeded(event)
+    ? getQuickPicks(players, event).find(({ candidate }) => candidate !== null)
+    : undefined;
+
+/**
  * Player to whom TTA assigns an event of the whole team, chosen like in the engine: the goalkeeper
  * of the period, any goalkeeper, the captain or the lowest cap in the water. If nobody is known to
  * be there, a player from the bench stands for the team.

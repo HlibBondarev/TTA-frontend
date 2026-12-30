@@ -5,6 +5,7 @@ import type {
 } from "../types/studioEngineTypes";
 import {
   findTeamRepresentative,
+  findTopCandidate,
   getActivePlayers,
   getEventPlayers,
   getQuickPicks,
@@ -155,5 +156,31 @@ describe("player who stands for a team", () => {
 
   it("comes from the bench if nobody is known to be in the water", () => {
     expect(find(withPlayers([3, 4]))).toBe(1);
+  });
+});
+
+describe("findTopCandidate", () => {
+  const source = createSource();
+  const find = (event: StudioDraftEvent) =>
+    findTopCandidate(getEventPlayers(source, event), event)?.capNumber;
+
+  it("is the best candidate of the analysis", () => {
+    const candidateLineupIds = [createCandidate(5, 0.4), createCandidate(6, 0.7)];
+
+    expect(find(createEvent(null, { candidateLineupIds }))).toBe(6);
+  });
+
+  it("does not exist if the analysis names nobody", () => {
+    expect(find(createEvent(null))).toBeUndefined();
+  });
+
+  it("is only offered for a team event without a player", () => {
+    const changes = {
+      isTeamEvent: true,
+      candidateLineupIds: [createCandidate(6, 0.7)],
+    };
+
+    expect(find(createEvent(1, changes))).toBeUndefined();
+    expect(find(createEvent(null, changes))).toBe(6);
   });
 });

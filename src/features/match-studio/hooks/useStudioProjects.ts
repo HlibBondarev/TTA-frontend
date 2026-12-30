@@ -2,6 +2,7 @@ import { useCallback, useState } from "react";
 import { getErrorMessage } from "../../tournaments/utils/tournamentHelpers";
 import type { StudioEngineClient } from "../services/studioEngineClient";
 import type { StudioProjectSummary } from "../types/studioEngineTypes";
+import { clearReentryBox } from "../utils/loupePresetStorage";
 import { removeReviewOfDeletedProject } from "../utils/reviewStorage";
 import { useAsyncResource, type AsyncResource } from "./useAsyncResource";
 
@@ -41,6 +42,7 @@ export function useStudioProjects(
     try {
       await client.deleteProject(projectId);
       removeReviewOfDeletedProject(projectId);
+      clearReentryBox(projectId);
     } catch (err) {
       setDeleteError(getErrorMessage(err, DELETE_ERROR));
     } finally {

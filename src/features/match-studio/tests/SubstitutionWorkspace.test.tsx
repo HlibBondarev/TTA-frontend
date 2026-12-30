@@ -17,6 +17,7 @@ import {
   createDraftEvent,
   createPresence,
   createStartingPresences,
+  createVisualHint,
 } from "./fixtures/draftFixtures";
 import {
   getVideo,
@@ -30,6 +31,7 @@ import {
   createStitchedState,
   getLineupId,
   getTestVideoUrl,
+  PROJECT_ID,
   type EngineClientMock,
 } from "./fixtures/studioFixtures";
 import {
@@ -758,5 +760,370 @@ describe("review video", () => {
     await renderWorkspace(project, draft);
 
     expect(getVideo().closest(".grid")).toHaveClass(columns);
+  });
+});
+
+describe("hints of the video", () => {
+  const TITLE = /^Seen in Video While on Bench/;
+  const visualSubstitutionHints = [
+    createVisualHint(9, 420, { capConfidence: 0.876, eventName: "Bad Pass" }),
+    createVisualHint(8, 200),
+  ];
+
+  it("stand apart from the missed substitutions", async () => {
+    await renderWorkspace(withStarters(), { visualSubstitutionHints });
+
+    const panel = getPanel("Seen in Video While on Bench (2)");
+    const [first, second] = within(panel).getAllByRole("listitem");
+    expect(first).toHaveTextContent(
+      "Visual · 92%Home #8 · Steal · P1 3:20.0Seek −3s",
+    );
+    expect(first).toHaveAttribute(
+      "title",
+      "The video shows #8, who is on the bench.",
+    );
+    expect(second).toHaveTextContent("Visual · 88%Home #9 · Bad Pass");
+    expect(getPanel("Missed Substitutions (0)")).not.toContainElement(panel);
+    expect(screen.getByText(/Next Warning/)).toBeDisabled();
+
+    clickText("Seek −3s", first);
+    expect(getVideo().currentTime).toBe(197);
+  });
+
+  it("disappear as soon as the substitution is entered", async () => {
+    await renderWorkspace(withStarters(), { visualSubstitutionHints });
+    scrubTo(195);
+
+    clickCaps(4, 8);
+    expect(getPanel(TITLE)).toHaveTextContent("Seen in Video While on Bench (1)");
+    scrubTo(400);
+    clickCaps(5, 9);
+
+    expect(screen.queryByText(TITLE)).not.toBeInTheDocument();
+    clickText(UNDO);
+    expect(getPanel(TITLE)).toBeInTheDocument();
+  });
+
+  it("leave out the team that is not analyzed", async () => {
+    await renderWorkspace(
+      withStarters({ mode: "single_team", singleTeamSide: "guest" }),
+      { visualSubstitutionHints },
+    );
+
+    expect(screen.queryByText(TITLE)).not.toBeInTheDocument();
+  });
+
+  it("are missing in the draft of an older engine", async () => {
+    await renderWorkspace(withStarters(), {
+      visualSubstitutionHints: undefined,
+    });
+
+    expect(screen.queryByText(TITLE)).not.toBeInTheDocument();
+  });
+});
+
+describe("quick jumps", () => {
+  it("also lead to a goal of the protocol without a stoppage", async () => {
+    await renderWorkspace(withStarters(), {
+      events: [createDraftEvent(IDS.goal, "home", 4, 220)],
+    });
+    const strip = within(
+      screen.getByRole("region", { name: "Quick jumps" }),
+    );
+    expect(strip.getByText("Goal 2:37")).toHaveAttribute(
+      "title",
+      "Jumps to 3 seconds before the restart",
+    );
+    const jump = strip.getByText("Goal 3:40");
+    expect(jump).toHaveAttribute("title", expect.stringContaining("protocol"));
+
+    fireEvent.click(jump);
+
+    expect(getVideo().currentTime).toBe(220);
+  });
+});
+
+describe("Loupe of the substitutions", () => {
+  const PAUSE_HINT = "Pause video to use 4K/6.2K Loupe";
+  const SELECT = "Select Loupe Area";
+  const SAVE = "Save as Re-entry Box";
+  const ZOOM = "Zoom Re-entry Box";
+  const CLEAR_BOX = "Clear Re-entry Box";
+  const AREA = "Loupe area on the video";
+  const ITEM = `tta-match-studio-reentry-box:${PROJECT_ID}`;
+  const BOX = { x: 0.7, y: 0.6, w: 0.3, h: 0.4 };
+
+  const settle = (action: () => void) => act(async () => action());
+  /** Without a pointer, the middle of the frame is selected. */
+  const selectMiddle = async () => {
+    clickText(SELECT);
+    await settle(() => fireEvent.click(screen.getByLabelText(AREA)));
+  };
+  const getLastCrop = () => client.fetchNativeCrop.mock.lastCall?.[2];
+  const getMarks = () => document.querySelectorAll("rect");
+
+  beforeEach(() => {
+    localStorage.clear();
+    vi.stubGlobal(
+      "URL",
+      Object.assign(URL, {
+        createObjectURL: () => "blob:crop",
+        revokeObjectURL: vi.fn(),
+      }),
+    );
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("only works while the video is paused", async () => {
+    localStorage.setItem(ITEM, JSON.stringify(BOX));
+    await renderWorkspace(withStarters());
+    expect(screen.queryByText(PAUSE_HINT)).not.toBeInTheDocument();
+    expect(screen.getByText(SELECT)).toBeEnabled();
+    expect(screen.getByText(ZOOM)).toBeEnabled();
+
+    await startPlaying();
+
+    expect(screen.getByText(PAUSE_HINT)).toBeInTheDocument();
+    expect(screen.getByText(SELECT)).toBeDisabled();
+    expect(screen.getByText(ZOOM)).toBeDisabled();
+    expect(client.fetchNativeCrop).not.toHaveBeenCalled();
+  });
+
+  it("enlarges a selected area of the frame that is shown", async () => {
+    await renderWorkspace(withStarters());
+    scrubTo(200);
+
+    await selectMiddle();
+
+    expect(getLastCrop()).toMatchObject({
+      x: 0.4,
+      y: 0.4,
+      w: 0.2,
+      h: 0.2,
+      videoTimeSec: 200,
+    });
+    expect(
+      screen.getByAltText("Original video at 3:20.0"),
+    ).toBeInTheDocument();
+  });
+
+  it("marks the area only around its own moment", async () => {
+    await renderWorkspace(withStarters());
+    scrubTo(200);
+    await selectMiddle();
+    clickText(SELECT);
+    const markCount = getMarks().length;
+    expect(markCount).toBeGreaterThan(0);
+
+    scrubTo(200.4);
+    expect(getMarks()).toHaveLength(markCount);
+    scrubTo(201);
+
+    expect(getMarks().length).toBeLessThan(markCount);
+  });
+
+  it("keeps the re-entry box for later moments and visits", async () => {
+    await renderWorkspace(withStarters());
+    expect(screen.getByText(SAVE)).toBeDisabled();
+    expect(screen.getByText(ZOOM)).toBeDisabled();
+    expect(screen.queryByText(CLEAR_BOX)).not.toBeInTheDocument();
+    await selectMiddle();
+
+    clickText(SAVE);
+    const middle = { x: 0.4, y: 0.4, w: 0.2, h: 0.2 };
+    expect(JSON.parse(localStorage.getItem(ITEM) ?? "")).toEqual(middle);
+    expect(screen.getByText(SAVE)).toBeDisabled();
+    // The browser may be a little ahead of the last update of the position.
+    scrubTo(299);
+    getVideo().currentTime = 300.25;
+    await settle(() => clickText(ZOOM));
+
+    expect(getLastCrop()).toMatchObject({ ...middle, videoTimeSec: 300.25 });
+    expect(client.fetchNativeCrop).toHaveBeenCalledTimes(2);
+  });
+
+  it("starts with the box of the last visit and can forget it", async () => {
+    localStorage.setItem(ITEM, JSON.stringify(BOX));
+    await renderWorkspace(withStarters());
+    scrubTo(200);
+    await settle(() => clickText(ZOOM));
+    expect(getLastCrop()).toMatchObject(BOX);
+
+    clickText(CLEAR_BOX);
+
+    expect(localStorage.getItem(ITEM)).toBeNull();
+    expect(screen.getByText(ZOOM)).toBeDisabled();
+    expect(screen.queryByText(CLEAR_BOX)).not.toBeInTheDocument();
+    // The image stays until it is closed as well.
+    clickText("Clear");
+    expect(screen.queryByAltText(/^Original video/)).not.toBeInTheDocument();
+    expect(screen.queryByText("Clear")).not.toBeInTheDocument();
+  });
+
+  it("goes on without the storage and says so", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new DOMException("Full", "QuotaExceededError");
+    });
+    await renderWorkspace(withStarters());
+    await selectMiddle();
+
+    clickText(SAVE);
+
+    expect(
+      screen.getByText(/This browser cannot store the re-entry box/),
+    ).toBeInTheDocument();
+    await settle(() => clickText(ZOOM));
+    expect(client.fetchNativeCrop).toHaveBeenCalledTimes(2);
+    clickText(CLEAR_BOX);
+    expect(screen.queryByText(/cannot store/)).not.toBeInTheDocument();
+  });
+
+  it("can store the same box again after a failure", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    await renderWorkspace(withStarters());
+    await selectMiddle();
+    vi.spyOn(Storage.prototype, "setItem").mockImplementationOnce(() => {
+      throw new DOMException("Full", "QuotaExceededError");
+    });
+    clickText(SAVE);
+    expect(screen.getByText(/cannot store the re-entry box/)).toBeVisible();
+    expect(localStorage.getItem(ITEM)).toBeNull();
+    expect(screen.getByText(SAVE)).toBeEnabled();
+
+    clickText(SAVE);
+
+    expect(JSON.parse(localStorage.getItem(ITEM) ?? "null")).toEqual({
+      x: 0.4,
+      y: 0.4,
+      w: 0.2,
+      h: 0.2,
+    });
+    expect(screen.queryByText(/cannot store/)).not.toBeInTheDocument();
+    // There is nothing left to store.
+    expect(screen.getByText(SAVE)).toBeDisabled();
+  });
+
+  it("warns until the stored box could be removed", async () => {
+    const WARNING =
+      /could not remove the stored re-entry box, so it may come back after a reload/;
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    localStorage.setItem(ITEM, JSON.stringify(BOX));
+    await renderWorkspace(withStarters());
+    const removeItem = vi
+      .spyOn(Storage.prototype, "removeItem")
+      .mockImplementation(() => {
+        throw new DOMException("Blocked", "SecurityError");
+      });
+
+    clickText(CLEAR_BOX);
+    expect(screen.getByText(WARNING)).toBeVisible();
+    clickText(CLEAR_BOX);
+    expect(screen.getByText(WARNING)).toBeVisible();
+    expect(removeItem).toHaveBeenCalledTimes(2);
+    expect(localStorage.getItem(ITEM)).toBe(JSON.stringify(BOX));
+    // The box is still there, so it can still be used.
+    expect(screen.getByText(ZOOM)).toBeEnabled();
+    removeItem.mockRestore();
+    clickText(CLEAR_BOX);
+
+    expect(localStorage.getItem(ITEM)).toBeNull();
+    expect(screen.queryByText(WARNING)).not.toBeInTheDocument();
+    expect(screen.queryByText(CLEAR_BOX)).not.toBeInTheDocument();
+    expect(screen.getByText(ZOOM)).toBeDisabled();
+  });
+
+  it("tells both that a box is not stored and that the old one may come back", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    localStorage.setItem(ITEM, JSON.stringify(BOX));
+    await renderWorkspace(withStarters());
+    await selectMiddle();
+    const refuse = () => {
+      throw new DOMException("Blocked", "SecurityError");
+    };
+    vi.spyOn(Storage.prototype, "setItem").mockImplementation(refuse);
+    vi.spyOn(Storage.prototype, "removeItem").mockImplementation(refuse);
+    clickText(SAVE);
+    expect(screen.getByText(/cannot store the re-entry box/)).toBeVisible();
+
+    clickText(CLEAR_BOX);
+
+    expect(screen.getByText(/could not remove the stored/)).toBeVisible();
+    expect(screen.getByText(/cannot store the re-entry box/)).toBeVisible();
+  });
+
+  it.each([
+    { action: SAVE, storedX: 0.4 },
+    { action: CLEAR_BOX, storedX: undefined },
+  ])(
+    "keeps the warning of a failed removal after a failed save until $action succeeds",
+    async ({ action, storedX }) => {
+      vi.spyOn(console, "warn").mockImplementation(() => {});
+      localStorage.setItem(ITEM, JSON.stringify(BOX));
+      await renderWorkspace(withStarters());
+      await selectMiddle();
+      const refuse = () => {
+        throw new DOMException("Blocked", "SecurityError");
+      };
+      const spies = [
+        vi.spyOn(Storage.prototype, "setItem").mockImplementation(refuse),
+        vi.spyOn(Storage.prototype, "removeItem").mockImplementation(refuse),
+      ];
+      clickText(CLEAR_BOX);
+      expect(screen.getByText(/could not remove the stored/)).toBeVisible();
+
+      clickText(SAVE);
+
+      // The old box is still stored, and the new one is not.
+      expect(localStorage.getItem(ITEM)).toBe(JSON.stringify(BOX));
+      expect(screen.getByText(/could not remove the stored/)).toBeVisible();
+      expect(screen.getByText(/cannot store the re-entry box/)).toBeVisible();
+
+      for (const spy of spies) spy.mockRestore();
+      clickText(action);
+
+      const stored: { x: number } | null = JSON.parse(
+        localStorage.getItem(ITEM) ?? "null",
+      );
+      expect(stored?.x).toBe(storedX);
+      expect(screen.queryByText(/could not remove/)).not.toBeInTheDocument();
+      expect(screen.queryByText(/cannot store/)).not.toBeInTheDocument();
+    },
+  );
+
+  it("forgets a failed removal once another box is stored", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    localStorage.setItem(ITEM, JSON.stringify(BOX));
+    await renderWorkspace(withStarters());
+    vi.spyOn(Storage.prototype, "removeItem").mockImplementationOnce(() => {
+      throw new DOMException("Blocked", "SecurityError");
+    });
+    clickText(CLEAR_BOX);
+    expect(screen.getByText(/could not remove the stored/)).toBeVisible();
+    await selectMiddle();
+
+    clickText(SAVE);
+
+    expect(screen.queryByText(/could not remove/)).not.toBeInTheDocument();
+    expect(localStorage.getItem(ITEM)).toContain('"x":0.4');
+  });
+
+  it("stops selecting with Escape before it forgets the player", async () => {
+    await renderWorkspace(withStarters());
+    clickCaps(4);
+    clickText(SELECT);
+    expect(screen.getByLabelText(AREA)).toBeInTheDocument();
+
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    // A key that is held down does not go on with the player.
+    fireEvent.keyDown(document.body, { key: "Escape", repeat: true });
+    expect(screen.queryByLabelText(AREA)).not.toBeInTheDocument();
+    expect(getCap(4)).toHaveAttribute("aria-pressed", "true");
+    fireEvent.keyDown(document.body, { key: "Escape" });
+
+    expect(getCap(4)).toHaveAttribute("aria-pressed", "false");
   });
 });

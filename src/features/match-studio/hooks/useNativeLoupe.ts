@@ -9,6 +9,7 @@ import type {
   NormalizedBox,
   StudioNativeCropResult,
 } from "../types/studioEngineTypes";
+import type { FrameRegion } from "../utils/frameGeometry";
 import { useMediaRecovery } from "./useMediaRecovery";
 import type { UseStudioMediaTokenResult } from "./useStudioMediaToken";
 import type { StudioPlayback } from "./useStudioPlayback";
@@ -22,12 +23,6 @@ const ERROR_BY_KIND: Readonly<Partial<Record<StudioEngineErrorKind, string>>> = 
   unavailable: "The local engine is busy with other crops. Try again in a moment.",
 };
 
-/** Region of one frame. */
-export interface LoupeRegion {
-  box: NormalizedBox;
-  videoTimeSec: number;
-}
-
 export interface LoupeImage extends Omit<StudioNativeCropResult, "blob"> {
   /** Object URL; it is released as soon as the image is not shown any more. */
   url: string;
@@ -40,7 +35,7 @@ export interface NativeLoupe {
   isAvailable: boolean;
   status: LoupeStatus;
   /** Region that is loading or shown, or that has failed. */
-  region: LoupeRegion | null;
+  region: FrameRegion | null;
   image: LoupeImage | null;
   errorMessage: string | null;
   /** Cuts out a region of the frame that the video shows, or of another one. */
@@ -52,7 +47,7 @@ export interface NativeLoupe {
 }
 
 interface LoupeOutcome {
-  region: LoupeRegion;
+  region: FrameRegion;
   image: LoupeImage | null;
   errorMessage: string | null;
 }
@@ -67,7 +62,7 @@ const describeError = (err: unknown): string => {
 };
 
 const getStatus = (
-  region: LoupeRegion | null,
+  region: FrameRegion | null,
   outcome: LoupeOutcome | null,
 ): LoupeStatus => {
   if (!region) return "idle";
@@ -95,7 +90,7 @@ export function useNativeLoupe(
   }: Pick<StudioPlayback, "isPlaying" | "videoRef" | "readTimeSec">,
 ): NativeLoupe {
   const recovery = useMediaRecovery(access);
-  const [region, setRegion] = useState<LoupeRegion | null>(null);
+  const [region, setRegion] = useState<FrameRegion | null>(null);
   const [lastOutcome, setLastOutcome] = useState<LoupeOutcome | null>(null);
   const settled = (lastOutcome?.region ?? null) === region ? lastOutcome : null;
   const isPending = region !== null && settled === null;
@@ -108,14 +103,14 @@ export function useNativeLoupe(
   }
 
   const showCrop = useEffectEvent(
-    (target: LoupeRegion, { blob, ...details }: StudioNativeCropResult) =>
+    (target: FrameRegion, { blob, ...details }: StudioNativeCropResult) =>
       setLastOutcome({
         region: target,
         image: { ...details, url: URL.createObjectURL(blob) },
         errorMessage: null,
       }),
   );
-  const handleError = useEffectEvent((target: LoupeRegion, err: unknown) => {
+  const handleError = useEffectEvent((target: FrameRegion, err: unknown) => {
     if (isAccessError(err)) {
       recovery.reportRefusal();
     } else {
@@ -154,11 +149,11 @@ export function useNativeLoupe(
     return () => URL.revokeObjectURL(imageUrl);
   }, [imageUrl]);
 
-  const show = (next: LoupeRegion | null) => {
+  const show = (next: FrameRegion | null) => {
     setLastOutcome(null);
     setRegion(next);
   };
-  const load = (next: LoupeRegion) => {
+  const load = (next: FrameRegion) => {
     recovery.restart();
     show(next);
   };

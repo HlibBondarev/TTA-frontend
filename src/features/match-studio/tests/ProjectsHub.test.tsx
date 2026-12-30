@@ -25,6 +25,7 @@ vi.mock("../../../services/tournamentService", () => ({
 }));
 
 const REVIEW_ITEM = `tta-match-studio-review:${PROJECT_ID}`;
+const REENTRY_ITEM = `tta-match-studio-reentry-box:${PROJECT_ID}`;
 
 let client: EngineClientMock;
 const onOpenProject = vi.fn();
@@ -139,6 +140,7 @@ describe("ProjectsHub", () => {
 
   it("deletes a project only after a confirmation", async () => {
     localStorage.setItem(REVIEW_ITEM, "edits");
+    localStorage.setItem(REENTRY_ITEM, "box");
     await renderHub([createSummary()]);
 
     clickButton("Delete Lions vs Sharks");
@@ -155,6 +157,7 @@ describe("ProjectsHub", () => {
     expect(client.deleteProject).toHaveBeenCalledExactlyOnceWith(PROJECT_ID);
     expect(screen.queryByText("Lions vs Sharks")).not.toBeInTheDocument();
     expect(localStorage.getItem(REVIEW_ITEM)).toBeNull();
+    expect(localStorage.getItem(REENTRY_ITEM)).toBeNull();
   });
 
   it("explains why a project cannot be deleted", async () => {

@@ -13,7 +13,7 @@ import { StudioButton } from "./StudioControls";
 export interface QuickJumpStripProps {
   periods: readonly PeriodBounds[];
   period: PeriodBounds;
-  /** Restarts after goals and timeouts of all periods. */
+  /** Goals and timeouts of all periods. */
   restarts: readonly JumpTarget[];
   warnings: readonly OffCameraSubstitutionWarning[];
   currentSec: number;
@@ -48,14 +48,14 @@ export const QuickJumpStrip: React.FC<QuickJumpStripProps> = ({
       />
       <fieldset className="flex flex-wrap gap-1">
         <legend className="sr-only">
-          {`Restarts after goals and timeouts in P${periodNumber}`}
+          {`Goals and timeouts in P${periodNumber}`}
         </legend>
         {restarts
           .filter((restart) => restart.periodNumber === periodNumber)
-          .map(({ id, label, timeSec }) => (
+          .map(({ id, label, title, timeSec }) => (
             <StudioButton
               key={id}
-              title="Jumps to 3 seconds before the restart"
+              title={title}
               onClick={() => onSeek(timeSec)}
             >
               {`${label} ${formatDuration(timeSec)}`}

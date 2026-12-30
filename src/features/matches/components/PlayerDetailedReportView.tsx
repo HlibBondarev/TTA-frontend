@@ -1,5 +1,6 @@
 import React from "react";
 import type { PlayerDetailedMatchReportResponse } from "../../../services/reportService";
+import { formatCleanMatchTime } from "../../../utils/matchTimeUtils";
 
 export interface PlayerDetailedReportViewProps {
   report: PlayerDetailedMatchReportResponse | null;
@@ -12,7 +13,7 @@ const formatEventTime = (
   timestamp?: string | null,
 ): string => {
   if (normalizedTime) {
-    return normalizedTime;
+    return formatCleanMatchTime(normalizedTime);
   }
   if (timestamp) {
     return new Date(timestamp).toLocaleTimeString();

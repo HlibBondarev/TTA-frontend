@@ -74,6 +74,10 @@ const renderWorkspace = async (project: StudioProject = createProject()) => {
     </StudioConfirmProvider>,
   );
   await screen.findByRole("heading", { name: "Lions vs Sharks" });
+  // The heading may be found before React has run the effects of the opened project.
+  await waitFor(() =>
+    expect(onUnsavedWorkChange).toHaveBeenLastCalledWith(false),
+  );
   return view;
 };
 

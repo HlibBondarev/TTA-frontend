@@ -23,7 +23,8 @@ export const StudioDialogContext = createContext<
 
 /**
  * Returns the function that opens a dialog of its own next to the whole workspace, which is inert
- * until the dialog closes. The dialog keeps what it was opened with, so it shows no later changes.
+ * until the dialog closes. The dialog keeps what it was opened with, so it shows no later changes
+ * unless it follows them with `useLiveValue`.
  */
 export const useStudioDialog = (): ((render: DialogRenderer) => void) => {
   const openDialog = useContext(StudioDialogContext);

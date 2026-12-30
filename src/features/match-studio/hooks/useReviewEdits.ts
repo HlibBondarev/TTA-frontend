@@ -217,7 +217,8 @@ export function useReviewEdits(
     content,
     hasEdits: draftKey === null ? hasEarlierEdits : isChanged,
     hasUnpublishedEdits,
-    isStored: state.isStored,
+    // What another tab has stored are not the edits of this one.
+    isStored: state.isStored && !hasStorageConflict,
     hasStorageConflict,
     notice: state.notice,
     dismissNotice: () => setState((current) => ({ ...current, notice: null })),

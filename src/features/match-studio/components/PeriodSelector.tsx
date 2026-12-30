@@ -27,6 +27,7 @@ export const PeriodSelector: React.FC<PeriodSelectorProps> = ({
         <StudioButton
           key={target.id}
           variant={isShown ? "primary" : "secondary"}
+          title={target.title}
           aria-pressed={isShown}
           onClick={() => onSeek(target.timeSec)}
         >

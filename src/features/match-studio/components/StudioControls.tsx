@@ -22,21 +22,54 @@ const TONE_CLASSES: Readonly<Record<StudioTone, string>> = {
 export const FIELD_CLASS =
   "w-full rounded-lg border border-gray-700 bg-gray-950 px-2 py-1.5 text-xs text-gray-100 disabled:opacity-50";
 
+interface StudioKeycapProps {
+  /** Label of the key. */
+  children: string;
+  /** Set where the shortcut is also announced in another way, e.g. on a button. */
+  isDecorative?: boolean;
+}
+
+/** Key of a keyboard shortcut. */
+export const StudioKeycap: React.FC<StudioKeycapProps> = ({
+  children,
+  isDecorative = false,
+}) => (
+  <kbd
+    aria-hidden={isDecorative || undefined}
+    className="inline-flex h-4 min-w-4 items-center justify-center rounded border border-b-2 border-gray-500 bg-gray-950 px-1 font-mono text-[10px] font-bold leading-none text-gray-100"
+  >
+    {children}
+  </kbd>
+);
+
 interface StudioButtonProps
   extends React.ButtonHTMLAttributes<HTMLButtonElement> {
   variant?: ButtonVariant;
+  /** Key that does the same; it is shown beside the label. */
+  shortcut?: string;
 }
 
 export const StudioButton: React.FC<StudioButtonProps> = ({
   variant = "secondary",
   className = "",
+  shortcut,
+  children,
   ...buttonProps
 }) => (
   <button
     type="button"
+    aria-keyshortcuts={shortcut}
     {...buttonProps}
     className={`rounded-lg border px-3 py-1.5 text-xs font-bold transition-colors enabled:cursor-pointer disabled:cursor-not-allowed disabled:opacity-50 ${BUTTON_CLASSES[variant]} ${className}`}
-  />
+  >
+    {children}
+    {shortcut && (
+      <>
+        {" "}
+        <StudioKeycap isDecorative>{shortcut}</StudioKeycap>
+      </>
+    )}
+  </button>
 );
 
 interface StudioBadgeProps {

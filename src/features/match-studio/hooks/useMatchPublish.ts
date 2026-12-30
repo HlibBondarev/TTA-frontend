@@ -21,6 +21,7 @@ const PUBLISH_ERROR = "The match could not be published.";
 const UNKNOWN_RESULT_HINT =
   "TTA may have stored the match all the same. Publishing it again is safe, because it replaces the same data.";
 const MAX_LISTED_ERRORS = 5;
+const UNAUTHORIZED_STATUS = 401;
 const REQUEST_TIMEOUT_STATUS = 408;
 const FIRST_SERVER_ERROR_STATUS = 500;
 
@@ -80,8 +81,10 @@ export function usePublishReadiness(
 
 export interface MatchPublish {
   isPublishing: boolean;
-  /** Why the last attempt failed. */
+  /** Why the last attempt failed; empty if the sign-in has expired. */
   errorMessages: string[];
+  /** Whether TTA has refused the last attempt because nobody is signed in any more. */
+  isSessionExpired: boolean;
   publish: () => Promise<void>;
 }
 
@@ -102,6 +105,9 @@ const isResultUnknown = (err: unknown): boolean =>
   !(err instanceof ApiError) ||
   err.status === REQUEST_TIMEOUT_STATUS ||
   err.status >= FIRST_SERVER_ERROR_STATUS;
+
+const isUnauthorized = (err: unknown): boolean =>
+  err instanceof ApiError && err.status === UNAUTHORIZED_STATUS;
 
 const describeError = (err: unknown): string[] => {
   const messages =
@@ -125,21 +131,27 @@ export function useMatchPublish(
   const isRunningRef = useRef(false);
   const [isPublishing, setIsPublishing] = useState(false);
   const [errorMessages, setErrorMessages] = useState<string[]>([]);
+  const [isSessionExpired, setIsSessionExpired] = useState(false);
 
   const publish = async () => {
     if (isRunningRef.current) return;
     isRunningRef.current = true;
     setIsPublishing(true);
     setErrorMessages([]);
+    setIsSessionExpired(false);
     try {
       onPublished(await studioBackendService.publishMatchStudio(matchId, request));
     } catch (err) {
-      setErrorMessages(describeError(err));
+      if (isUnauthorized(err)) {
+        setIsSessionExpired(true);
+      } else {
+        setErrorMessages(describeError(err));
+      }
     } finally {
       isRunningRef.current = false;
       setIsPublishing(false);
     }
   };
 
-  return { isPublishing, errorMessages, publish };
+  return { isPublishing, errorMessages, isSessionExpired, publish };
 }
