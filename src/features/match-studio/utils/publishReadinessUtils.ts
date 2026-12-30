@@ -7,6 +7,7 @@ import type {
 } from "../types/studioEngineTypes";
 import {
   indexDefinitions,
+  isScoringDefinition,
   isScoringEvent,
   type DefinitionIndex,
 } from "./eventDefinitionRules";
@@ -372,6 +373,28 @@ const getPoints = (
   return isCredited ? score : 0;
 };
 
+const LEGACY_OWN_GOAL_NOTE =
+  " This older snapshot has no own-goal flag, so own goals of the other team are not counted.";
+
+/**
+ * Tells whether an event of the opponent may be an own goal that an older snapshot does not mark as
+ * one. It may just as well be a conceded goal, so it cannot be counted.
+ */
+const isUnmarkedGoal = (
+  { eventDefinitionId, teamSide }: StudioDraftEvent,
+  side: TeamSide,
+  definitionsById: DefinitionIndex,
+): boolean => {
+  const definition = definitionsById.get(eventDefinitionId);
+  return (
+    teamSide !== side &&
+    definition !== undefined &&
+    isScoringDefinition(definition) &&
+    !definition.isPositive &&
+    definition.isOwnGoal === undefined
+  );
+};
+
 /** An own goal is only known to the other team if both teams are published. */
 const checkScores: Check = ({
   teams,
@@ -386,10 +409,16 @@ const checkScores: Check = ({
       .map((event) => getPoints(event, side, definitionsById))
       .reduce((total, value) => total + value, 0);
     const score = scores[side];
-    return reportIf(
-      score !== null && score !== points,
-      `The final score of ${name} is ${score}, but the events in the list add up to ${points}.`,
-    );
+    if (score === null || score === points) return [];
+    const mayMissOwnGoals =
+      score > points &&
+      events.some((event) => isUnmarkedGoal(event, side, definitionsById));
+    const note = mayMissOwnGoals ? LEGACY_OWN_GOAL_NOTE : "";
+    return [
+      {
+        message: `The final score of ${name} is ${score}, but the events in the list add up to ${points}.${note}`,
+      },
+    ];
   });
 };
 

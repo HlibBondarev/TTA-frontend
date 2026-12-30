@@ -185,7 +185,8 @@ const hasScorerEvent = (
 /**
  * What a protocol event says about a break; `null` if it says nothing. Both teams have an event of
  * the same goal, so a conceded one only counts if the draft leaves out the team that has scored.
- * Nobody else has an event of an own goal.
+ * Nobody else has an event of an own goal. An event with a score is a goal even if it belongs to
+ * the whole team; any other event of a whole team is a timeout.
  */
 const getBreakKind = (
   event: StudioDraftEvent,
@@ -194,12 +195,13 @@ const getBreakKind = (
 ): BreakKind | null => {
   if (!isProtocolEvent(event)) return null;
   const definition = definitionsById.get(event.eventDefinitionId);
-  if (event.isTeamEvent || definition?.isTeamEvent) return "timeout";
-  if (!definition || !isScoringDefinition(definition)) return null;
-  const isRepeated =
-    isConcededDefinition(definition) &&
-    hasScorerEvent(event, events, definitionsById);
-  return isRepeated ? null : "goal";
+  if (definition && isScoringDefinition(definition)) {
+    const isRepeated =
+      isConcededDefinition(definition) &&
+      hasScorerEvent(event, events, definitionsById);
+    return isRepeated ? null : "goal";
+  }
+  return event.isTeamEvent || definition?.isTeamEvent ? "timeout" : null;
 };
 
 /** Goals and timeouts of the protocol that the recording shows. */
