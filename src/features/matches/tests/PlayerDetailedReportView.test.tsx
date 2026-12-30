@@ -89,7 +89,7 @@ describe("PlayerDetailedReportView", () => {
           isPositive: false,
           periodNumber: 2,
           eventTimestamp: "2026-08-18T10:20:00Z",
-          normalizedMatchTime: "00:15:30",
+          normalizedMatchTime: "00:15:30.9409960",
           isLeadToGoal: true,
         },
       ],
@@ -145,8 +145,8 @@ describe("PlayerDetailedReportView", () => {
     expect(within(shotRow).queryByText("-Goal Lead")).not.toBeInTheDocument();
 
     // Check normalized match times
-    expect(screen.getByText("00:02:15")).toBeInTheDocument();
-    expect(screen.getByText("00:15:30")).toBeInTheDocument();
+    expect(screen.getByText("02:15")).toBeInTheDocument();
+    expect(screen.getByText("15:30")).toBeInTheDocument();
   });
 
   it("sorts out-of-order events within a period ascending by normalizedMatchTime and uses eventTimestamp as tie-breaker", () => {
