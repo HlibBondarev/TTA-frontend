@@ -12,7 +12,6 @@ import type {
   TimeAnchorType,
   VisualSubstitutionHint,
 } from "../../types/studioEngineTypes";
-import { WATER_POLO_EVENT_IDS } from "../../utils/eventDefinitionIds";
 import { toVideoTimestamp } from "../../utils/videoTimeUtils";
 import {
   createAnalysisState,
@@ -24,6 +23,11 @@ import {
   MATCH_ID,
   PROJECT_ID,
 } from "./studioFixtures";
+import {
+  WATER_POLO_DEFINITIONS,
+  WATER_POLO_EVENT_IDS,
+  WATER_POLO_PAIRS,
+} from "./waterPoloCatalog";
 
 /**
  * Synthetic analysis of a match of two periods with ten players per team. The first period is
@@ -34,64 +38,17 @@ export const VIDEO_START = "2026-12-05T10:00:00Z";
 const LINEUP_SIZE = 10;
 const VIDEO_SEC = 1200;
 
-/** Actions that Match Studio has no rule for, although one might expect it. */
-export const OTHER_EVENT_IDS = {
-  missedShot: "6f2e8f1a-7b3c-4d5e-8f9a-0b1c2d3e4f70",
-} as const;
+const EVENT_NAMES: ReadonlyMap<string, string> = new Map(
+  WATER_POLO_DEFINITIONS.map(({ id, name }) => [id, name]),
+);
 
-const EVENT_NAMES: Readonly<Record<string, string>> = {
-  [WATER_POLO_EVENT_IDS.steal]: "Steal",
-  [WATER_POLO_EVENT_IDS.goal]: "Goal",
-  [WATER_POLO_EVENT_IDS.turnover]: "Turnover",
-  [WATER_POLO_EVENT_IDS.badPass]: "Bad Pass",
-  [WATER_POLO_EVENT_IDS.offensiveFoul]: "Offensive Foul",
-  // TTA has the same name for both sides of a goal.
-  [WATER_POLO_EVENT_IDS.goalConceded]: "Goal",
-  [WATER_POLO_EVENT_IDS.exclusion]: "Exclusion",
-  [WATER_POLO_EVENT_IDS.ballUnder]: "Ball Under",
-  [WATER_POLO_EVENT_IDS.penaltyCommitted]: "Penalty Committed",
-  [WATER_POLO_EVENT_IDS.redCard]: "Red Card",
-  [WATER_POLO_EVENT_IDS.ownGoal]: "Own Goal",
-  [WATER_POLO_EVENT_IDS.timeout]: "Timeout",
-  [WATER_POLO_EVENT_IDS.shotOnGoal]: "Shot on Goal",
-  [WATER_POLO_EVENT_IDS.save]: "Save",
-  [WATER_POLO_EVENT_IDS.fieldBlock]: "Field Block",
-  [WATER_POLO_EVENT_IDS.shotBlocked]: "Shot Blocked",
-  [WATER_POLO_EVENT_IDS.exclusionEarned]: "Exclusion Earned",
-  [WATER_POLO_EVENT_IDS.penaltyEarned]: "Penalty Earned",
-  [WATER_POLO_EVENT_IDS.penaltyMissed]: "Penalty Missed",
-  [WATER_POLO_EVENT_IDS.sprintWon]: "Sprint Won",
-  [WATER_POLO_EVENT_IDS.sprintLost]: "Sprint Lost",
-  [OTHER_EVENT_IDS.missedShot]: "Missed Shot",
-};
-
-/** Rules of the real match snapshots of TTA. */
-const PENALTY_RULES: Readonly<
-  Record<string, Partial<StudioEventDefinition> | undefined>
-> = {
-  [WATER_POLO_EVENT_IDS.exclusion]: {
-    foulImpact: 1,
-    penaltyDurationSeconds: 18,
-  },
-  [WATER_POLO_EVENT_IDS.penaltyCommitted]: { foulImpact: 1 },
-  [WATER_POLO_EVENT_IDS.redCard]: { foulImpact: 2 },
-};
-
+/** Definitions of the real match snapshots of TTA, with changes by their id. */
 export const createDefinitions = (
   changes: Readonly<Record<string, Partial<StudioEventDefinition>>> = {},
 ): StudioEventDefinition[] =>
-  Object.entries(EVENT_NAMES).map(([id, name]) => ({
-    id,
-    name,
-    shortName: name,
-    isPositive: false,
-    isShot: false,
-    score: 0,
-    foulImpact: 0,
-    penaltyDurationSeconds: null,
-    isTeamEvent: id === WATER_POLO_EVENT_IDS.timeout,
-    ...PENALTY_RULES[id],
-    ...changes[id],
+  WATER_POLO_DEFINITIONS.map((definition) => ({
+    ...definition,
+    ...changes[definition.id],
   }));
 
 export const createMatchSnapshot = (
@@ -101,6 +58,7 @@ export const createMatchSnapshot = (
     homeLineup: createLineup("home", LINEUP_SIZE),
     guestLineup: createLineup("guest", LINEUP_SIZE),
     eventDefinitions: createDefinitions(),
+    eventDefinitionPairs: [...WATER_POLO_PAIRS],
     ...changes,
   });
 
@@ -143,10 +101,10 @@ export const createDraftEvent = (
   videoTimeSec: number,
   changes: Partial<StudioDraftEvent> = {},
 ): StudioDraftEvent => ({
-  id: `${EVENT_NAMES[eventDefinitionId]}-${teamSide}-${capNumber}-${videoTimeSec}`,
+  id: `${EVENT_NAMES.get(eventDefinitionId)}-${teamSide}-${capNumber}-${videoTimeSec}`,
   eventDefinitionId,
   promptCode: "TEST",
-  eventName: EVENT_NAMES[eventDefinitionId],
+  eventName: EVENT_NAMES.get(eventDefinitionId) ?? "",
   isPositive: false,
   isShot: false,
   periodNumber: videoTimeSec < VIDEO_SEC / 2 ? 1 : 2,

@@ -6,7 +6,6 @@ import type {
   StudioSnapshot,
   TeamSide,
 } from "../types/studioEngineTypes";
-import { WATER_POLO_EVENT_IDS as IDS } from "../utils/eventDefinitionIds";
 import {
   createMatchRecord,
   createVideoMoment,
@@ -28,9 +27,9 @@ import {
   createPresence,
   createStartingPresences,
   createVisualHint,
-  OTHER_EVENT_IDS,
 } from "./fixtures/draftFixtures";
 import { getLineupId } from "./fixtures/studioFixtures";
+import { WATER_POLO_EVENT_IDS as IDS } from "./fixtures/waterPoloCatalog";
 
 interface Scenario {
   events?: StudioDraftEvent[];
@@ -118,18 +117,19 @@ describe("length of an exclusion", () => {
     },
   );
 
-  it("is 18 seconds without a definition", () => {
-    const snapshot = createMatchSnapshot({ eventDefinitions: [] });
-
+  it("is 18 seconds at most if no definition has a duration", () => {
     expect(getExclusionDurationSec([])).toBe(18);
-    expect(getStatus(205, { events: [EXCLUSION], snapshot })).toEqual(
-      excluded(13),
-    );
+  });
+
+  it.each([
+    ["has no duration", withExclusion(null)],
+    ["is not known", createMatchSnapshot({ eventDefinitions: [] })],
+  ])("does not exist for a foul that %s", (_case, snapshot) => {
+    expect(getStatus(205, { events: [EXCLUSION], snapshot })).toEqual(ACTIVE);
   });
 
   it.each([
     [18, 217.9, 218],
-    [null, 217.9, 218],
     [15, 214.9, 215],
     [22, 221.9, 222],
   ])(
@@ -206,6 +206,8 @@ describe("early end of an exclusion", () => {
     ["an offensive foul", createDraftEvent(IDS.offensiveFoul, "guest", 5, 205)],
     ["a bad pass", createDraftEvent(IDS.badPass, "guest", 5, 205)],
     ["a ball under water", createDraftEvent(IDS.ballUnder, "guest", 5, 205)],
+    ["a sprint that was won", createDraftEvent(IDS.sprintWon, "home", 5, 205)],
+    ["a sprint that was lost", createDraftEvent(IDS.sprintLost, "guest", 5, 205)],
   ])("comes after %s", (_case, event) => {
     const events = [EXCLUSION, event];
 
@@ -222,7 +224,7 @@ describe("early end of an exclusion", () => {
     ],
     [
       "a missed shot",
-      createDraftEvent(OTHER_EVENT_IDS.missedShot, "guest", 5, 205),
+      createDraftEvent(IDS.missedShot, "guest", 5, 205),
     ],
     ["a goal of the same team", createDraftEvent(IDS.goal, "home", 5, 205)],
     ["a steal of the attackers", createDraftEvent(IDS.steal, "guest", 5, 205)],
@@ -331,14 +333,12 @@ describe("disqualification", () => {
     expect(getStatus(310, { events, snapshot }).kind).toBe(expected);
   });
 
-  it("follows from a red card whatever its definition says", () => {
+  it("does not follow from the name of an event but from its foul impact", () => {
     const snapshot = createMatchSnapshot({
       eventDefinitions: createDefinitions({ [IDS.redCard]: { foulImpact: 1 } }),
     });
 
-    expect(getStatus(310, { events: [RED_CARD], snapshot }).kind).toBe(
-      "DISQUALIFIED",
-    );
+    expect(getStatus(310, { events: [RED_CARD], snapshot })).toEqual(ACTIVE);
   });
 
   const FOULS = [

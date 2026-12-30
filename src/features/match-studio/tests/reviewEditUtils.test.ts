@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import type { StudioDraftEvent } from "../types/studioEngineTypes";
-import { WATER_POLO_EVENT_IDS as IDS } from "../utils/eventDefinitionIds";
 import {
   addAnchor,
   addEvent,
@@ -32,6 +31,7 @@ import {
   createGoalPair,
 } from "./fixtures/draftFixtures";
 import { getLineupId } from "./fixtures/studioFixtures";
+import { WATER_POLO_EVENT_IDS as IDS } from "./fixtures/waterPoloCatalog";
 
 const DEFAULT_FIELDS: MatchFields = {
   homeScore: "2",
@@ -47,9 +47,7 @@ const MOMENT = {
 };
 
 const getDefinition = (id: string) => {
-  const definition = createDefinitions({
-    [IDS.goal]: { isPositive: true, isShot: true },
-  }).find((item) => item.id === id);
+  const definition = createDefinitions().find((item) => item.id === id);
   if (!definition) throw new Error(`There is no definition ${id}.`);
   return definition;
 };
@@ -134,8 +132,8 @@ describe("changes of an event", () => {
     expect(assignDefinition(getDefinition(IDS.save))).toEqual({
       eventDefinitionId: IDS.save,
       eventName: "Save",
-      isPositive: false,
-      isShot: false,
+      isPositive: true,
+      isShot: true,
       isTeamEvent: false,
     });
     expect(assignDefinition(getDefinition(IDS.timeout))).toMatchObject({

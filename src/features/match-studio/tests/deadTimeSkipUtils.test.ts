@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type {
   OffCameraSubstitutionWarning,
   StudioDraftEvent,
+  StudioDraftTimeAnchor,
 } from "../types/studioEngineTypes";
 import {
   findDeadInterval,
@@ -13,16 +14,27 @@ import {
   getWarningSeekSec,
   keepWatchedInterval,
 } from "../utils/deadTimeSkipUtils";
-import { WATER_POLO_EVENT_IDS as IDS } from "../utils/eventDefinitionIds";
 import { getPeriodBounds } from "../utils/videoTimeUtils";
 import {
   createAnchor,
   createAnchors,
+  createDefinitions,
   createDraftEvent,
   createGoalPair,
   createMatchVideo,
 } from "./fixtures/draftFixtures";
 import { getLineupId } from "./fixtures/studioFixtures";
+import {
+  WATER_POLO_DEFINITIONS,
+  WATER_POLO_EVENT_IDS as IDS,
+} from "./fixtures/waterPoloCatalog";
+
+/** Jumps of a water polo match. */
+const getTargets = (
+  anchors: readonly StudioDraftTimeAnchor[],
+  events: readonly StudioDraftEvent[] = [],
+  definitions = WATER_POLO_DEFINITIONS,
+) => getRestartTargets(anchors, events, definitions);
 
 const { segmentMap } = createMatchVideo();
 const periods = getPeriodBounds(createAnchors(), segmentMap, 1200);
@@ -143,7 +155,7 @@ describe("quick jumps", () => {
     ];
 
     const title = "Jumps to 3 seconds before the restart";
-    expect(getRestartTargets(anchors)).toEqual([
+    expect(getTargets(anchors)).toEqual([
       {
         id: "restart-1-100",
         label: "Goal",
@@ -224,12 +236,12 @@ describe("quick jumps of the protocol", () => {
   const getTimes = (
     events: readonly StudioDraftEvent[],
     anchors = createAnchors(),
-  ) => getRestartTargets(anchors, events).map(({ timeSec }) => timeSec);
+  ) => getTargets(anchors, events).map(({ timeSec }) => timeSec);
 
   it("fill in goals and timeouts without a stoppage in the order of time", () => {
     const events = [createTimeout(450), createGoal(220)];
 
-    expect(getRestartTargets(createAnchors(), events)).toMatchObject([
+    expect(getTargets(createAnchors(), events)).toMatchObject([
       { label: "Goal", timeSec: 157 },
       {
         id: `protocol-${events[1].id}`,
@@ -330,5 +342,52 @@ describe("quick jumps of the protocol", () => {
     ["another action", createDraftEvent(IDS.exclusion, "home", 4, 220)],
   ])("leave out %s", (_name, event) => {
     expect(getTimes([event])).toEqual([157, 357, 757]);
+  });
+
+  describe("for a goal that is an event of the whole team", () => {
+    const TEAM = { isTeamEvent: true } as const;
+    const definitions = createDefinitions({
+      [IDS.goal]: TEAM,
+      [IDS.goalConceded]: TEAM,
+    });
+    const getJumps = (events: readonly StudioDraftEvent[]) =>
+      getTargets(createAnchors(), events, definitions).map(
+        ({ label, timeSec }) => `${label} ${timeSec}`,
+      );
+    const STOPPAGES = ["Goal 157", "Timeout 357", "Goal 757"];
+
+    it("belong to the stoppage of the goal instead of adding a timeout", () => {
+      expect(getJumps([createGoal(98, TEAM)])).toEqual(STOPPAGES);
+    });
+
+    it("lead to a goal if it has no stoppage", () => {
+      expect(getJumps([createGoal(220, TEAM)])).toEqual([
+        "Goal 157",
+        "Goal 220",
+        "Timeout 357",
+        "Goal 757",
+      ]);
+    });
+
+    it("list it once for both teams", () => {
+      const pair = createGoalPair(4, 220, { ...PROTOCOL, ...TEAM });
+
+      expect(getJumps(pair)).toEqual([
+        "Goal 157",
+        "Goal 220",
+        "Timeout 357",
+        "Goal 757",
+      ]);
+    });
+
+    it("still lead to a timeout for a team event without a score", () => {
+      expect(getJumps([createTimeout(450)])).toEqual([
+        "Goal 157",
+        "Timeout 357",
+        "Timeout 450",
+        "Goal 757",
+      ]);
+      expect(getJumps([createTimeout(301)])).toEqual(STOPPAGES);
+    });
   });
 });

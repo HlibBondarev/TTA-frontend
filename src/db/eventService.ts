@@ -20,6 +20,7 @@ import {
   resolveEffectiveDisciplinaryRule,
   type EffectiveDisciplinaryRule,
 } from "../features/playerpresences/utils/disciplinaryUtils";
+import { pickKnownMetadata } from "../utils/eventDefinitionMetadata";
 
 const PERIOD_END_ANCHOR_TYPE = 1;
 
@@ -99,11 +100,7 @@ export const replaceSportEventDefinitionsInDb = async (
     isPositive: def.isPositive,
     isShot: def.isShot ?? false,
     score: def.score ?? 0,
-    ...(def.foulImpact !== undefined ? { foulImpact: def.foulImpact } : {}),
-    ...(def.penaltyDurationSeconds !== undefined
-      ? { penaltyDurationSeconds: def.penaltyDurationSeconds }
-      : {}),
-    ...(def.isTeamEvent !== undefined ? { isTeamEvent: def.isTeamEvent } : {}),
+    ...pickKnownMetadata(def),
     isCustom: def.isCustom,
     ownerId: def.ownerId ?? (def.isCustom ? (normalizedUserId ?? null) : null),
   }));

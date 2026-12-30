@@ -10,6 +10,7 @@ import { assignLocation, assignShotLocation } from "../utils/reviewEditUtils";
 import {
   describeSpatialSync,
   type SpatialMap,
+  type SpatialSyncInput,
 } from "../utils/spatialSyncUtils";
 import { StudioButton, StudioPanel, StudioToggleGroup } from "./StudioControls";
 
@@ -63,7 +64,8 @@ export interface SpatialPlacement {
   isSynced: boolean;
 }
 
-export interface SpatialMapsPanelProps {
+export interface SpatialMapsPanelProps
+  extends Pick<SpatialSyncInput, "pairs" | "labelEvent"> {
   event: StudioDraftEvent | null;
   /** Event of the other team that belongs to the same action. */
   partner: StudioDraftEvent | null;
@@ -75,6 +77,8 @@ export interface SpatialMapsPanelProps {
 export const SpatialMapsPanel: React.FC<SpatialMapsPanelProps> = ({
   event,
   partner,
+  pairs,
+  labelEvent,
   configuration,
   onPlace,
 }) => {
@@ -115,7 +119,9 @@ export const SpatialMapsPanel: React.FC<SpatialMapsPanelProps> = ({
               map,
               event,
               partner,
+              pairs,
               isEnabled: isSynced,
+              labelEvent,
             })}
             isEnabled={isSynced}
             onChange={setIsSynced}

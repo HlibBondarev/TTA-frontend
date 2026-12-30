@@ -10,7 +10,6 @@ import {
   getEventPlayers,
   getQuickPicks,
 } from "../utils/attributionUtils";
-import { WATER_POLO_EVENT_IDS as IDS } from "../utils/eventDefinitionIds";
 import { setGoalkeeper } from "../utils/lineupUtils";
 import {
   createMatchRecord,
@@ -25,6 +24,7 @@ import {
   createStartingPresences,
 } from "./fixtures/draftFixtures";
 import { getLineupId } from "./fixtures/studioFixtures";
+import { WATER_POLO_EVENT_IDS as IDS } from "./fixtures/waterPoloCatalog";
 
 const home = (capNumber: number) => getLineupId("home", capNumber);
 const getCaps = (players: readonly { capNumber: number }[]) =>

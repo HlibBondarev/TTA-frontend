@@ -13,7 +13,6 @@ import type {
   StudioDraftEvent,
   StudioProject,
 } from "../../types/studioEngineTypes";
-import { WATER_POLO_EVENT_IDS as IDS } from "../../utils/eventDefinitionIds";
 import { getPresencesFingerprint } from "../../utils/publishRequestUtils";
 import { REVIEW_REASONS } from "../../utils/reviewEditUtils";
 import {
@@ -30,6 +29,7 @@ import {
   getLineupId,
   type EngineClientMock,
 } from "./studioFixtures";
+import { WATER_POLO_EVENT_IDS as IDS } from "./waterPoloCatalog";
 
 /** Match of two periods whose goal and three other events wait for a review. */
 

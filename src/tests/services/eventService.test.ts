@@ -385,6 +385,36 @@ describe("Event Database Service (eventService)", () => {
     expect(records[2]).not.toHaveProperty("isTeamEvent");
   });
 
+  it("should persist possessionChange and isOwnGoal when they are known and omit the keys otherwise", async () => {
+    const definition = {
+      id: "def-own-goal",
+      sportId: "sport-1",
+      name: "Own Goal",
+      shortName: "OG",
+      isPositive: false,
+      isShot: true,
+    };
+
+    await replaceSportEventDefinitionsInDb("sport-1", [
+      { ...definition, possessionChange: "Lost", isOwnGoal: true },
+      { ...definition, possessionChange: "None", isOwnGoal: false },
+      definition,
+    ]);
+
+    const [records] = vi.mocked(db.eventdefinitions.bulkPut).mock
+      .calls[0] as unknown as [EventDefinitionLookup[]];
+    expect(records[0]).toMatchObject({
+      possessionChange: "Lost",
+      isOwnGoal: true,
+    });
+    expect(records[1]).toMatchObject({
+      possessionChange: "None",
+      isOwnGoal: false,
+    });
+    expect(records[2]).not.toHaveProperty("possessionChange");
+    expect(records[2]).not.toHaveProperty("isOwnGoal");
+  });
+
   it("should replace sport event definitions atomically, purge missing IDs for sportId, and clear cache", async () => {
     const updatedSport1Records = [
       {

@@ -1311,6 +1311,22 @@ describe("useEventDefinitionsConfigurator", () => {
       );
     });
 
+    it("should store the possession change and the own goal flag of the response", async () => {
+      const result = await createCustomDefinition({
+        id: "custom-own-goal",
+        possessionChange: "Lost",
+        isOwnGoal: true,
+      });
+
+      const stored = { possessionChange: "Lost", isOwnGoal: true };
+      expect(db.eventdefinitions.put).toHaveBeenCalledWith(
+        expect.objectContaining({ id: "custom-own-goal", ...stored }),
+      );
+      expect(
+        result.current.definitions.find((d) => d.id === "custom-own-goal"),
+      ).toMatchObject(stored);
+    });
+
     it("should keep the submitted flag when the response omits it", async () => {
       await createCustomDefinition({ id: "custom-team-2" }, true);
 
@@ -1341,7 +1357,14 @@ describe("useEventDefinitionsConfigurator", () => {
 
     it("should sync isTeamEvent of loaded definitions to Dexie and omit it when unknown", async () => {
       vi.mocked(eventDefinitionService.getAvailableForSport).mockResolvedValue([
-        { id: "def-timeout", name: "Timeout", isTeamEvent: true, sortOrder: 1 },
+        {
+          id: "def-timeout",
+          name: "Timeout",
+          isTeamEvent: true,
+          possessionChange: "None",
+          isOwnGoal: false,
+          sortOrder: 1,
+        },
         { id: "def-legacy", name: "Legacy", sortOrder: 2 },
       ]);
       renderHook(() =>
@@ -1356,8 +1379,14 @@ describe("useEventDefinitionsConfigurator", () => {
         .calls[0];
       const timeout = records.find((record) => record.id === "def-timeout");
       const legacy = records.find((record) => record.id === "def-legacy");
-      expect(timeout?.isTeamEvent).toBe(true);
+      expect(timeout).toMatchObject({
+        isTeamEvent: true,
+        possessionChange: "None",
+        isOwnGoal: false,
+      });
       expect(legacy).not.toHaveProperty("isTeamEvent");
+      expect(legacy).not.toHaveProperty("possessionChange");
+      expect(legacy).not.toHaveProperty("isOwnGoal");
     });
   });
 

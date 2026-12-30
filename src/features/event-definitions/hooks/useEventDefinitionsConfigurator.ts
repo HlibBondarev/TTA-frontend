@@ -14,6 +14,7 @@ import {
 import { replaceSportEventDefinitionsInDb } from "../../../db/eventService";
 import { db, type EventDefinitionLookup } from "../../../db/ttaDatabase";
 import type { RootState } from "../../../store";
+import { pickKnownMetadata } from "../../../utils/eventDefinitionMetadata";
 
 export type TabType = "POSITIVE" | "NEGATIVE";
 
@@ -78,12 +79,7 @@ const buildCustomDefinitionDraft = (
     isPositive: effectiveIsPositive,
     isShot: Boolean(createdResponse?.isShot ?? fallback.isShot),
     score: createdResponse?.score ?? fallback.score,
-    ...(createdResponse?.foulImpact !== undefined
-      ? { foulImpact: createdResponse.foulImpact }
-      : {}),
-    ...(createdResponse?.penaltyDurationSeconds !== undefined
-      ? { penaltyDurationSeconds: createdResponse.penaltyDurationSeconds }
-      : {}),
+    ...pickKnownMetadata(createdResponse ?? {}),
     isTeamEvent: createdResponse?.isTeamEvent ?? fallback.isTeamEvent,
     isCustom: true,
     isEnabled: true,
@@ -107,12 +103,7 @@ const persistCustomDefinitionToDexie = async (
       isPositive: Boolean(draft.isPositive),
       isShot: Boolean(draft.isShot),
       score: draft.score ?? 0,
-      ...(draft.foulImpact !== undefined
-        ? { foulImpact: draft.foulImpact }
-        : {}),
-      ...(draft.penaltyDurationSeconds !== undefined
-        ? { penaltyDurationSeconds: draft.penaltyDurationSeconds }
-        : {}),
+      ...pickKnownMetadata(draft),
       isTeamEvent: Boolean(draft.isTeamEvent),
       isCustom: true,
       ownerId: ownerId ?? null,
@@ -224,15 +215,7 @@ export function useEventDefinitionsConfigurator({
           isPositive: Boolean(def.isPositive),
           isShot: Boolean(def.isShot),
           score: def.score ?? 0,
-          ...(def.foulImpact !== undefined
-            ? { foulImpact: def.foulImpact }
-            : {}),
-          ...(def.penaltyDurationSeconds !== undefined
-            ? { penaltyDurationSeconds: def.penaltyDurationSeconds }
-            : {}),
-          ...(def.isTeamEvent !== undefined
-            ? { isTeamEvent: def.isTeamEvent }
-            : {}),
+          ...pickKnownMetadata(def),
           isCustom: def.isCustom,
           isEnabled: def.isEnabled ?? true,
           sortOrder: def.sortOrder ?? idx + 1,

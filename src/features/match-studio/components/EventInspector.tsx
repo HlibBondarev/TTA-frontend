@@ -12,7 +12,11 @@ import {
   isPickNeeded,
   type EventPlayer,
 } from "../utils/attributionUtils";
-import { getEventLabel, isGoalRole } from "../utils/eventDefinitionIds";
+import {
+  getEventLabel,
+  isScoringDefinition,
+  type EventLabeler,
+} from "../utils/eventDefinitionRules";
 import {
   assignDefinition,
   assignLeadToGoal,
@@ -142,11 +146,14 @@ const DefinitionFields: React.FC<
   }
 > = ({ event, definitions, onEdit }) => {
   const leadId = useId();
+  const findDefinition = (definitionId: string) =>
+    definitions.find(({ id }) => id === definitionId);
+  const isGoal = isScoringDefinition(findDefinition(event.eventDefinitionId));
   const change = (definitionId: string) => {
-    const definition = definitions.find(({ id }) => id === definitionId);
+    const definition = findDefinition(definitionId);
     if (definition) {
       onEdit(
-        `Change to ${getEventLabel(definitionId, definition.name)}`,
+        `Change to ${getEventLabel(definition, definitions)}`,
         assignDefinition(definition),
       );
     }
@@ -156,9 +163,9 @@ const DefinitionFields: React.FC<
       <StudioSelect
         label="Event Definition"
         value={event.eventDefinitionId}
-        options={definitions.map(({ id, name }) => ({
-          value: id,
-          label: getEventLabel(id, name),
+        options={definitions.map((definition) => ({
+          value: definition.id,
+          label: getEventLabel(definition, definitions),
         }))}
         onChange={change}
       />
@@ -168,7 +175,7 @@ const DefinitionFields: React.FC<
           type="checkbox"
           checked={event.isLeadToGoal}
           // A mark that is wrong on a goal can still be removed.
-          disabled={isGoalRole(event.eventDefinitionId) && !event.isLeadToGoal}
+          disabled={isGoal && !event.isLeadToGoal}
           onChange={({ target }) =>
             onEdit("Lead to goal", assignLeadToGoal(target.checked))
           }
@@ -183,9 +190,11 @@ const DefinitionFields: React.FC<
 const DeleteButtons: React.FC<
   Pick<EventInspectorProps, "event" | "onDelete"> & {
     partner: StudioDraftEvent | undefined;
+    labelEvent: EventLabeler;
   }
-> = ({ event, partner, onDelete }) => {
+> = ({ event, partner, labelEvent, onDelete }) => {
   const confirm = useStudioConfirm();
+  const name = describeEvent(event, labelEvent);
   const requestDelete = (label: string, events: StudioDraftEvent[]) => {
     const remove = () =>
       onDelete(
@@ -198,7 +207,7 @@ const DeleteButtons: React.FC<
     }
     confirm({
       title: "Delete Protocol Event",
-      message: `The paper protocol names this action: ${events.map((item) => describeEvent(item)).join(" and ")}. It will be missing in TTA.`,
+      message: `The paper protocol names this action: ${events.map((item) => describeEvent(item, labelEvent)).join(" and ")}. It will be missing in TTA.`,
       confirmLabel: "Delete",
       onConfirm: remove,
     });
@@ -207,7 +216,7 @@ const DeleteButtons: React.FC<
     <>
       <StudioButton
         variant="danger"
-        onClick={() => requestDelete(`Delete ${describeEvent(event)}`, [event])}
+        onClick={() => requestDelete(`Delete ${name}`, [event])}
       >
         Delete
       </StudioButton>
@@ -215,10 +224,7 @@ const DeleteButtons: React.FC<
         <StudioButton
           variant="danger"
           onClick={() =>
-            requestDelete(`Delete pair of ${describeEvent(event)}`, [
-              event,
-              partner,
-            ])
+            requestDelete(`Delete pair of ${name}`, [event, partner])
           }
         >
           Delete pair
@@ -236,6 +242,7 @@ export const EventInspector: React.FC<EventInspectorProps> = ({
   onDelete,
 }) => {
   const { selection, timeline, playback, periodNumber, readMoment } = review;
+  const { labelEvent } = review;
   const { teams, eventDefinitions } = timeline.source.project.studioSnapshot;
   const { videoTimeSec } = event;
   const partner = selection.events.find(
@@ -256,7 +263,7 @@ export const EventInspector: React.FC<EventInspectorProps> = ({
       className="space-y-3 rounded-xl border border-amber-700 bg-gray-950/60 p-3"
     >
       <div className="flex flex-wrap items-center gap-2 text-xs text-gray-100">
-        <strong className="text-sm">{describeEvent(event)}</strong>
+        <strong className="text-sm">{describeEvent(event, labelEvent)}</strong>
         <span>{`${teams[event.teamSide].name} · P${event.periodNumber}`}</span>
         {videoTimeSec !== null && (
           <StudioButton
@@ -281,7 +288,7 @@ export const EventInspector: React.FC<EventInspectorProps> = ({
           title="Go to the event of the other team"
           onClick={() => selection.select(partner.id)}
         >
-          {`⇄ ${describeEvent(partner)} · ${teams[partner.teamSide].name}`}
+          {`⇄ ${describeEvent(partner, labelEvent)} · ${teams[partner.teamSide].name}`}
         </StudioButton>
       )}
       <Attribution
@@ -317,7 +324,12 @@ export const EventInspector: React.FC<EventInspectorProps> = ({
         >
           Use Video Time
         </StudioButton>
-        <DeleteButtons event={event} partner={partner} onDelete={onDelete} />
+        <DeleteButtons
+          event={event}
+          partner={partner}
+          labelEvent={labelEvent}
+          onDelete={onDelete}
+        />
       </div>
     </section>
   );

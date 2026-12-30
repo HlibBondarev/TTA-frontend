@@ -124,13 +124,19 @@ describe("TTADatabase", () => {
     };
 
     await db.matches.put(match);
-    await db.eventdefinitions.put({ ...legacyDefinition, isTeamEvent: true });
+    const definition = {
+      ...legacyDefinition,
+      isTeamEvent: true,
+      possessionChange: "Lost" as const,
+      isOwnGoal: true,
+    };
+    await db.eventdefinitions.put(definition);
     await db.gameevents.put(event);
     await db.timeanchors.put({ ...legacyAnchor, videoTimeSec: 12.5 });
     await db.playerpresences.put(presence);
 
     expect(await db.matches.get("m-1")).toEqual(match);
-    expect((await db.eventdefinitions.get("def-1"))?.isTeamEvent).toBe(true);
+    expect(await db.eventdefinitions.get("def-1")).toEqual(definition);
     expect(await db.gameevents.get("e-1")).toEqual(event);
     expect((await db.timeanchors.get("a-1"))?.videoTimeSec).toBe(12.5);
     expect(await db.playerpresences.get("p-1")).toEqual(presence);

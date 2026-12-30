@@ -1,10 +1,11 @@
 import { describe, expect, it } from "vitest";
 import type {
   StudioAnalysisDraft,
+  StudioDraftEvent,
   StudioDraftTimeAnchor,
   StudioProject,
+  StudioSnapshot,
 } from "../types/studioEngineTypes";
-import { WATER_POLO_EVENT_IDS as IDS } from "../utils/eventDefinitionIds";
 import {
   hasActivePlay,
   validatePublishReadiness,
@@ -13,14 +14,17 @@ import {
 import {
   createAnalyzedProject,
   createAnchor,
+  createDefinitions,
   createDraft,
   createDraftEvent,
   createGoalPair,
+  createMatchSnapshot,
   createMatchVideo,
   createPresence,
   createStartingPresences,
 } from "./fixtures/draftFixtures";
 import { createAnalysisState, getLineupId } from "./fixtures/studioFixtures";
+import { WATER_POLO_EVENT_IDS as IDS } from "./fixtures/waterPoloCatalog";
 
 const NOW_MS = Date.parse("2026-12-06T12:00:00Z");
 /** The home team wins 1:0, and everything about the match is known. */
@@ -355,7 +359,7 @@ describe("warnings", () => {
     ],
     [
       "a score that the goals contradict",
-      "The final score of Lions is 3, but the list has 1 goal.",
+      "The final score of Lions is 3, but the events in the list add up to 1.",
       withFields({ homeScore: "3" }),
     ],
   ])("include %s", (_name, message, changes) => {
@@ -439,5 +443,60 @@ describe("warnings", () => {
     expect(
       validate({ draft: { events }, ...withFields({ guestScore: "1" }) }),
     ).toEqual({ blockers: [], warnings: [] });
+  });
+
+  describe("compare the final score with the list of", () => {
+    const MODERN = createMatchSnapshot();
+    /** Taken before the database knew own goals. */
+    const LEGACY = createMatchSnapshot({
+      eventDefinitions: createDefinitions().map((definition) => ({
+        ...definition,
+        isOwnGoal: undefined,
+      })),
+    });
+    const OWN_GOAL = createDraftEvent(IDS.ownGoal, "guest", 3, 200);
+    const getMessages = (
+      studioSnapshot: StudioSnapshot,
+      homeScore: string,
+      events: StudioDraftEvent[],
+    ) => {
+      const { blockers, warnings } = validate({
+        draft: { events },
+        project: { studioSnapshot },
+        ...withFields({ homeScore }),
+      });
+      return [...blockers, ...warnings].map(({ message }) => message);
+    };
+
+    it("an older snapshot, and say that own goals may be missing", () => {
+      expect(getMessages(LEGACY, "2", [...PAIR, OWN_GOAL])).toEqual([
+        "The final score of Lions is 2, but the events in the list add up to 1. This older snapshot has no own-goal flag, so own goals of the other team are not counted.",
+      ]);
+    });
+
+    it("a snapshot that knows own goals, and only name the difference", () => {
+      expect(getMessages(MODERN, "2", [...PAIR])).toEqual([
+        "The final score of Lions is 2, but the events in the list add up to 1.",
+      ]);
+      expect(getMessages(MODERN, "2", [...PAIR, OWN_GOAL])).toEqual([]);
+    });
+
+    it("an older snapshot with too many goals, which no own goal explains", () => {
+      expect(getMessages(LEGACY, "0", [...PAIR, OWN_GOAL])).toEqual([
+        "The final score of Lions is 0, but the events in the list add up to 1.",
+      ]);
+    });
+
+    it("an older snapshot in which the opponent has no goal that may be one", () => {
+      const events = [
+        PAIR[0],
+        createDraftEvent(IDS.ownGoal, "home", 3, 200),
+        createDraftEvent(IDS.exclusion, "guest", 4, 210),
+      ];
+
+      expect(getMessages(LEGACY, "2", events)).toEqual([
+        "The final score of Lions is 2, but the events in the list add up to 1.",
+      ]);
+    });
   });
 });

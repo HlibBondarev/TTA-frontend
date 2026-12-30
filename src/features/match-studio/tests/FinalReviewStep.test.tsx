@@ -1,7 +1,6 @@
 import { act, fireEvent, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { StudioEngineError } from "../services/studioEngineError";
-import { WATER_POLO_EVENT_IDS as IDS } from "../utils/eventDefinitionIds";
 import {
   createDraftEvent,
   createMatchSnapshot,
@@ -40,6 +39,7 @@ import {
   clickText,
   getPanel,
 } from "./fixtures/studioInteractions";
+import { WATER_POLO_EVENT_IDS as IDS } from "./fixtures/waterPoloCatalog";
 
 const STEAL_ROW = "P1 0:50.0 4 Steal Lions Lead→Goal";
 const GOAL_ROW = "P1 1:40.0 ? Goal Lions Needs ReviewNo Player";
@@ -291,7 +291,7 @@ describe("final review: selected event", () => {
     const options = within(screen.getByLabelText("Event Definition"))
       .getAllByRole("option")
       .map(({ textContent }) => textContent);
-    expect(options.filter((name) => name.startsWith("Goal"))).toEqual([
+    expect(options.filter((name) => /^Goal\b/.test(name))).toEqual([
       "Goal",
       "Goal Conceded",
     ]);
@@ -1082,7 +1082,7 @@ describe("final review: paired events", () => {
   const FIELD_MAP = "Field Location Map";
   const SYNC = "Sync paired event";
   const { sportConfiguration } = createSnapshot();
-  const studioSnapshot = createSnapshot({
+  const studioSnapshot = createMatchSnapshot({
     sportConfiguration: {
       ...sportConfiguration,
       shotMap: '<svg viewBox="0 0 100 50"><rect width="100" height="50"/></svg>',
@@ -1208,7 +1208,7 @@ describe("final review: paired events", () => {
       { ...block, mirroredEventId: blocked.id },
     ]);
     expect(
-      screen.getByText(/field positions stay independent/),
+      screen.getByText(/^Field Block #5 of the other team is never synced/),
     ).toBeInTheDocument();
 
     placeOnField();

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { StudioDraftEvent } from "../types/studioEngineTypes";
-import { WATER_POLO_EVENT_IDS as IDS } from "../utils/eventDefinitionIds";
+import { createEventLabeler } from "../utils/eventDefinitionRules";
 import {
   compareEvents,
   describeEvent,
@@ -10,6 +10,10 @@ import {
   NO_FILTER,
 } from "../utils/reviewTimelineUtils";
 import { createDraftEvent, createGoalPair } from "./fixtures/draftFixtures";
+import {
+  WATER_POLO_DEFINITIONS,
+  WATER_POLO_EVENT_IDS as IDS,
+} from "./fixtures/waterPoloCatalog";
 
 /** Steal of a home player; the id is its time. */
 const createSteal = (
@@ -44,19 +48,23 @@ describe("order of the events", () => {
 });
 
 describe("names of the events", () => {
+  const labelEvent = createEventLabeler(WATER_POLO_DEFINITIONS);
+  const describeIt = (event: StudioDraftEvent) =>
+    describeEvent(event, labelEvent);
+
   it("tell a conceded goal from a goal, although TTA calls both the same", () => {
     const [goal, conceded] = createGoalPair(5, 100);
     expect([goal.eventName, conceded.eventName]).toEqual(["Goal", "Goal"]);
 
-    expect([goal, conceded].map(describeEvent)).toEqual([
+    expect([goal, conceded].map(describeIt)).toEqual([
       "Goal #5",
       "Goal Conceded #1",
     ]);
   });
 
   it("contain the cap if it is known", () => {
-    expect(describeEvent(createSteal(50))).toBe("Steal #4");
-    expect(describeEvent(createSteal(50, { resolvedCapNumber: null }))).toBe(
+    expect(describeIt(createSteal(50))).toBe("Steal #4");
+    expect(describeIt(createSteal(50, { resolvedCapNumber: null }))).toBe(
       "Steal",
     );
   });

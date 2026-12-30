@@ -5,6 +5,10 @@ import type {
   StudioDraftEvent,
   StudioProject,
 } from "../types/studioEngineTypes";
+import {
+  createEventLabeler,
+  type EventLabeler,
+} from "../utils/eventDefinitionRules";
 import { findActorSighting, type ActorSighting } from "../utils/frameGeometry";
 import { getDefaultMatchFields } from "../utils/publishRequestUtils";
 import type { MatchFields, ReviewMoment } from "../utils/reviewEditUtils";
@@ -58,6 +62,8 @@ export interface FinalReview {
   playback: StudioPlayback;
   video: UseReviewVideoResult;
   selection: EventSelection;
+  /** Names an event so that it cannot be mistaken for the one of the other team. */
+  labelEvent: EventLabeler;
   /** Where the analysis has seen the player of the selected event. */
   sighting: ActorSighting | null;
   evidence: VisualEvidence;
@@ -108,6 +114,7 @@ export function useFinalReview(
 ): FinalReview {
   const { events: reviewedEvents, timeAnchors, matchFields } = content;
   const { projectId } = project;
+  const { eventDefinitions } = project.studioSnapshot;
   const { videoStartUtc } = baseDraft.videoMetadata;
 
   const draft = useMemo(
@@ -136,6 +143,11 @@ export function useFinalReview(
   const { videoRef, seek, readTimeSec, currentSec } = playback;
   const video = useReviewVideo(client, projectId, videoRef);
 
+  // The list of the events is only drawn again if this function changes.
+  const labelEvent = useMemo(
+    () => createEventLabeler(eventDefinitions),
+    [eventDefinitions],
+  );
   const { findNeighbor, ...list } = useEventList(events);
   const { selected } = list;
   const sighting = findActorSighting(baseDraft.events, selected?.id);
@@ -173,6 +185,7 @@ export function useFinalReview(
       select: (eventId) => select(list.events.find(({ id }) => id === eventId)),
       selectNeighbor: (direction) => select(findNeighbor(direction)),
     },
+    labelEvent,
     sighting,
     evidence,
     periodNumber: getPeriodNumber(currentSec),

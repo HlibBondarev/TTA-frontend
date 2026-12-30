@@ -2,6 +2,8 @@ import Dexie, { type Table } from "dexie";
 import type { components } from "../api/types";
 
 export type FoulImpact = components["schemas"]["FoulImpact"];
+/** How the possession changes with an event, from the view of the team of the event. */
+export type PossessionChange = components["schemas"]["PossessionChange"];
 
 export interface SportLookup {
   id: string;
@@ -122,6 +124,9 @@ export interface EventDefinitionLookup {
   penaltyDurationSeconds?: number | null;
   /** Team-level events (e.g. a timeout) are excluded from individual player statistics. */
   isTeamEvent?: boolean;
+  possessionChange?: PossessionChange;
+  /** A standalone own goal, whose score counts for the opponent. */
+  isOwnGoal?: boolean;
 }
 
 export interface UserEventPresetLookup {

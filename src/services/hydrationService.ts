@@ -23,6 +23,7 @@ import {
   UNRECOVERABLE_STATUS_CODES,
   extractErrorStatus,
 } from "../utils/syncErrorUtils";
+import { pickKnownMetadata } from "../utils/eventDefinitionMetadata";
 import {
   deleteMatchLocally,
   type DeleteMatchLocallyOptions,
@@ -871,13 +872,7 @@ const persistHydrationPayloads = async (
         isPositive: Boolean(def.isPositive),
         isShot: Boolean(def.isShot),
         score: def.score ?? 0,
-        ...(def.foulImpact !== undefined ? { foulImpact: def.foulImpact } : {}),
-        ...(def.penaltyDurationSeconds !== undefined
-          ? { penaltyDurationSeconds: def.penaltyDurationSeconds }
-          : {}),
-        ...(def.isTeamEvent !== undefined
-          ? { isTeamEvent: def.isTeamEvent }
-          : {}),
+        ...pickKnownMetadata(def),
         isCustom: def.isCustom,
         isEnabled: def.isEnabled ?? true,
         sortOrder: def.sortOrder ?? idx + 1,

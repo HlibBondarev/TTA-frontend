@@ -7517,6 +7517,12 @@
           },
           "isTeamEvent": {
             "type": "boolean"
+          },
+          "possessionChange": {
+            "$ref": "#/components/schemas/PossessionChange"
+          },
+          "isOwnGoal": {
+            "type": "boolean"
           }
         },
         "additionalProperties": false
@@ -7806,6 +7812,12 @@
           "isTeamEvent": {
             "type": "boolean"
           },
+          "possessionChange": {
+            "$ref": "#/components/schemas/PossessionChange"
+          },
+          "isOwnGoal": {
+            "type": "boolean"
+          },
           "isCustom": {
             "type": "boolean"
           },
@@ -7960,6 +7972,29 @@
         },
         "additionalProperties": false
       },
+      "MatchAnalysisEventDefinitionPairResponse": {
+        "type": "object",
+        "properties": {
+          "firstEventDefinitionId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "secondEventDefinitionId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "syncFieldMirrored": {
+            "type": "boolean"
+          },
+          "syncShotLocation": {
+            "type": "boolean"
+          },
+          "inferByProximity": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      },
       "MatchAnalysisEventDefinitionResponse": {
         "type": "object",
         "properties": {
@@ -7995,6 +8030,12 @@
             "nullable": true
           },
           "isTeamEvent": {
+            "type": "boolean"
+          },
+          "possessionChange": {
+            "$ref": "#/components/schemas/PossessionChange"
+          },
+          "isOwnGoal": {
             "type": "boolean"
           }
         },
@@ -8034,6 +8075,9 @@
           "positionShortName": {
             "type": "string",
             "nullable": true
+          },
+          "isGoalkeeper": {
+            "type": "boolean"
           }
         },
         "additionalProperties": false
@@ -8113,6 +8157,13 @@
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/MatchAnalysisEventDefinitionResponse"
+            },
+            "nullable": true
+          },
+          "eventDefinitionPairs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MatchAnalysisEventDefinitionPairResponse"
             },
             "nullable": true
           }
@@ -8302,6 +8353,13 @@
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/MatchAnalysisEventDefinitionResponse"
+            },
+            "nullable": true
+          },
+          "eventDefinitionPairs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MatchAnalysisEventDefinitionPairResponse"
             },
             "nullable": true
           }
@@ -8605,6 +8663,14 @@
           }
         },
         "additionalProperties": false
+      },
+      "PossessionChange": {
+        "enum": [
+          "None",
+          "Gained",
+          "Lost"
+        ],
+        "type": "string"
       },
       "ProblemDetails": {
         "type": "object",

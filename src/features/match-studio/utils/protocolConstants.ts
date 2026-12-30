@@ -3,7 +3,11 @@ import type {
   ProtocolActionCode,
   ProtocolChecksumName,
 } from "../types/studioEngineTypes";
-import { WATER_POLO_EVENT_IDS } from "./eventDefinitionIds";
+
+/**
+ * The paper protocol of the Ukrainian Water Polo Federation (FWP Ukraine). Nothing in this file
+ * applies to another sport or federation.
+ */
 
 export const CAP_COLORS: readonly CapColor[] = ["white", "blue"];
 
@@ -30,18 +34,34 @@ export const PROTOCOL_ACTIONS: readonly {
   { code: ACTION_UNKNOWN, label: "UNKNOWN – Unreadable" },
 ];
 
+/**
+ * System event definitions of TTA that the action codes of this protocol stand for.
+ *
+ * They only translate the handwritten codes of the Ukrainian Water Polo Federation, which no
+ * database knows. They must stay private to this file: what an event means for a match comes from
+ * its definition in the match snapshot (`eventDefinitionRules.ts`), for every sport alike.
+ */
+const FWP_UKRAINE_EVENT_IDS = {
+  goal: "6f2e8f1a-7b3c-4d5e-8f9a-0b1c2d3e4f57",
+  exclusion: "6f2e8f1a-7b3c-4d5e-8f9a-0b1c2d3e4f73",
+  penaltyCommitted: "6f2e8f1a-7b3c-4d5e-8f9a-0b1c2d3e4f79",
+  redCard: "6f2e8f1a-7b3c-4d5e-8f9a-0b1c2d3e4f80",
+  timeout: "6f2e8f1a-7b3c-4d5e-8f9a-0b1c2d3e4f85",
+  penaltyMissed: "6f2e8f1a-7b3c-4d5e-8f9a-0b1c2d3e4f86",
+} as const;
+
 /** System event definition recorded for each action code; `null` when TTA has no such event. */
 export const EVENT_DEFINITION_ID_BY_ACTION: Readonly<
   Record<ProtocolActionCode, string | null>
 > = {
-  Г: WATER_POLO_EVENT_IDS.goal,
-  В: WATER_POLO_EVENT_IDS.exclusion,
-  ВЗ: WATER_POLO_EVENT_IDS.redCard,
-  БЗ: WATER_POLO_EVENT_IDS.redCard,
-  ЧК: WATER_POLO_EVENT_IDS.redCard,
-  П: WATER_POLO_EVENT_IDS.penaltyCommitted,
-  НР: WATER_POLO_EVENT_IDS.penaltyMissed,
-  ТА: WATER_POLO_EVENT_IDS.timeout,
+  Г: FWP_UKRAINE_EVENT_IDS.goal,
+  В: FWP_UKRAINE_EVENT_IDS.exclusion,
+  ВЗ: FWP_UKRAINE_EVENT_IDS.redCard,
+  БЗ: FWP_UKRAINE_EVENT_IDS.redCard,
+  ЧК: FWP_UKRAINE_EVENT_IDS.redCard,
+  П: FWP_UKRAINE_EVENT_IDS.penaltyCommitted,
+  НР: FWP_UKRAINE_EVENT_IDS.penaltyMissed,
+  ТА: FWP_UKRAINE_EVENT_IDS.timeout,
   ЖК: null,
   UNKNOWN: null,
 };

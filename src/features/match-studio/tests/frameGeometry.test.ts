@@ -1,5 +1,4 @@
 import { describe, expect, it } from "vitest";
-import { WATER_POLO_EVENT_IDS as IDS } from "../utils/eventDefinitionIds";
 import {
   findActorSighting,
   getActorLoupeBox,
@@ -10,6 +9,7 @@ import {
 } from "../utils/frameGeometry";
 import { createDraft, createDraftEvent } from "./fixtures/draftFixtures";
 import { createStitchedState, createStitchState } from "./fixtures/studioFixtures";
+import { WATER_POLO_EVENT_IDS as IDS } from "./fixtures/waterPoloCatalog";
 
 describe("box of the actor", () => {
   it("is read from two corners", () => {

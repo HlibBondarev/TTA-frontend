@@ -5,7 +5,6 @@ import type {
   StudioPresence,
   StudioProject,
 } from "../types/studioEngineTypes";
-import { WATER_POLO_EVENT_IDS as IDS } from "../utils/eventDefinitionIds";
 import {
   buildPublishMatchStudioRequest,
   checkMatchFields,
@@ -30,6 +29,7 @@ import {
   createSnapshot,
   getLineupId,
 } from "./fixtures/studioFixtures";
+import { WATER_POLO_EVENT_IDS as IDS } from "./fixtures/waterPoloCatalog";
 
 const { teams } = createSnapshot();
 const HOME_ID = teams.home.id;

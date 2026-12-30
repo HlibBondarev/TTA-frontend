@@ -1,5 +1,5 @@
 import type { StudioDraftEvent, TeamSide } from "../types/studioEngineTypes";
-import { getEventLabel } from "./eventDefinitionIds";
+import type { EventLabeler } from "./eventDefinitionRules";
 import { parseTimestampUs } from "./videoTimeUtils";
 
 /** Order, filters and jumps of the event list in the final review. */
@@ -32,13 +32,13 @@ export const compareEvents = (
   parseTimestampUs(a.eventTimestamp) - parseTimestampUs(b.eventTimestamp) ||
   compareOptional(a.videoTimeSec, b.videoTimeSec);
 
-/** Names an event in messages, e.g. `Goal #5`. */
-export const describeEvent = ({
-  eventDefinitionId,
-  eventName,
-  resolvedCapNumber,
-}: StudioDraftEvent): string => {
-  const label = getEventLabel(eventDefinitionId, eventName);
+/** Names an event and its player in messages, e.g. `Steal #5`. */
+export const describeEvent = (
+  event: StudioDraftEvent,
+  labelEvent: EventLabeler,
+): string => {
+  const { resolvedCapNumber } = event;
+  const label = labelEvent(event);
   return resolvedCapNumber === null ? label : `${label} #${resolvedCapNumber}`;
 };
 

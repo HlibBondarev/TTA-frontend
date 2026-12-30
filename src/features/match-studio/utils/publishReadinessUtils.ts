@@ -2,9 +2,15 @@ import type {
   StudioDraftEvent,
   StudioDraftTimeAnchor,
   StudioPresence,
+  TeamSide,
   TimeAnchorType,
 } from "../types/studioEngineTypes";
-import { isGoalRole, WATER_POLO_EVENT_IDS } from "./eventDefinitionIds";
+import {
+  indexDefinitions,
+  isScoringDefinition,
+  isScoringEvent,
+  type DefinitionIndex,
+} from "./eventDefinitionRules";
 import {
   checkMatchFields,
   getPublishedTeams,
@@ -73,6 +79,7 @@ interface PublishScope extends ReviewedMatch, PublishContext {
   /** Events of the published teams in match order. */
   events: StudioDraftEvent[];
   presences: StudioPresence[];
+  definitionsById: DefinitionIndex;
 }
 
 type Check = (scope: PublishScope) => PublishIssue[];
@@ -90,6 +97,9 @@ const createScope = (
       .flatMap((team) => getTeamEvents(match, team))
       .toSorted(compareEvents),
     presences: teams.flatMap((team) => getTeamPresences(match, team)),
+    definitionsById: indexDefinitions(
+      match.project.studioSnapshot.eventDefinitions,
+    ),
   };
 };
 
@@ -248,11 +258,10 @@ const checkLineups: Check = ({ events, teams }) => {
   );
 };
 
-const checkGoals: Check = ({ events }) =>
+const checkGoals: Check = ({ events, definitionsById }) =>
   reportEvents(
     events.filter(
-      ({ isLeadToGoal, eventDefinitionId }) =>
-        isLeadToGoal && isGoalRole(eventDefinitionId),
+      (event) => event.isLeadToGoal && isScoringEvent(event, definitionsById),
     ),
     "marked as Lead→Goal although a goal cannot lead to one. Clear the mark.",
   );
@@ -322,10 +331,10 @@ const checkOpenReviews: Check = ({ events }) =>
   );
 
 /** A goal may have been deleted or corrected after the analysis had found its cause. */
-const checkGoalCauses: Check = ({ events }) => {
+const checkGoalCauses: Check = ({ events, definitionsById }) => {
   const goalIds = new Set(
     events
-      .filter(({ eventDefinitionId }) => isGoalRole(eventDefinitionId))
+      .filter((event) => isScoringEvent(event, definitionsById))
       .map(({ id }) => id),
   );
   return reportEvents(
@@ -347,21 +356,69 @@ const checkMissingEvents: Check = ({ teams, events }) => {
   );
 };
 
-/** An own goal counts for the other team, which only knows it if both teams are published. */
-const checkScores: Check = ({ teams, events, matchFields }) => {
+/**
+ * Points that an event brings a team. A conceded goal brings none, because the event of the team
+ * that has scored counts already; an own goal counts for the other team.
+ */
+const getPoints = (
+  { eventDefinitionId, teamSide }: StudioDraftEvent,
+  side: TeamSide,
+  definitionsById: DefinitionIndex,
+): number => {
+  const definition = definitionsById.get(eventDefinitionId);
+  if (!definition) return 0;
+  const { isPositive, isOwnGoal, score } = definition;
+  const isCredited =
+    teamSide === side ? isPositive : !isPositive && isOwnGoal === true;
+  return isCredited ? score : 0;
+};
+
+const LEGACY_OWN_GOAL_NOTE =
+  " This older snapshot has no own-goal flag, so own goals of the other team are not counted.";
+
+/**
+ * Tells whether an event of the opponent may be an own goal that an older snapshot does not mark as
+ * one. It may just as well be a conceded goal, so it cannot be counted.
+ */
+const isUnmarkedGoal = (
+  { eventDefinitionId, teamSide }: StudioDraftEvent,
+  side: TeamSide,
+  definitionsById: DefinitionIndex,
+): boolean => {
+  const definition = definitionsById.get(eventDefinitionId);
+  return (
+    teamSide !== side &&
+    definition !== undefined &&
+    isScoringDefinition(definition) &&
+    !definition.isPositive &&
+    definition.isOwnGoal === undefined
+  );
+};
+
+/** An own goal is only known to the other team if both teams are published. */
+const checkScores: Check = ({
+  teams,
+  events,
+  matchFields,
+  definitionsById,
+}) => {
   const { homeScore, guestScore } = parseMatchFields(matchFields);
   const scores = { home: homeScore, guest: guestScore };
   return teams.flatMap(({ side, name }) => {
-    const goals = events.filter(({ eventDefinitionId, teamSide }) =>
-      teamSide === side
-        ? eventDefinitionId === WATER_POLO_EVENT_IDS.goal
-        : eventDefinitionId === WATER_POLO_EVENT_IDS.ownGoal,
-    ).length;
+    const points = events
+      .map((event) => getPoints(event, side, definitionsById))
+      .reduce((total, value) => total + value, 0);
     const score = scores[side];
-    return reportIf(
-      score !== null && score !== goals,
-      `The final score of ${name} is ${score}, but the list has ${count(goals, "goal")}.`,
-    );
+    if (score === null || score === points) return [];
+    const mayMissOwnGoals =
+      score > points &&
+      events.some((event) => isUnmarkedGoal(event, side, definitionsById));
+    const note = mayMissOwnGoals ? LEGACY_OWN_GOAL_NOTE : "";
+    return [
+      {
+        message: `The final score of ${name} is ${score}, but the events in the list add up to ${points}.${note}`,
+      },
+    ];
   });
 };
 
