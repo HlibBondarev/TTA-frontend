@@ -1,6 +1,7 @@
 import React, { useId, useState } from "react";
 import type { PublishMatchStudioResponse } from "../../../services/studioBackendService";
 import { MatchReportModal } from "../../matches/components/MatchReportModal";
+import { buildStudioReviewVideoUrl } from "../../reports/utils/videoClipUrlUtils";
 import { useStudioDialog } from "../hooks/studioConfirmContext";
 import type { FinalReview } from "../hooks/useFinalReview";
 import { useLiveValue } from "../hooks/useLiveValue";
@@ -19,6 +20,7 @@ import {
   type PublishedTeam,
 } from "../utils/publishRequestUtils";
 import { editMatchFields, type MatchFields } from "../utils/reviewEditUtils";
+import { loadStudioConnection } from "../utils/studioConnectionStorage";
 import { PublishDialog } from "./PublishDialog";
 import {
   FIELD_CLASS,
@@ -34,6 +36,8 @@ interface MatchFieldProps {
   value: string;
   placeholder?: string;
   isNumber?: boolean;
+  /** Button beside the input. */
+  action?: React.ReactNode;
   onChange: (value: string) => void;
 }
 
@@ -42,6 +46,7 @@ const MatchField: React.FC<MatchFieldProps> = ({
   value,
   placeholder,
   isNumber = false,
+  action,
   onChange,
 }) => {
   const inputId = useId();
@@ -53,15 +58,18 @@ const MatchField: React.FC<MatchFieldProps> = ({
       >
         {label}
       </label>
-      <input
-        id={inputId}
-        type="text"
-        inputMode={isNumber ? "decimal" : "url"}
-        value={value}
-        placeholder={placeholder}
-        onChange={(event) => onChange(event.target.value)}
-        className={FIELD_CLASS}
-      />
+      <div className="flex gap-2">
+        <input
+          id={inputId}
+          type="text"
+          inputMode={isNumber ? "decimal" : "url"}
+          value={value}
+          placeholder={placeholder}
+          onChange={(event) => onChange(event.target.value)}
+          className={FIELD_CLASS}
+        />
+        {action}
+      </div>
     </div>
   );
 };
@@ -87,13 +95,34 @@ const MatchForm: React.FC<MatchFormProps> = ({ project, fields, onChange }) => {
     value: fields[name],
     onChange: (value: string) => onChange(labels[name], { [name]: value }),
   });
+  const videoFieldProps = getFieldProps("reviewVideoUrl");
+  const fillLocalVideoUrl = () => {
+    const url = buildStudioReviewVideoUrl(
+      loadStudioConnection().baseUrl,
+      project.projectId,
+    );
+    if (url) videoFieldProps.onChange(url);
+  };
   return (
     <div className="space-y-2">
       <div className="grid grid-cols-[1fr_1fr_1fr_3fr] gap-3">
         <MatchField {...getFieldProps("homeScore")} isNumber />
         <MatchField {...getFieldProps("guestScore")} isNumber />
         <MatchField {...getFieldProps("temperature")} isNumber />
-        <MatchField {...getFieldProps("reviewVideoUrl")} placeholder="https://" />
+        <MatchField
+          {...videoFieldProps}
+          placeholder="https://"
+          action={
+            <StudioButton
+              className="shrink-0 whitespace-nowrap"
+              title="The stitched review video. It plays only in browsers that are connected to this local engine."
+              disabled={project.stitchState.status !== "completed"}
+              onClick={fillLocalVideoUrl}
+            >
+              Use Local Engine Video
+            </StudioButton>
+          }
+        />
       </div>
       <div className="flex items-center justify-between gap-4 text-xs text-gray-200">
         <span className="flex items-center gap-2">
@@ -218,7 +247,10 @@ const PublishResult: React.FC<{
   onOpenMyMatches: () => void;
 }> = ({ project, result, onOpenMyMatches }) => {
   const openDialog = useStudioDialog();
-  const { playground, shotMap } = project.studioSnapshot.sportConfiguration;
+  const { match, sportConfiguration } = project.studioSnapshot;
+  const { playground, shotMap } = sportConfiguration;
+  const reviewVideoUrl =
+    result.response.reviewVideoUrl ?? match.reviewVideoUrl ?? null;
   const { confirmed, unconfirmed } = result.confirmation;
   const isComplete = unconfirmed.length === 0;
   const [team, otherTeam] = confirmed;
@@ -233,6 +265,7 @@ const PublishResult: React.FC<{
         guestTeamName={otherTeam?.name}
         playground={playground}
         shotMap={shotMap}
+        reviewVideoUrl={reviewVideoUrl}
         onClose={close}
       />
     ));
