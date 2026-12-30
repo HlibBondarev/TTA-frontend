@@ -5,20 +5,15 @@ import type {
   StudioDraftEvent,
 } from "../types/studioEngineTypes";
 import { getActorLoupeBox, type ActorSighting } from "../utils/frameGeometry";
-import { useNativeLoupe, type NativeLoupe } from "./useNativeLoupe";
+import { useLoupeSelection, type LoupeSelection } from "./useLoupeSelection";
 import type { UseStudioMediaTokenResult } from "./useStudioMediaToken";
 import type { StudioPlayback } from "./useStudioPlayback";
 
 export type EvidenceTab = "loupe" | "crop_sheet" | "retry_crop_sheet";
 
-export interface VisualEvidence {
-  loupe: NativeLoupe;
+export interface VisualEvidence extends LoupeSelection {
   tab: EvidenceTab;
   selectTab: (tab: EvidenceTab) => void;
-  /** Whether a click or a drag on the video selects a region for the Loupe. */
-  isSelecting: boolean;
-  toggleSelecting: () => void;
-  stopSelecting: () => void;
   /** Shows a region of the frame that the video shows. */
   captureArea: (box: NormalizedBox) => void;
   /** Shows the player of the selected event; `null` if the analysis has not seen anybody. */
@@ -50,23 +45,19 @@ export function useVisualEvidence({
   event,
   sighting,
 }: VisualEvidenceInput): VisualEvidence {
-  const loupe = useNativeLoupe(client, projectId, access, playback);
+  const selection = useLoupeSelection(client, projectId, access, playback);
   const [tab, setTab] = useState<EvidenceTab>("loupe");
-  const [isSelecting, setIsSelecting] = useState(false);
 
   const capture = (box: NormalizedBox, videoTimeSec?: number) => {
     setTab("loupe");
-    loupe.capture(box, videoTimeSec);
+    selection.loupe.capture(box, videoTimeSec);
   };
 
   return {
-    loupe,
+    ...selection,
     // The choice is kept for the next event that has such crops.
     tab: hasTab(event, tab) ? tab : "loupe",
     selectTab: setTab,
-    isSelecting: isSelecting && loupe.isAvailable,
-    toggleSelecting: () => setIsSelecting((current) => !current),
-    stopSelecting: () => setIsSelecting(false),
     captureArea: (box) => capture(box),
     zoomOnActor:
       sighting &&

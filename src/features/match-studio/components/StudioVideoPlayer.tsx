@@ -31,7 +31,7 @@ export interface StudioVideoPlayerProps {
   /** Dead time that the video shows right now. */
   deadInterval: DeadInterval | null;
   /** Shortcuts of the step besides those of the video. */
-  shortcuts?: string;
+  shortcuts?: React.ReactNode;
   /** Drawn over the video. It has to let the mouse through to the controls of the browser. */
   overlay?: React.ReactNode;
 }
@@ -119,7 +119,8 @@ export const StudioVideoPlayer: React.FC<StudioVideoPlayerProps> = ({
         </div>
       </div>
       <p className="text-[11px] text-gray-500">
-        {`Space: play or pause · ← →: 1 second · Shift + ← →: 5 seconds · ${shortcuts}`}
+        {"Space: play or pause · ← →: 1 second · Shift + ← →: 5 seconds · "}
+        {shortcuts}
       </p>
     </div>
   );

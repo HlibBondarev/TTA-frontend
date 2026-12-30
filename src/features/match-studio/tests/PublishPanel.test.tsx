@@ -384,7 +384,7 @@ describe("publishing a match", () => {
     expect(screen.getByText(/^Published for/)).toBeInTheDocument();
   });
 
-  it.each([400, 401, 403, 404, 409, 422])(
+  it.each([400, 403, 404, 409, 422])(
     "only shows why TTA has refused the match (%d)",
     async (status) => {
       publishMatchStudio.mockRejectedValue(
@@ -415,6 +415,63 @@ describe("publishing a match", () => {
     expect(within(getDialog()).getByRole("alert")).toHaveTextContent(
       /^It failed\. TTA may have stored the match all the same\. Publishing it again is safe/,
     );
+  });
+
+  describe("with an expired sign-in", () => {
+    const EXPIRED = new ApiError("API Request failed: 401", 401);
+    const getAlert = () => within(getDialog()).getByRole("alert");
+
+    it("tells how to sign in again, and that the edits are safe", async () => {
+      publishMatchStudio.mockRejectedValueOnce(EXPIRED);
+      await renderReadyReview();
+
+      await publishMatch();
+
+      expect(getAlert()).toHaveTextContent(
+        /^Your TTA sign-in has expired \(401\)\./,
+      );
+      expect(getAlert()).toHaveTextContent(
+        /edits are safely saved in this browser \(localStorage\)\. Reload this page or open TTA in a new tab/,
+      );
+      // Neither the raw message nor the doubt about the result helps here.
+      expect(getDialog()).not.toHaveTextContent("API Request failed");
+      expect(getDialog()).not.toHaveTextContent("may have stored the match");
+      expect(screen.getByText(UNPUBLISHED)).toBeInTheDocument();
+
+      await confirmPublish();
+
+      expect(publishMatchStudio).toHaveBeenCalledTimes(2);
+      expect(screen.getByText(/^Published for/)).toBeInTheDocument();
+    });
+
+    it("warns against a reload if the edits are not stored", async () => {
+      vi.spyOn(console, "warn").mockImplementation(() => {});
+      vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+        throw new DOMException("Full", "QuotaExceededError");
+      });
+      publishMatchStudio.mockRejectedValue(EXPIRED);
+      await renderReadyReview();
+
+      await publishMatch();
+
+      expect(getAlert()).toHaveTextContent(
+        /could not save your final review edits\. Do not reload or close this tab.*Sign in to TTA in a new tab, then come back here and choose "Replace and Publish" once more\.$/,
+      );
+      expect(getAlert()).not.toHaveTextContent("safely saved");
+    });
+
+    it("gives way to the reason of the next failure", async () => {
+      publishMatchStudio.mockRejectedValueOnce(EXPIRED);
+      await renderReadyReview();
+      await publishMatch();
+      publishMatchStudio.mockRejectedValueOnce(
+        new ApiError("Only the owner can do that.", 403),
+      );
+
+      await confirmPublish();
+
+      expect(getAlert()).toHaveTextContent(/^Only the owner can do that\.$/);
+    });
   });
 
   it("keeps what another tab has stored while TTA was answering", async () => {

@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useId, useState } from "react";
 import { InteractivePlayground } from "../../matches/components/InteractivePlayground";
 import { InteractiveShotMap } from "../../matches/components/InteractiveShotMap";
 import { ARROW_KEYS_ATTRIBUTE } from "../hooks/usePlayerShortcuts";
@@ -7,9 +7,11 @@ import type {
   StudioSportConfiguration,
 } from "../types/studioEngineTypes";
 import { assignLocation, assignShotLocation } from "../utils/reviewEditUtils";
+import {
+  describeSpatialSync,
+  type SpatialMap,
+} from "../utils/spatialSyncUtils";
 import { StudioButton, StudioPanel, StudioToggleGroup } from "./StudioControls";
-
-type SpatialMap = "field" | "goal";
 
 /** Some matches were played without a shot map, but a position that is known can be removed. */
 const hasShotMap = ({
@@ -19,24 +21,61 @@ const hasShotMap = ({
 }: StudioDraftEvent): boolean =>
   isShot || shotLocationX !== null || shotLocationY !== null;
 
+interface PairSyncProps {
+  /** What a click on the map does to the event of the other team. */
+  status: string;
+  isEnabled: boolean;
+  onChange: (isEnabled: boolean) => void;
+}
+
+const PairSync: React.FC<PairSyncProps> = ({ status, isEnabled, onChange }) => {
+  const inputId = useId();
+  const statusId = useId();
+  return (
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-gray-200">
+      <span className="flex items-center gap-2">
+        <input
+          id={inputId}
+          type="checkbox"
+          checked={isEnabled}
+          aria-describedby={statusId}
+          onChange={({ target }) => onChange(target.checked)}
+        />
+        <label htmlFor={inputId}>Sync paired event</label>
+      </span>
+      <span id={statusId} className="text-[11px] text-gray-400">
+        {status}
+      </span>
+    </div>
+  );
+};
+
+export interface SpatialPlacement {
+  label: string;
+  changes: Partial<StudioDraftEvent>;
+  map: SpatialMap;
+  /** Whether the event of the other team gets its place as well. */
+  isSynced: boolean;
+}
+
 export interface SpatialMapsPanelProps {
   event: StudioDraftEvent | null;
+  /** Event of the other team that belongs to the same action. */
+  partner: StudioDraftEvent | null;
   configuration: StudioSportConfiguration;
-  onEdit: (
-    label: string,
-    changes: Partial<StudioDraftEvent>,
-    mergeKey: string,
-  ) => void;
+  onPlace: (placement: SpatialPlacement) => void;
 }
 
 /** Places the selected event on the field and, if it is a shot, on the goal. */
 export const SpatialMapsPanel: React.FC<SpatialMapsPanelProps> = ({
   event,
+  partner,
   configuration,
-  onEdit,
+  onPlace,
 }) => {
   const [isOpen, setIsOpen] = useState(false);
   const [chosenMap, setChosenMap] = useState<SpatialMap>("field");
+  const [isSynced, setIsSynced] = useState(true);
   const isShot = event !== null && hasShotMap(event);
   const map = isShot ? chosenMap : "field";
   return (
@@ -66,13 +105,28 @@ export const SpatialMapsPanel: React.FC<SpatialMapsPanelProps> = ({
             value={map}
             onChange={setChosenMap}
           />
+          <PairSync
+            status={describeSpatialSync({
+              map,
+              event,
+              partner,
+              isEnabled: isSynced,
+            })}
+            isEnabled={isSynced}
+            onChange={setIsSynced}
+          />
           {map === "field" ? (
             <InteractivePlayground
               playground={configuration.playground}
               locationX={event.locationX}
               locationY={event.locationY}
               onLocationSelect={(x, y) =>
-                onEdit("Field location", assignLocation(x, y), "field")
+                onPlace({
+                  label: "Field location",
+                  changes: assignLocation(x, y),
+                  map,
+                  isSynced,
+                })
               }
             />
           ) : (
@@ -81,7 +135,12 @@ export const SpatialMapsPanel: React.FC<SpatialMapsPanelProps> = ({
               shotLocationX={event.shotLocationX}
               shotLocationY={event.shotLocationY}
               onShotLocationSelect={(x, y) =>
-                onEdit("Shot location", assignShotLocation(x, y), "goal")
+                onPlace({
+                  label: "Shot location",
+                  changes: assignShotLocation(x, y),
+                  map,
+                  isSynced,
+                })
               }
             />
           )}

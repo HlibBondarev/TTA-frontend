@@ -38,10 +38,10 @@ interface Drag {
 
 export interface FrameOverlayProps {
   frame: FrameSize;
-  /** Player of the selected event. */
-  actorBox: NormalizedBox | null;
+  /** Player of the selected event, if the step has one. */
+  actorBox?: NormalizedBox | null;
   /** Whether the video shows the moment at which the player was in the box. */
-  isActorShown: boolean;
+  isActorShown?: boolean;
   /** Region that the Loupe shows or loads. */
   loupeBox: NormalizedBox | null;
   /** Whether the mouse selects a region for the Loupe. */
@@ -55,8 +55,8 @@ export interface FrameOverlayProps {
  */
 export const FrameOverlay: React.FC<FrameOverlayProps> = ({
   frame,
-  actorBox,
-  isActorShown,
+  actorBox = null,
+  isActorShown = false,
   loupeBox,
   isSelecting,
   onSelect,

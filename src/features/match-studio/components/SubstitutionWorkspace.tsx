@@ -1,5 +1,6 @@
 import React, { useEffect, useRef } from "react";
 import { usePlayerShortcuts } from "../hooks/usePlayerShortcuts";
+import { useReentryLoupe } from "../hooks/useReentryLoupe";
 import { useReviewVideo } from "../hooks/useReviewVideo";
 import { useSubstitutionPass } from "../hooks/useSubstitutionPass";
 import type { StudioEngineClient } from "../services/studioEngineClient";
@@ -7,9 +8,12 @@ import type {
   StudioAnalysisDraft,
   StudioProject,
 } from "../types/studioEngineTypes";
+import { getFrameSize, isShownAt } from "../utils/frameGeometry";
 import type { StudioProjectEdits } from "../utils/projectEditUtils";
 import { suggestStarters } from "../utils/teamBoardUtils";
+import { FrameOverlay } from "./FrameOverlay";
 import { QuickJumpStrip } from "./QuickJumpStrip";
+import { ReentryLoupePanel } from "./ReentryLoupePanel";
 import { StudioNotice } from "./StudioControls";
 import { StudioVideoPlayer } from "./StudioVideoPlayer";
 import { SubstitutionLogPanel } from "./SubstitutionLogPanel";
@@ -48,12 +52,17 @@ export const SubstitutionWorkspace: React.FC<SubstitutionWorkspaceProps> = ({
   const pass = useSubstitutionPass(project, draft, onEdit);
   const { periods, period, boards, warnings, playback, editor } = pass;
   const { videoRef, seek } = playback;
-  const source = useReviewVideo(client, project.projectId, videoRef);
+  const { projectId } = project;
+  const source = useReviewVideo(client, projectId, videoRef);
+  const reentry = useReentryLoupe(client, projectId, source.access, playback);
+  const { region, capture } = reentry.loupe;
 
   usePlayerShortcuts(containerRef, {
     togglePlay: playback.togglePlay,
     step: playback.step,
-    clearSelection: editor.clearSelection,
+    clearSelection: reentry.isSelecting
+      ? reentry.stopSelecting
+      : editor.clearSelection,
   });
   useEffect(() => {
     if (!isActive) videoRef.current?.pause();
@@ -79,6 +88,16 @@ export const SubstitutionWorkspace: React.FC<SubstitutionWorkspaceProps> = ({
             playback={playback}
             source={source}
             deadInterval={pass.deadInterval}
+            overlay={
+              <FrameOverlay
+                frame={getFrameSize(project, draft)}
+                loupeBox={
+                  isShownAt(region, playback.currentSec) ? region.box : null
+                }
+                isSelecting={reentry.isSelecting}
+                onSelect={(box) => capture(box)}
+              />
+            }
           />
           {period ? (
             <QuickJumpStrip
@@ -95,6 +114,7 @@ export const SubstitutionWorkspace: React.FC<SubstitutionWorkspaceProps> = ({
               again.
             </StudioNotice>
           )}
+          <ReentryLoupePanel reentry={reentry} />
         </div>
         {secondBoard}
       </div>
@@ -107,7 +127,11 @@ export const SubstitutionWorkspace: React.FC<SubstitutionWorkspaceProps> = ({
             onSeek={seek}
           />
         )}
-        <SubstitutionWarningsPanel warnings={warnings} onSeek={seek} />
+        <SubstitutionWarningsPanel
+          warnings={warnings}
+          visualHints={pass.visualHints}
+          onSeek={seek}
+        />
       </div>
     </div>
   );

@@ -23,16 +23,32 @@ let playback: StudioPlayback;
 let media: ReturnType<typeof installMediaElement>;
 const clearSelection = vi.fn();
 const onButtonClick = vi.fn();
+const selectNeighbor = vi.fn();
+const confirmSelected = vi.fn();
+const acceptTopCandidate = vi.fn();
+const LIST_ACTIONS = { selectNeighbor, confirmSelected, acceptTopCandidate };
 
 const Player: React.FC<{
   intervals?: readonly DeadInterval[];
   isHidden?: boolean;
   isInert?: boolean;
-}> = ({ intervals = INTERVALS, isHidden = false, isInert = false }) => {
+  /** Actions that only some steps have. */
+  listActions?: Partial<typeof LIST_ACTIONS>;
+}> = ({
+  intervals = INTERVALS,
+  isHidden = false,
+  isInert = false,
+  listActions,
+}) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const current = useStudioPlayback(intervals);
   const { videoRef, videoHandlers, togglePlay, step } = current;
-  usePlayerShortcuts(containerRef, { togglePlay, step, clearSelection });
+  usePlayerShortcuts(containerRef, {
+    togglePlay,
+    step,
+    clearSelection,
+    ...listActions,
+  });
   React.useEffect(() => {
     playback = current;
   });
@@ -45,6 +61,12 @@ const Player: React.FC<{
         <button type="button" onClick={onButtonClick}>
           Cap
         </button>
+        <a href="#help">Help</a>
+        <details>
+          <summary>More</summary>
+        </details>
+        <div role="button" tabIndex={0} aria-label="Custom" />
+        <input type="checkbox" aria-label="Check" />
         <input aria-label="Text" />
         <select aria-label="Select" />
         <textarea aria-label="Area" />
@@ -333,6 +355,73 @@ describe("usePlayerShortcuts", () => {
     expect(document.body).toHaveFocus();
     expect(onButtonClick).toHaveBeenCalledTimes(1);
     expect(fireEvent.mouseDown(input)).toBe(true);
+  });
+
+  it.each(["Help", "More", "Custom", "Check"])(
+    "leaves the space bar to what it activates: %s",
+    (name) => {
+      render(<Player />);
+      const element =
+        screen.queryByLabelText(name) ?? screen.getByText(name);
+
+      expect(press(" ", {}, element)).toBe(true);
+
+      expect(media.play).not.toHaveBeenCalled();
+      // The other keys still reach the video.
+      expect(press("ArrowRight", {}, element)).toBe(false);
+    },
+  );
+
+  it("does not react to Shift and to a key that is held down", () => {
+    render(<Player listActions={LIST_ACTIONS} />);
+
+    for (const init of [{ shiftKey: true }, { repeat: true }]) {
+      press("Escape", init);
+      press("]", { code: "BracketRight", ...init });
+      press("c", { code: "KeyC", ...init });
+      press("1", { code: "Digit1", ...init });
+    }
+    expect(press(" ", { shiftKey: true })).toBe(true);
+
+    expect(clearSelection).not.toHaveBeenCalled();
+    expect(media.play).not.toHaveBeenCalled();
+    for (const action of Object.values(LIST_ACTIONS)) {
+      expect(action).not.toHaveBeenCalled();
+    }
+  });
+
+  it.each([
+    ["English", { previous: "[", next: "]", confirm: "c" }],
+    ["Ukrainian", { previous: "х", next: "ї", confirm: "с" }],
+  ])("knows the keys of the list on a keyboard: %s", (_layout, keys) => {
+    render(<Player listActions={LIST_ACTIONS} />);
+
+    expect(press(keys.previous, { code: "BracketLeft" })).toBe(false);
+    expect(selectNeighbor).toHaveBeenLastCalledWith("previous");
+    expect(press(keys.next, { code: "BracketRight" })).toBe(false);
+    expect(selectNeighbor).toHaveBeenLastCalledWith("next");
+    expect(press(keys.confirm, { code: "KeyC" })).toBe(false);
+    expect(confirmSelected).toHaveBeenCalledTimes(1);
+    expect(press("1", { code: "Digit1" })).toBe(false);
+
+    expect(acceptTopCandidate).toHaveBeenCalledTimes(1);
+  });
+
+  it("leaves the keys of the list alone if there is none", () => {
+    render(<Player />);
+
+    for (const code of ["BracketLeft", "BracketRight", "KeyC", "Digit1"]) {
+      expect(press("x", { code })).toBe(true);
+    }
+  });
+
+  it("leaves copying to the browser", () => {
+    render(<Player listActions={LIST_ACTIONS} />);
+
+    expect(press("c", { code: "KeyC", ctrlKey: true })).toBe(true);
+    expect(press("c", { code: "KeyC", metaKey: true })).toBe(true);
+
+    expect(confirmSelected).not.toHaveBeenCalled();
   });
 
   it("stops listening when the step is closed", () => {

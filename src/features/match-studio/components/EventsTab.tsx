@@ -76,14 +76,14 @@ const FilterBar: React.FC<FilterBarProps> = ({
       <div className="flex items-center gap-2">
         <StudioButton
           disabled={openCount === 0}
-          title="Shortcut: ["
+          shortcut="["
           onClick={() => selectNeighbor("previous")}
         >
           ← Prev Review
         </StudioButton>
         <StudioButton
           disabled={openCount === 0}
-          title="Shortcut: ]"
+          shortcut="]"
           onClick={() => selectNeighbor("next")}
         >
           Next Review →

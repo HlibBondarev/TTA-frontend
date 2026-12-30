@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
-import type { OffCameraSubstitutionWarning } from "../types/studioEngineTypes";
+import type {
+  OffCameraSubstitutionWarning,
+  StudioDraftEvent,
+} from "../types/studioEngineTypes";
 import {
   findDeadInterval,
   findNeighborWarning,
@@ -10,10 +13,13 @@ import {
   getWarningSeekSec,
   keepWatchedInterval,
 } from "../utils/deadTimeSkipUtils";
+import { WATER_POLO_EVENT_IDS as IDS } from "../utils/eventDefinitionIds";
 import { getPeriodBounds } from "../utils/videoTimeUtils";
 import {
   createAnchor,
   createAnchors,
+  createDraftEvent,
+  createGoalPair,
   createMatchVideo,
 } from "./fixtures/draftFixtures";
 import { getLineupId } from "./fixtures/studioFixtures";
@@ -124,7 +130,7 @@ describe("quick jumps", () => {
     ]);
   });
 
-  it("jumps to 3 seconds before the restarts after goals and timeouts", () => {
+  it("jumps to 3 seconds before a restart, or to a whistle without one", () => {
     const anchors = [
       ...createAnchors(),
       createAnchor("StoppageStart", 1, 400, "exclusion"),
@@ -136,11 +142,43 @@ describe("quick jumps", () => {
       createAnchor("StoppageStart", 1, 570, "goal"),
     ];
 
-    expect(getRestartTargets(anchors)).toMatchObject([
-      { label: "Goal", periodNumber: 1, timeSec: 157 },
-      { label: "Timeout", periodNumber: 1, timeSec: 357 },
-      { label: "Goal", periodNumber: 1, timeSec: 500 },
-      { label: "Goal", periodNumber: 2, timeSec: 757 },
+    const title = "Jumps to 3 seconds before the restart";
+    expect(getRestartTargets(anchors)).toEqual([
+      {
+        id: "restart-1-100",
+        label: "Goal",
+        title,
+        periodNumber: 1,
+        timeSec: 157,
+      },
+      {
+        id: "restart-1-300",
+        label: "Timeout",
+        title,
+        periodNumber: 1,
+        timeSec: 357,
+      },
+      {
+        id: "restart-1-500",
+        label: "Goal",
+        title,
+        periodNumber: 1,
+        timeSec: 500,
+      },
+      {
+        id: "restart-1-570",
+        label: "Goal",
+        title: "Jumps to the goal whistle, because its restart was not found",
+        periodNumber: 1,
+        timeSec: 570,
+      },
+      {
+        id: "restart-2-700",
+        label: "Goal",
+        title,
+        periodNumber: 2,
+        timeSec: 757,
+      },
     ]);
   });
 
@@ -163,5 +201,134 @@ describe("quick jumps", () => {
     expect(findNeighborWarning(warnings, 210, "previous")).toBe(third);
     expect(findNeighborWarning(warnings, 210, "next")).toBeUndefined();
     expect(second.videoTimeSec).toBe(200);
+  });
+});
+
+describe("quick jumps of the protocol", () => {
+  const PROTOCOL = { source: "protocol" } as const;
+  const createGoal = (
+    videoTimeSec: number,
+    changes: Partial<StudioDraftEvent> = {},
+  ) => createDraftEvent(IDS.goal, "home", 4, videoTimeSec, changes);
+  const createTimeout = (videoTimeSec: number) =>
+    createDraftEvent(IDS.timeout, "home", 1, videoTimeSec);
+  const createConceded = (
+    videoTimeSec: number,
+    changes: Partial<StudioDraftEvent> = {},
+  ) =>
+    createDraftEvent(IDS.goalConceded, "guest", 1, videoTimeSec, {
+      source: "protocol_mirrored",
+      ...changes,
+    });
+  /** Times of all jumps; the anchors have goals at 100 and 700 s and a timeout at 300 s. */
+  const getTimes = (
+    events: readonly StudioDraftEvent[],
+    anchors = createAnchors(),
+  ) => getRestartTargets(anchors, events).map(({ timeSec }) => timeSec);
+
+  it("fill in goals and timeouts without a stoppage in the order of time", () => {
+    const events = [createTimeout(450), createGoal(220)];
+
+    expect(getRestartTargets(createAnchors(), events)).toMatchObject([
+      { label: "Goal", timeSec: 157 },
+      {
+        id: `protocol-${events[1].id}`,
+        label: "Goal",
+        title:
+          "Jumps to the goal of the protocol, because no stoppage was found for it",
+        periodNumber: 1,
+        timeSec: 220,
+      },
+      { label: "Timeout", timeSec: 357 },
+      {
+        label: "Timeout",
+        title:
+          "Jumps to the timeout of the protocol, because no stoppage was found for it",
+        timeSec: 450,
+      },
+      { label: "Goal", periodNumber: 2, timeSec: 757 },
+    ]);
+  });
+
+  it("do not repeat a goal or a timeout that has a stoppage", () => {
+    const events = [
+      ...createGoalPair(4, 98, PROTOCOL),
+      createTimeout(301),
+      createGoal(712),
+    ];
+
+    expect(getTimes(events)).toEqual([157, 357, 757]);
+  });
+
+  it("do not repeat a goal whose restart was not found", () => {
+    const anchors = [createAnchor("StoppageStart", 1, 500, "goal")];
+
+    expect(getTimes([createGoal(498)], anchors)).toEqual([500]);
+  });
+
+  it("keep two goals in a row apart", () => {
+    // Only the second one has a stoppage, although the first one is close to it as well.
+    expect(getTimes([createGoal(85), createGoal(99)])).toEqual([
+      85, 157, 357, 757,
+    ]);
+    expect(getTimes([createGoal(99), createGoal(110)])).toEqual([
+      110, 157, 357, 757,
+    ]);
+  });
+
+  it("match every stoppage of two goals in a row once", () => {
+    const anchors = [
+      createAnchor("StoppageStart", 1, 100, "goal"),
+      createAnchor("StoppageEnd", 1, 105),
+      createAnchor("StoppageStart", 1, 112, "goal"),
+      createAnchor("StoppageEnd", 1, 130),
+    ];
+
+    expect(getTimes([createGoal(98), createGoal(110)], anchors)).toEqual([
+      102, 127,
+    ]);
+  });
+
+  it("only match a stoppage of the same period and kind", () => {
+    const events = [createGoal(300), createGoal(701, { periodNumber: 1 })];
+
+    expect(getTimes(events)).toEqual([157, 300, 357, 701, 757]);
+  });
+
+  it("do not match a whistle that is far away", () => {
+    expect(getTimes([createGoal(120)])).toEqual([157, 357, 757]);
+    expect(getTimes([createGoal(120.5)])).toEqual([120.5, 157, 357, 757]);
+  });
+
+  it("list a goal of both teams once", () => {
+    const pair = createGoalPair(4, 220, PROTOCOL);
+    const [goal, conceded] = pair;
+
+    expect(getTimes(pair)).toEqual([157, 220, 357, 757]);
+    // One of the two links is enough.
+    expect(getTimes([{ ...goal, mirroredEventId: null }, conceded])).toEqual([
+      157, 220, 357, 757,
+    ]);
+    expect(getTimes([goal, { ...conceded, mirroredEventId: null }])).toEqual([
+      157, 220, 357, 757,
+    ]);
+  });
+
+  it("know a conceded goal of a project with a single team", () => {
+    const orphan = createConceded(220);
+
+    expect(getTimes([orphan])).toEqual([157, 220, 357, 757]);
+    expect(getTimes([{ ...orphan, mirroredEventId: "missing" }])).toEqual([
+      157, 220, 357, 757,
+    ]);
+    expect(getTimes([createConceded(101)])).toEqual([157, 357, 757]);
+  });
+
+  it.each<[string, StudioDraftEvent]>([
+    ["a goal that only the video shows", createGoal(220, { source: "visual" })],
+    ["a goal without a time", createGoal(220, { videoTimeSec: null })],
+    ["another action", createDraftEvent(IDS.exclusion, "home", 4, 220)],
+  ])("leave out %s", (_name, event) => {
+    expect(getTimes([event])).toEqual([157, 357, 757]);
   });
 });

@@ -1,8 +1,11 @@
 import type {
   OffCameraSubstitutionWarning,
   StoppageReason,
+  StudioDraftEvent,
   StudioDraftTimeAnchor,
 } from "../types/studioEngineTypes";
+import { WATER_POLO_EVENT_IDS } from "./eventDefinitionIds";
+import { isProtocolEvent } from "./reviewTimelineUtils";
 import { getStoppagesByPeriod, type PeriodBounds } from "./videoTimeUtils";
 
 /** Parts of the review video without play, and the places that are worth a jump. */
@@ -13,6 +16,11 @@ export const LEAD_SEC = 3;
 const AT_WARNING_SEC = 1;
 /** Seeks are not perfectly exact, so the warning that was just jumped to is not the next one. */
 const SEEK_TOLERANCE_SEC = 0.05;
+/**
+ * A whistle further away than this belongs to something else. A goal has its whistle within 5
+ * seconds, but the engine may have estimated the time of a protocol event.
+ */
+const MAX_WHISTLE_DISTANCE_SEC = 20;
 
 export interface DeadInterval {
   startSec: number;
@@ -24,6 +32,8 @@ export interface DeadInterval {
 export interface JumpTarget {
   id: string;
   label: string;
+  /** Explains where exactly the jump leads. */
+  title: string;
   periodNumber: number;
   timeSec: number;
 }
@@ -104,36 +114,185 @@ export const getPeriodTargets = (
   periods.map(({ periodNumber, startSec }) => ({
     id: `period-${periodNumber}`,
     label: `P${periodNumber}`,
+    title: `Jumps to the start of period ${periodNumber}`,
     periodNumber,
     timeSec: startSec,
   }));
 
-/** Stoppages in which teams usually change players. */
-const RESTART_LABELS: Readonly<Partial<Record<StoppageReason, string>>> = {
+/** Breaks in which teams usually change players. */
+type BreakKind = Extract<StoppageReason, "goal" | "timeout">;
+
+const BREAK_LABELS: Readonly<Record<BreakKind, string>> = {
   goal: "Goal",
   timeout: "Timeout",
 };
 
-/** Shortly before the play goes on after a goal or a timeout. */
+interface MatchBreak {
+  id: string;
+  kind: BreakKind;
+  periodNumber: number;
+  startSec: number;
+}
+
+interface WhistledBreak extends MatchBreak {
+  /** Infinite when the restart was not seen. */
+  endSec: number;
+}
+
+const isBreakKind = (reason: StoppageReason | null): reason is BreakKind =>
+  reason === "goal" || reason === "timeout";
+
+/** Goals and timeouts after which the video analysis has noticed that the play stood still. */
+const getWhistledBreaks = (
+  anchors: readonly StudioDraftTimeAnchor[],
+): WhistledBreak[] =>
+  [...getStoppagesByPeriod(anchors)].flatMap(([periodNumber, stoppages]) =>
+    stoppages.flatMap(({ startSec, endSec, reason }) =>
+      isBreakKind(reason)
+        ? [
+            {
+              id: `restart-${periodNumber}-${startSec}`,
+              kind: reason,
+              periodNumber,
+              startSec,
+              endSec,
+            },
+          ]
+        : [],
+    ),
+  );
+
+/** Tells whether the goal is listed for the team that has scored it as well. */
+const hasScorerEvent = (
+  conceded: StudioDraftEvent,
+  events: readonly StudioDraftEvent[],
+): boolean =>
+  events.some(
+    ({ id, eventDefinitionId, mirroredEventId }) =>
+      eventDefinitionId === WATER_POLO_EVENT_IDS.goal &&
+      (id === conceded.mirroredEventId || mirroredEventId === conceded.id),
+  );
+
+/**
+ * What a protocol event says about a break; `null` if it says nothing. Both teams have an event of
+ * the same goal, so a conceded one only counts if the draft leaves out the team that has scored.
+ */
+const getBreakKind = (
+  event: StudioDraftEvent,
+  events: readonly StudioDraftEvent[],
+): BreakKind | null => {
+  if (!isProtocolEvent(event)) return null;
+  switch (event.eventDefinitionId) {
+    case WATER_POLO_EVENT_IDS.goal:
+      return "goal";
+    case WATER_POLO_EVENT_IDS.goalConceded:
+      return hasScorerEvent(event, events) ? null : "goal";
+    case WATER_POLO_EVENT_IDS.timeout:
+      return "timeout";
+    default:
+      return null;
+  }
+};
+
+/** Goals and timeouts of the protocol that the recording shows. */
+const getProtocolBreaks = (events: readonly StudioDraftEvent[]): MatchBreak[] =>
+  events.flatMap((event) => {
+    const { id, periodNumber, videoTimeSec } = event;
+    const kind = getBreakKind(event, events);
+    return kind && videoTimeSec !== null
+      ? [{ id: `protocol-${id}`, kind, periodNumber, startSec: videoTimeSec }]
+      : [];
+  });
+
+/**
+ * Leaves out the breaks that a whistle belongs to. The closest ones are matched first and every
+ * whistle counts once, so two goals in a row stay two goals.
+ */
+const withoutWhistled = (
+  breaks: readonly MatchBreak[],
+  whistled: readonly WhistledBreak[],
+): MatchBreak[] => {
+  const pairs = breaks
+    .flatMap((item) =>
+      whistled
+        .filter(
+          ({ kind, periodNumber }) =>
+            kind === item.kind && periodNumber === item.periodNumber,
+        )
+        .map((whistle) => ({
+          item,
+          whistle,
+          distanceSec: Math.abs(whistle.startSec - item.startSec),
+        })),
+    )
+    .filter(({ distanceSec }) => distanceSec <= MAX_WHISTLE_DISTANCE_SEC)
+    .toSorted((a, b) => a.distanceSec - b.distanceSec);
+  const matched = new Set<MatchBreak>();
+  for (const { item, whistle } of pairs) {
+    if (matched.has(item) || matched.has(whistle)) continue;
+    matched.add(item);
+    matched.add(whistle);
+  }
+  return breaks.filter((item) => !matched.has(item));
+};
+
+const toRestartTarget = ({
+  id,
+  kind,
+  periodNumber,
+  startSec,
+  endSec,
+}: WhistledBreak): JumpTarget => {
+  const hasRestart = Number.isFinite(endSec);
+  return {
+    id,
+    label: BREAK_LABELS[kind],
+    title: hasRestart
+      ? `Jumps to ${LEAD_SEC} seconds before the restart`
+      : `Jumps to the ${kind} whistle, because its restart was not found`,
+    periodNumber,
+    timeSec: hasRestart ? getLeadInSec(startSec, endSec) : startSec,
+  };
+};
+
+const toProtocolTarget = ({
+  id,
+  kind,
+  periodNumber,
+  startSec,
+}: MatchBreak): JumpTarget => ({
+  id,
+  label: BREAK_LABELS[kind],
+  title: `Jumps to the ${kind} of the protocol, because no stoppage was found for it`,
+  periodNumber,
+  timeSec: startSec,
+});
+
+/**
+ * Jumps to the goals and timeouts of the match: to shortly before the play goes on, or to the
+ * moment itself if nobody knows when that was.
+ *
+ * @param events - Events of the draft. The protocol also knows goals and timeouts for which the
+ *   video analysis has found no stoppage.
+ */
 export const getRestartTargets = (
   anchors: readonly StudioDraftTimeAnchor[],
-): JumpTarget[] =>
-  [...getStoppagesByPeriod(anchors)]
-    .flatMap(([periodNumber, stoppages]) =>
-      stoppages.map(({ startSec, endSec, reason }) => ({
-        id: `restart-${periodNumber}-${startSec}`,
-        label: (reason && RESTART_LABELS[reason]) ?? "",
-        periodNumber,
-        timeSec: getLeadInSec(startSec, endSec),
-      })),
-    )
-    .filter(({ label, timeSec }) => label !== "" && Number.isFinite(timeSec))
-    .toSorted((a, b) => a.timeSec - b.timeSec);
+  events: readonly StudioDraftEvent[] = [],
+): JumpTarget[] => {
+  const whistled = getWhistledBreaks(anchors);
+  return [
+    ...whistled.map(toRestartTarget),
+    ...withoutWhistled(getProtocolBreaks(events), whistled).map(
+      toProtocolTarget,
+    ),
+  ].toSorted((a, b) => a.timeSec - b.timeSec);
+};
 
-/** Where to start watching what a warning is about. */
+/** Where to start watching what a warning or a hint is about. */
 export const getWarningSeekSec = ({
   videoTimeSec,
-}: OffCameraSubstitutionWarning): number => getLeadInSec(0, videoTimeSec);
+}: Pick<OffCameraSubstitutionWarning, "videoTimeSec">): number =>
+  getLeadInSec(0, videoTimeSec);
 
 /** Finds the warning before or after the playback; the warnings must be in time order. */
 export const findNeighborWarning = (

@@ -318,6 +318,7 @@ export const PublishPanel: React.FC<PublishPanelProps> = ({
         project={project}
         request={request}
         warnings={warnings}
+        isReviewStored={editor.isStored}
         onPublished={showResult}
         onClose={close}
       />

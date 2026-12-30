@@ -3,6 +3,7 @@ import type {
   OffCameraSubstitutionWarning,
   StudioAnalysisDraft,
   StudioProject,
+  VisualSubstitutionHint,
 } from "../types/studioEngineTypes";
 import {
   findDeadInterval,
@@ -29,6 +30,8 @@ export interface UseSubstitutionPassResult {
   restarts: JumpTarget[];
   boards: TeamBoard[];
   warnings: OffCameraSubstitutionWarning[];
+  /** Players seen in the video while they are on the bench. */
+  visualHints: VisualSubstitutionHint[];
   playback: StudioPlayback;
   editor: SubstitutionEditor;
 }
@@ -39,12 +42,13 @@ export function useSubstitutionPass(
   draft: StudioAnalysisDraft,
   onEdit: (changes: StudioProjectEdits) => void,
 ): UseSubstitutionPassResult {
-  const { timeAnchors } = draft;
-  const { sides, periods, deadIntervals, source, warnings } = useMatchTimeline(
-    project,
-    draft,
+  const { timeAnchors, events } = draft;
+  const timeline = useMatchTimeline(project, draft);
+  const { sides, periods, deadIntervals, source } = timeline;
+  const restarts = useMemo(
+    () => getRestartTargets(timeAnchors, events),
+    [timeAnchors, events],
   );
-  const restarts = useMemo(() => getRestartTargets(timeAnchors), [timeAnchors]);
 
   const playback = useStudioPlayback(deadIntervals);
   const { currentSec, readTimeSec } = playback;
@@ -59,7 +63,8 @@ export function useSubstitutionPass(
     boards: period
       ? sides.map((side) => createTeamBoard(source, side, period, currentSec))
       : [],
-    warnings,
+    warnings: timeline.warnings,
+    visualHints: timeline.visualHints,
     playback,
     editor,
   };

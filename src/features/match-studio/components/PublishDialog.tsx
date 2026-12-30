@@ -12,6 +12,7 @@ import { StudioButton, StudioNotice } from "./StudioControls";
 
 const TITLE_ID = "studio-publish-title";
 const KEPT_VALUE = "as stored in TTA";
+const CONFIRM_LABEL = "Replace and Publish";
 
 /** What the request contains, line by line. */
 const describeRequest = (
@@ -47,7 +48,24 @@ const describeRequest = (
   ];
 };
 
-export interface PublishDialogProps {
+interface SessionExpiredNoticeProps {
+  /** Whether a reload of the page would bring the edits of the review back. */
+  isReviewStored: boolean;
+}
+
+/** Tells how to sign in again without losing the review. */
+const SessionExpiredNotice: React.FC<SessionExpiredNoticeProps> = ({
+  isReviewStored,
+}) => (
+  <StudioNotice tone="error">
+    <strong className="block">Your TTA sign-in has expired (401).</strong>
+    {isReviewStored
+      ? `Nothing was published. All your final review edits are safely saved in this browser (localStorage). Reload this page or open TTA in a new tab, sign in again, open this project and choose "${CONFIRM_LABEL}" once more.`
+      : `Nothing was published, and this browser could not save your final review edits. Do not reload or close this tab, or they are lost. Sign in to TTA in a new tab, then come back here and choose "${CONFIRM_LABEL}" once more.`}
+  </StudioNotice>
+);
+
+export interface PublishDialogProps extends SessionExpiredNoticeProps {
   project: StudioProject;
   request: PublishMatchStudioRequest;
   /** Things that may be wrong but do not prevent publishing. */
@@ -61,20 +79,18 @@ export const PublishDialog: React.FC<PublishDialogProps> = ({
   project,
   request,
   warnings,
+  isReviewStored,
   onPublished,
   onClose,
 }) => {
   const teamNames = getPublishedTeams(project)
     .map(({ name }) => name)
     .join(" and ");
-  const { isPublishing, errorMessages, publish } = useMatchPublish(
-    project.matchId,
-    request,
-    (response) => {
+  const { isPublishing, errorMessages, isSessionExpired, publish } =
+    useMatchPublish(project.matchId, request, (response) => {
       onPublished(response);
       onClose();
-    },
-  );
+    });
   /** The answer tells whether the match was published, so the dialog waits for it. */
   const close = () => {
     if (!isPublishing) onClose();
@@ -111,6 +127,9 @@ export const PublishDialog: React.FC<PublishDialogProps> = ({
             ))}
           </ul>
         )}
+        {isSessionExpired && (
+          <SessionExpiredNotice isReviewStored={isReviewStored} />
+        )}
         {errorMessages.length > 0 && (
           <StudioNotice tone="error">{errorMessages.join(" ")}</StudioNotice>
         )}
@@ -124,7 +143,7 @@ export const PublishDialog: React.FC<PublishDialogProps> = ({
           disabled={isPublishing}
           onClick={() => void publish()}
         >
-          {isPublishing ? "Publishing…" : "Replace and Publish"}
+          {isPublishing ? "Publishing…" : CONFIRM_LABEL}
         </StudioButton>
       </div>
     </ModalDialog>

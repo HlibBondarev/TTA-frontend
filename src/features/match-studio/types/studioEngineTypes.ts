@@ -511,6 +511,8 @@ export type OffCameraSubstitutionReason =
   | "ON_BENCH"
   | "EXCLUDED"
   | "DISQUALIFIED";
+/** What in the video speaks for a substitution that nobody has entered. */
+export type VisualSubstitutionHintReason = "VISUAL_CAP_ON_BENCH";
 
 /** Possible player of an event whose cap could not be confirmed. */
 export interface CandidateLineup {
@@ -620,6 +622,24 @@ export interface OffCameraSubstitutionWarning {
   message: string;
 }
 
+/**
+ * The video clearly shows a player who was on the bench by the presences of the last attribution.
+ * It is only a hint, which changes neither the event nor the presences.
+ */
+export interface VisualSubstitutionHint {
+  eventId: string;
+  teamSide: TeamSide;
+  matchLineupId: string;
+  capNumber: number;
+  periodNumber: number;
+  videoTimeSec: number;
+  eventName: string;
+  /** From 0 to 1; the engine leaves out doubtful readings. */
+  capConfidence: number;
+  reason: VisualSubstitutionHintReason;
+  message: string;
+}
+
 /** Usage of one stage, in the same form as the usage of a protocol scan. */
 export type GeminiStageUsageDiagnostics = GeminiUsage;
 
@@ -633,6 +653,8 @@ export interface GeminiUsageDiagnostics {
 
 export interface StudioDraftDiagnostics {
   pass1ChunksProcessed: number;
+  /** Chunks left over from an analysis that had not finished; unknown in older drafts. */
+  pass1CachedChunks?: number;
   pass1RawObservationCount: number;
   physicalEventCount: number;
   pass2WindowsProcessed: number;
@@ -641,6 +663,8 @@ export interface StudioDraftDiagnostics {
   protocolMatchedCount: number;
   protocolInterpolatedCount: number;
   protocolOutsideCoverageCount: number;
+  /** Matched events that only a closer look at the video found; unknown in older drafts. */
+  protocolRefinedCount?: number;
   protocolDroppedFalseGoals: number;
   protocolDroppedVisualEvents: number;
   prunedGoalStoppages: number;
@@ -672,6 +696,8 @@ export interface StudioAnalysisDraft {
   events: StudioDraftEvent[];
   timeAnchors: StudioDraftTimeAnchor[];
   offCameraSubstitutionWarnings: OffCameraSubstitutionWarning[];
+  /** Missing in the drafts of older engines. */
+  visualSubstitutionHints?: VisualSubstitutionHint[];
   unplacedRosterHints: ProtocolUnplacedRosterHint[];
   diagnostics: StudioDraftDiagnostics;
 }

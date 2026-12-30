@@ -30,7 +30,6 @@ import {
   createDraft,
   createDraftEvent,
   createGoalPair,
-  OTHER_EVENT_IDS,
 } from "./fixtures/draftFixtures";
 import { getLineupId } from "./fixtures/studioFixtures";
 
@@ -132,8 +131,8 @@ describe("changes of an event", () => {
   });
 
   it("takes over everything that the definition decides", () => {
-    expect(assignDefinition(getDefinition(OTHER_EVENT_IDS.save))).toEqual({
-      eventDefinitionId: OTHER_EVENT_IDS.save,
+    expect(assignDefinition(getDefinition(IDS.save))).toEqual({
+      eventDefinitionId: IDS.save,
       eventName: "Save",
       isPositive: false,
       isShot: false,

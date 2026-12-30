@@ -996,6 +996,209 @@ describe("final review: cap crops", () => {
   });
 });
 
+describe("final review: keys", () => {
+  const CONFIRM_KEY = { key: "c", code: "KeyC" };
+  const ACCEPT_KEY = { key: "1", code: "Digit1" };
+  const getUndoLabel = () => screen.queryByText(/ · (Goal|Steal|Exclusion)/);
+
+  it("confirm the selected event, also on a Ukrainian keyboard", async () => {
+    await renderFinalReview();
+    // Nothing is selected yet.
+    expect(pressKey(CONFIRM_KEY)).toBe(true);
+    selectRow(/Steal Sharks/);
+
+    expect(pressKey({ key: "с", code: "KeyC" })).toBe(false);
+
+    expect(getRows()).toContain("P2 11:40.0 5 Steal Sharks");
+    expect(screen.getByText("Confirm · Steal #5")).toBeInTheDocument();
+    // There is nothing left to confirm.
+    expect(pressKey(CONFIRM_KEY)).toBe(true);
+  });
+
+  it("accept the best candidate of the analysis", async () => {
+    await renderFinalReview();
+    selectRow(/ Goal Lions/);
+
+    expect(pressKey(ACCEPT_KEY)).toBe(false);
+
+    expect(getRows()[1]).toBe("P1 1:40.0 6 Goal Lions");
+    expect(screen.getByText("Player #6 · Goal")).toBeInTheDocument();
+    // Another press changes nothing, so one step back is enough.
+    pressKey(ACCEPT_KEY);
+    clickText(UNDO);
+    expect(getRows()[1]).toBe(GOAL_ROW);
+  });
+
+  it("do not name anybody whom the analysis has not suggested", async () => {
+    await renderFinalReview();
+    selectRow(/Steal Sharks/);
+
+    pressKey(ACCEPT_KEY);
+    pressKey({ ...ACCEPT_KEY, shiftKey: true });
+    pressKey({ ...CONFIRM_KEY, repeat: true });
+
+    expect(getRows()).toEqual(ALL_ROWS);
+    expect(getUndoLabel()).not.toBeInTheDocument();
+  });
+
+  it("only change an event while the list is shown", async () => {
+    await renderFinalReview();
+    selectRow(/ Goal Lions/);
+    clickText("Time Anchors");
+
+    expect(pressKey(CONFIRM_KEY)).toBe(true);
+    expect(pressKey(ACCEPT_KEY)).toBe(true);
+
+    expect(getUndoLabel()).not.toBeInTheDocument();
+  });
+
+  it("are shown where they work", async () => {
+    await renderFinalReview();
+    selectRow(/ Goal Lions/);
+    const getKey = (element: HTMLElement | null) =>
+      element?.getAttribute("aria-keyshortcuts");
+
+    expect(getKey(screen.getByText("← Prev Review"))).toBe("[");
+    expect(getKey(screen.getByText("Next Review →"))).toBe("]");
+    expect(getKey(within(getInspector()).getByText("Confirm"))).toBe("C");
+    const candidate = within(getInspector())
+      .getByText("Player6")
+      .closest("button");
+    expect(getKey(candidate)).toBe("1");
+    expect(
+      getInspector().querySelectorAll('[aria-keyshortcuts="1"]'),
+    ).toHaveLength(1);
+    // The caps are only for the eyes, so they do not change the name of a button.
+    expect(
+      screen.getByRole("button", { name: "Next Review →" }),
+    ).toHaveTextContent("Next Review → ]");
+    expect(screen.getByText(/keys next to P/).textContent).toContain(
+      "[ ] (keys next to P): prev/next review · 1: accept top candidate · C: confirm · Esc: clear",
+    );
+  });
+});
+
+describe("final review: paired events", () => {
+  const FIELD_MAP = "Field Location Map";
+  const SYNC = "Sync paired event";
+  const { sportConfiguration } = createSnapshot();
+  const studioSnapshot = createSnapshot({
+    sportConfiguration: {
+      ...sportConfiguration,
+      shotMap: '<svg viewBox="0 0 100 50"><rect width="100" height="50"/></svg>',
+    },
+  });
+  /** Puts the selected event beside the middle of the field, in both directions. */
+  const placeOnField = () => {
+    for (const key of ["ArrowUp", "ArrowRight", "ArrowRight"]) {
+      pressKey({ key }, screen.getByLabelText(FIELD_MAP));
+    }
+  };
+  const PLACE = "X: 55% | Y: 60%";
+  const MIRRORED_PLACE = "X: 45% | Y: 40%";
+  const getPlace = () => screen.queryByText(/^X:/)?.textContent;
+  const openMaps = async (row: RegExp, events = [...REVIEW_EVENTS]) => {
+    await renderFinalReview({ draft: { events }, project: { studioSnapshot } });
+    clickText("Show Maps");
+    selectRow(row);
+  };
+  const showGoalMap = () =>
+    clickText("Goal", screen.getByRole("group", { name: "Map" }));
+  const placeShot = () =>
+    fireEvent.click(screen.getByLabelText(/shot/i, { selector: "button" }));
+
+  it("are placed together and taken back in one step", async () => {
+    await openMaps(/ Goal Lions/);
+    expect(screen.getByLabelText(SYNC)).toBeChecked();
+    expect(
+      screen.getByText(
+        "Goal Conceded #1 of the other team will be updated to the mirrored position.",
+      ),
+    ).toBeInTheDocument();
+
+    placeOnField();
+    expect(getPlace()).toBe(PLACE);
+    selectRow(/Goal Conceded/);
+    expect(getPlace()).toBe(MIRRORED_PLACE);
+    clickText(UNDO);
+
+    expect(getPlace()).toBeUndefined();
+    selectRow(/ Goal Lions/);
+    expect(getPlace()).toBeUndefined();
+    expect(screen.getByText(UNDO)).toBeDisabled();
+  });
+
+  it("are placed alone if the reviewer wants that", async () => {
+    await openMaps(/ Goal Lions/);
+
+    fireEvent.click(screen.getByLabelText(SYNC));
+    expect(screen.getByText(/will not be updated/)).toBeInTheDocument();
+    placeOnField();
+
+    expect(getPlace()).toBe(PLACE);
+    selectRow(/Goal Conceded/);
+    expect(getPlace()).toBeUndefined();
+    // The choice holds for the next event as well.
+    expect(screen.getByLabelText(SYNC)).not.toBeChecked();
+  });
+
+  it("share the place on the goal if both are shots", async () => {
+    await openMaps(/ Goal Lions/, [GOAL, { ...CONCEDED, isShot: true }]);
+    showGoalMap();
+    expect(screen.getByText(/same shot location/)).toBeInTheDocument();
+
+    placeShot();
+    selectRow(/Goal Conceded/);
+
+    expect(screen.getByText(/50(\.00)?%.*50(\.00)?%/)).toBeInTheDocument();
+    clickText("Clear", getPanel("Spatial Maps"));
+    selectRow(/ Goal Lions/);
+    expect(screen.queryByText(/50(\.00)?%/)).not.toBeInTheDocument();
+  });
+
+  it("do not make a shot of an event that is none", async () => {
+    await openMaps(/ Goal Lions/);
+    showGoalMap();
+    expect(screen.getByText(/is no shot in this match/)).toBeInTheDocument();
+
+    placeShot();
+
+    // Only the changed events are stored.
+    const item = localStorage.getItem(REVIEW_ITEM);
+    expect(item).toContain('"shotLocationX":50');
+    expect(item).not.toContain(`"id":"${CONCEDED.id}"`);
+  });
+
+  it("are found by their time for a steal and its turnover", async () => {
+    const turnover = createDraftEvent(IDS.turnover, "guest", 7, 51.5, {
+      source: "visual",
+    });
+    await openMaps(/Steal Lions/, [STEAL, turnover]);
+
+    placeOnField();
+    selectRow(/Turnover/);
+
+    expect(getPlace()).toBe(MIRRORED_PLACE);
+  });
+
+  it("stay independent on the field after a blocked shot", async () => {
+    const blocked = createDraftEvent(IDS.shotBlocked, "home", 4, 60);
+    const block = createDraftEvent(IDS.fieldBlock, "guest", 5, 60);
+    await openMaps(/Shot Blocked/, [
+      { ...blocked, mirroredEventId: block.id },
+      { ...block, mirroredEventId: blocked.id },
+    ]);
+    expect(
+      screen.getByText(/field positions stay independent/),
+    ).toBeInTheDocument();
+
+    placeOnField();
+    selectRow(/Field Block/);
+
+    expect(getPlace()).toBeUndefined();
+  });
+});
+
 describe("final review: maps", () => {
   const FIELD_MAP = "Field Location Map";
   const { sportConfiguration } = createSnapshot();

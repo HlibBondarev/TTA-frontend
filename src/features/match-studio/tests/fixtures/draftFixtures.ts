@@ -10,6 +10,7 @@ import type {
   StudioSnapshot,
   TeamSide,
   TimeAnchorType,
+  VisualSubstitutionHint,
 } from "../../types/studioEngineTypes";
 import { WATER_POLO_EVENT_IDS } from "../../utils/eventDefinitionIds";
 import { toVideoTimestamp } from "../../utils/videoTimeUtils";
@@ -35,9 +36,7 @@ const VIDEO_SEC = 1200;
 
 /** Actions that Match Studio has no rule for, although one might expect it. */
 export const OTHER_EVENT_IDS = {
-  save: "6f2e8f1a-7b3c-4d5e-8f9a-0b1c2d3e4f55",
   missedShot: "6f2e8f1a-7b3c-4d5e-8f9a-0b1c2d3e4f70",
-  shotBlocked: "6f2e8f1a-7b3c-4d5e-8f9a-0b1c2d3e4f71",
 } as const;
 
 const EVENT_NAMES: Readonly<Record<string, string>> = {
@@ -54,9 +53,16 @@ const EVENT_NAMES: Readonly<Record<string, string>> = {
   [WATER_POLO_EVENT_IDS.redCard]: "Red Card",
   [WATER_POLO_EVENT_IDS.ownGoal]: "Own Goal",
   [WATER_POLO_EVENT_IDS.timeout]: "Timeout",
-  [OTHER_EVENT_IDS.save]: "Save",
+  [WATER_POLO_EVENT_IDS.shotOnGoal]: "Shot on Goal",
+  [WATER_POLO_EVENT_IDS.save]: "Save",
+  [WATER_POLO_EVENT_IDS.fieldBlock]: "Field Block",
+  [WATER_POLO_EVENT_IDS.shotBlocked]: "Shot Blocked",
+  [WATER_POLO_EVENT_IDS.exclusionEarned]: "Exclusion Earned",
+  [WATER_POLO_EVENT_IDS.penaltyEarned]: "Penalty Earned",
+  [WATER_POLO_EVENT_IDS.penaltyMissed]: "Penalty Missed",
+  [WATER_POLO_EVENT_IDS.sprintWon]: "Sprint Won",
+  [WATER_POLO_EVENT_IDS.sprintLost]: "Sprint Lost",
   [OTHER_EVENT_IDS.missedShot]: "Missed Shot",
-  [OTHER_EVENT_IDS.shotBlocked]: "Shot Blocked",
 };
 
 /** Rules of the real match snapshots of TTA. */
@@ -212,6 +218,7 @@ export const createDiagnostics = (
   changes: Partial<StudioDraftDiagnostics> = {},
 ): StudioDraftDiagnostics => ({
   pass1ChunksProcessed: 4,
+  pass1CachedChunks: 0,
   pass1RawObservationCount: 200,
   physicalEventCount: 150,
   pass2WindowsProcessed: 100,
@@ -220,6 +227,7 @@ export const createDiagnostics = (
   protocolMatchedCount: 20,
   protocolInterpolatedCount: 2,
   protocolOutsideCoverageCount: 0,
+  protocolRefinedCount: 0,
   protocolDroppedFalseGoals: 0,
   protocolDroppedVisualEvents: 0,
   prunedGoalStoppages: 0,
@@ -278,8 +286,28 @@ export const createDraft = (
   events: [],
   timeAnchors: createAnchors(),
   offCameraSubstitutionWarnings: [],
+  visualSubstitutionHints: [],
   unplacedRosterHints: [],
   diagnostics: createDiagnostics(),
+  ...changes,
+});
+
+/** The video shows a home player who may be on the bench. */
+export const createVisualHint = (
+  capNumber: number,
+  videoTimeSec: number,
+  changes: Partial<VisualSubstitutionHint> = {},
+): VisualSubstitutionHint => ({
+  eventId: `hint-${capNumber}-${videoTimeSec}`,
+  teamSide: "home",
+  matchLineupId: getLineupId("home", capNumber),
+  capNumber,
+  periodNumber: videoTimeSec < VIDEO_SEC / 2 ? 1 : 2,
+  videoTimeSec,
+  eventName: "Steal",
+  capConfidence: 0.92,
+  reason: "VISUAL_CAP_ON_BENCH",
+  message: `The video shows #${capNumber}, who is on the bench.`,
   ...changes,
 });
 

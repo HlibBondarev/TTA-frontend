@@ -27,6 +27,8 @@ const MIN_BOX_SIZE = 0.04;
 const ACTOR_PADDING = 0.5;
 const MIN_ACTOR_BOX_SIZE = 0.1;
 const CORNER_COUNT = 4;
+/** A swimmer leaves a box within about this time. */
+const SAME_MOMENT_SEC = 0.5;
 const DECIMALS = 5;
 
 const clamp = (value: number, max = 1): number =>
@@ -75,11 +77,22 @@ export const toActorBox = (
     : null;
 };
 
-/** Where the analysis has seen the player of an event. */
-export interface ActorSighting {
+/** Region of one frame. */
+export interface FrameRegion {
   box: NormalizedBox;
   videoTimeSec: number;
 }
+
+/** Tells whether the video shows about the moment to which a region belongs. */
+export const isShownAt = (
+  region: FrameRegion | null,
+  currentSec: number,
+): region is FrameRegion =>
+  region !== null &&
+  Math.abs(region.videoTimeSec - currentSec) <= SAME_MOMENT_SEC;
+
+/** Where the analysis has seen the player of an event. */
+export type ActorSighting = FrameRegion;
 
 /**
  * Finds out where the player of an event was seen.

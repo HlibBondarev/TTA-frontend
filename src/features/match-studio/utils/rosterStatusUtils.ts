@@ -7,6 +7,7 @@ import type {
   StudioPresence,
   StudioSnapshot,
   TeamSide,
+  VisualSubstitutionHint,
 } from "../types/studioEngineTypes";
 import { WATER_POLO_EVENT_IDS } from "./eventDefinitionIds";
 import { ACTION_UNKNOWN } from "./protocolConstants";
@@ -515,3 +516,25 @@ export const mergeSubstitutionWarnings = (
         !hasPresences(presences, teamSide, periodNumber),
     ),
   ].toSorted((a, b) => a.videoTimeSec - b.videoTimeSec);
+
+/**
+ * Hints of the video that still hold: the player is on the bench by the presences entered by now.
+ * They are in the order of the video.
+ */
+export const findCurrentVisualHints = (
+  hints: readonly VisualSubstitutionHint[],
+  record: MatchRecord,
+  presences: PresenceIndex,
+): VisualSubstitutionHint[] =>
+  hints
+    .filter(
+      ({ teamSide, matchLineupId, periodNumber, videoTimeSec }) =>
+        getPlayerStatus(
+          record,
+          presences,
+          teamSide,
+          matchLineupId,
+          createVideoMoment(periodNumber, videoTimeSec),
+        ).kind === "ON_BENCH",
+    )
+    .toSorted((a, b) => a.videoTimeSec - b.videoTimeSec);

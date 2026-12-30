@@ -3,7 +3,7 @@ import { formatPlayerName } from "../../tournaments/utils/tournamentHelpers";
 import type { CapColor } from "../types/studioEngineTypes";
 import type { PlayerStatus } from "../utils/rosterStatusUtils";
 import type { RosterPlayer } from "../utils/teamBoardUtils";
-import { StudioBadge } from "./StudioControls";
+import { StudioBadge, StudioKeycap } from "./StudioControls";
 
 const CAP_CLASSES: Readonly<Record<CapColor, string>> = {
   white: "bg-gray-100 text-gray-900",
@@ -53,6 +53,8 @@ export interface CapPillProps {
   isDisabled?: boolean;
   /** Set where players from the bench stand among those in the water. */
   isBenchShown?: boolean;
+  /** Key that does the same as a click. */
+  shortcut?: string;
   onClick: () => void;
 }
 
@@ -64,10 +66,12 @@ export const CapPill: React.FC<CapPillProps> = ({
   isSelected,
   isDisabled = false,
   isBenchShown = false,
+  shortcut,
   onClick,
 }) => (
   <button
     type="button"
+    aria-keyshortcuts={shortcut}
     title={`${formatPlayerName(player)} · ${hint}`}
     aria-pressed={isSelected}
     disabled={isDisabled}
@@ -86,5 +90,6 @@ export const CapPill: React.FC<CapPillProps> = ({
     </span>{" "}
     {player.isGoalkeeper && <StudioBadge tone="info">GK</StudioBadge>}{" "}
     <StatusBadge status={player.status} isBenchShown={isBenchShown} />
+    {shortcut && <StudioKeycap isDecorative>{shortcut}</StudioKeycap>}
   </button>
 );
