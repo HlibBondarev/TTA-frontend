@@ -1,13 +1,13 @@
 import { db, type MatchLookup } from "./ttaDatabase";
 
-/** Result fields of a match as recorded on the backend. */
+/**
+ * Result fields of a match as recorded on the backend. Omit `reviewVideoUrl` if
+ * it is not known, so the stored location stays as it is.
+ */
 export type DraftMatchResultFields = Pick<
   MatchLookup,
-  "homeScore" | "guestScore" | "temperature"
-> & {
-  /** Omit it if it is not known, so the stored location stays as it is. */
-  reviewVideoUrl?: MatchLookup["reviewVideoUrl"];
-};
+  "homeScore" | "guestScore" | "temperature" | "reviewVideoUrl"
+>;
 
 /**
  * Mirrors a match result that is recorded on the backend into the local draft
