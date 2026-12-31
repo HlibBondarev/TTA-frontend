@@ -148,6 +148,7 @@ export const MyMatchesView: React.FC = () => {
           guestTeamName={activeReport.guestTeamName}
           playground={activeReport.playground}
           shotMap={activeReport.shotMap}
+          reviewVideoUrl={activeReport.reviewVideoUrl}
           onClose={myMatches.closeReport}
         />
       )}

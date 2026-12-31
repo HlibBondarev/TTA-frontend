@@ -1,7 +1,8 @@
-import { useState, useMemo, useCallback, useEffect, useRef } from "react";
+import { useState, useMemo, useCallback } from "react";
 import type { GameEventResponse } from "../../../services/reportService";
 import type { EventDefinitionLookup } from "../../../db/ttaDatabase";
 import { isScoringEvent } from "../../../utils/scoreUtils";
+import { useAutoDismiss } from "./useAutoDismiss";
 
 export interface GoalLeadVector {
   id: string;
@@ -59,46 +60,21 @@ export const useSpatialMap = ({
     }
   }
 
-  const autoDismissTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
-    null,
-  );
-  const isAutoDismissPausedRef = useRef(false);
-
-  const clearAutoDismissTimer = useCallback(() => {
-    if (autoDismissTimerRef.current !== null) {
-      clearTimeout(autoDismissTimerRef.current);
-      autoDismissTimerRef.current = null;
-    }
-  }, []);
-
-  const scheduleAutoDismiss = useCallback(() => {
-    clearAutoDismissTimer();
-    if (!selectedEventId || isAutoDismissPausedRef.current) return;
-
-    autoDismissTimerRef.current = setTimeout(() => {
-      autoDismissTimerRef.current = null;
-      isAutoDismissPausedRef.current = false;
-      setSelectedEventId(null);
-      setHoveredEventId(null);
-    }, 3500);
-  }, [selectedEventId, clearAutoDismissTimer]);
-
-  const pauseAutoDismiss = useCallback(() => {
-    isAutoDismissPausedRef.current = true;
-    clearAutoDismissTimer();
-  }, [clearAutoDismissTimer]);
-
-  const resumeAutoDismiss = useCallback(() => {
-    isAutoDismissPausedRef.current = false;
-    scheduleAutoDismiss();
-  }, [scheduleAutoDismiss]);
-
-  const handleClearActiveEvent = useCallback(() => {
-    isAutoDismissPausedRef.current = false;
-    clearAutoDismissTimer();
+  const clearActiveEvent = useCallback(() => {
     setSelectedEventId(null);
     setHoveredEventId(null);
-  }, [clearAutoDismissTimer]);
+  }, []);
+
+  const {
+    pause: pauseAutoDismiss,
+    resume: resumeAutoDismiss,
+    reset: resetAutoDismiss,
+  } = useAutoDismiss(selectedEventId, clearActiveEvent);
+
+  const handleClearActiveEvent = useCallback(() => {
+    resetAutoDismiss();
+    clearActiveEvent();
+  }, [resetAutoDismiss, clearActiveEvent]);
 
   const handleMarkerMouseEnter = useCallback((eventId: string) => {
     setHoveredEventId(eventId);
@@ -107,18 +83,6 @@ export const useSpatialMap = ({
   const handleMarkerMouseLeave = useCallback(() => {
     setHoveredEventId(null);
   }, []);
-
-  useEffect(() => {
-    if (!selectedEventId) {
-      isAutoDismissPausedRef.current = false;
-      clearAutoDismissTimer();
-      return;
-    }
-
-    scheduleAutoDismiss();
-
-    return clearAutoDismissTimer;
-  }, [selectedEventId, scheduleAutoDismiss, clearAutoDismissTimer]);
 
   // Currently active event for tooltip display (prefers selectedEventId over hoveredEventId)
   const activeEvent = useMemo(() => {
@@ -325,8 +289,7 @@ export const useSpatialMap = ({
 
   const handleMarkerClick = useCallback(
     (eventId: string) => {
-      isAutoDismissPausedRef.current = false;
-      clearAutoDismissTimer();
+      resetAutoDismiss();
       if (!events.some((e) => e.id === eventId)) {
         setSelectedEventId(null);
         return;
@@ -366,7 +329,7 @@ export const useSpatialMap = ({
       });
     },
     [
-      clearAutoDismissTimer,
+      resetAutoDismiss,
       events,
       eventOrderMap,
       renderablePoints,

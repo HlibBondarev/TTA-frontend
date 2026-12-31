@@ -223,4 +223,84 @@ describe("PlayerDetailedReportView", () => {
 
     expect(handleBack).toHaveBeenCalledTimes(1);
   });
+
+  describe("clips of the events", () => {
+    const report = {
+      firstName: "Sam",
+      lastName: "Forward",
+      number: 7,
+      events: [
+        {
+          eventName: "Goal",
+          isPositive: true,
+          periodNumber: 1,
+          normalizedMatchTime: "00:03:00",
+          videoTimeSec: 200.5,
+        },
+        {
+          eventName: "Steal",
+          isPositive: true,
+          periodNumber: 1,
+          normalizedMatchTime: "00:04:00",
+          videoTimeSec: 0,
+        },
+        {
+          eventName: "Turnover",
+          isPositive: false,
+          periodNumber: 1,
+          normalizedMatchTime: "00:05:00",
+          videoTimeSec: null,
+        },
+        {
+          eventName: "Foul",
+          isPositive: false,
+          periodNumber: 1,
+          normalizedMatchTime: "00:06:00",
+        },
+      ],
+    };
+
+    it("can be played for every event with a video time", () => {
+      const onPlayVideo = vi.fn();
+      render(
+        <PlayerDetailedReportView
+          report={report}
+          isLoading={false}
+          onBack={vi.fn()}
+          onPlayVideo={onPlayVideo}
+        />,
+      );
+
+      const buttons = screen.getAllByRole("button", { name: /^Watch clip/ });
+      expect(buttons.map((button) => button.getAttribute("aria-label"))).toEqual(
+        ["Watch clip: Goal at 03:00", "Watch clip: Steal at 04:00"],
+      );
+      fireEvent.click(buttons[0]);
+
+      expect(buttons[0]).toHaveFocus();
+      expect(onPlayVideo).toHaveBeenCalledExactlyOnceWith({
+        eventName: "Goal",
+        isPositive: true,
+        playerLabel: "#7 Sam Forward",
+        periodNumber: 1,
+        matchTime: "03:00",
+        videoTimeSec: 200.5,
+      });
+    });
+
+    it("are not offered without a video", () => {
+      render(
+        <PlayerDetailedReportView
+          report={report}
+          isLoading={false}
+          onBack={vi.fn()}
+        />,
+      );
+
+      expect(screen.getByText("03:00")).toBeInTheDocument();
+      expect(
+        screen.queryByRole("button", { name: /^Watch clip/ }),
+      ).not.toBeInTheDocument();
+    });
+  });
 });

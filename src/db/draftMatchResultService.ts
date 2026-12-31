@@ -1,9 +1,12 @@
 import { db, type MatchLookup } from "./ttaDatabase";
 
-/** Result fields of a match as recorded on the backend. */
+/**
+ * Result fields of a match as recorded on the backend. Omit `reviewVideoUrl` if
+ * it is not known, so the stored location stays as it is.
+ */
 export type DraftMatchResultFields = Pick<
   MatchLookup,
-  "homeScore" | "guestScore" | "temperature"
+  "homeScore" | "guestScore" | "temperature" | "reviewVideoUrl"
 >;
 
 /**
@@ -21,12 +24,14 @@ export const persistDraftMatchResult = async (
 ): Promise<void> => {
   if (typeof db.matches?.update !== "function") return;
 
+  const { reviewVideoUrl } = result;
   try {
     await db.matches.update(matchId, {
       homeScore: result.homeScore,
       guestScore: result.guestScore,
       temperature: result.temperature,
       isLocalDraft: true,
+      ...(reviewVideoUrl !== undefined && { reviewVideoUrl }),
     });
   } catch (err) {
     console.warn("Failed to persist the recorded match result locally:", err);

@@ -24,6 +24,7 @@ import {
 /** Props of the `MatchReportModal` opened from a match card. */
 export interface MatchReportContext extends ReportTeamContext, SportConfigSvgs {
   matchId: string;
+  reviewVideoUrl: string | null;
 }
 
 export interface MyMatchesState {
@@ -172,6 +173,7 @@ export const useMyMatches = (): MyMatchesState => {
 
     setActiveReport({
       matchId: match.id,
+      reviewVideoUrl: match.reviewVideoUrl ?? null,
       ...teamContext,
       ...svgs,
     });

@@ -25,6 +25,7 @@ import { installMediaElement } from "./fixtures/mediaElement";
 import {
   createProtocol,
   createSnapshot,
+  createStitchedState,
   getLineupId,
   MATCH_ID,
   PROJECT_ID,
@@ -34,6 +35,7 @@ import {
   clickText,
   getPanel,
 } from "./fixtures/studioInteractions";
+import { saveStudioConnection } from "../utils/studioConnectionStorage";
 
 vi.mock("../../../services/studioBackendService", () => ({
   studioBackendService: { publishMatchStudio: vi.fn() },
@@ -143,6 +145,53 @@ describe("match result", () => {
     clickText("Undo Last Change");
     expect(screen.queryByLabelText(BLOCKERS)).not.toBeInTheDocument();
   });
+});
+
+describe("video of the local engine", () => {
+  const LOCAL_VIDEO = "Use Local Engine Video";
+  const API_KEY = "saved-api-key";
+  const VIDEO_URL = `http://localhost:8123/v1/studio/projects/${PROJECT_ID}/review-video`;
+
+  beforeEach(() => {
+    saveStudioConnection({
+      baseUrl: "http://localhost:8123",
+      apiKey: API_KEY,
+      isKeyRemembered: true,
+    });
+  });
+
+  it("is published with one click, without a token or a key in its address", async () => {
+    await renderReadyReview();
+
+    clickText(LOCAL_VIDEO);
+
+    const input = screen.getByLabelText<HTMLInputElement>("Review Video URL");
+    expect(input).toHaveValue(VIDEO_URL);
+    expect(input.value).not.toMatch(/[?#]|token/);
+    expect(input.value).not.toContain(API_KEY);
+    await publishMatch();
+    expect(getRequest().reviewVideoUrl).toBe(VIDEO_URL);
+  });
+
+  it("replaces another address in one edit", async () => {
+    await renderReadyReview();
+    changeField("Review Video URL", "https://example.com/video");
+
+    clickText(LOCAL_VIDEO);
+
+    expect(screen.getByLabelText("Review Video URL")).toHaveValue(VIDEO_URL);
+  });
+
+  it.each(["queued", "processing", "failed", "cancelled"] as const)(
+    "is not offered while a new stitching of an older video is %s",
+    async (status) => {
+      await renderFinalReview({
+        project: { stitchState: createStitchedState({ status }) },
+      });
+
+      expect(screen.getByText(LOCAL_VIDEO)).toBeDisabled();
+    },
+  );
 });
 
 describe("issues before publishing", () => {
@@ -628,6 +677,42 @@ describe("after publishing", () => {
 
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     expect(button.closest("[inert]")).toBeNull();
+  });
+
+  it.each([
+    ["the published video", "https://a.example.com/v", "https://a.example.com/v"],
+    ["the video that TTA already had", null, "https://b.example.com/v"],
+    ["the same for an older TTA", undefined, "https://b.example.com/v"],
+  ])("opens the reports with %s", async (_name, published, expected) => {
+    const { match } = createSnapshot();
+    publishMatchStudio.mockResolvedValue({
+      ...RESPONSE,
+      reviewVideoUrl: published,
+    });
+    await publish({
+      project: {
+        studioSnapshot: createMatchSnapshot({
+          match: { ...match, reviewVideoUrl: "https://b.example.com/v" },
+        }),
+      },
+    });
+
+    clickText(REPORTS);
+
+    expect(vi.mocked(MatchReportModal).mock.lastCall?.[0].reviewVideoUrl).toBe(
+      expected,
+    );
+  });
+
+  it("tells the reports that there is no video", async () => {
+    await publish();
+
+    clickText(REPORTS);
+
+    // Without a value the reports would look for one in the browser's database.
+    expect(
+      vi.mocked(MatchReportModal).mock.lastCall?.[0].reviewVideoUrl,
+    ).toBeNull();
   });
 
   it("only opens the report of the team that was published", async () => {

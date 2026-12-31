@@ -1,13 +1,16 @@
-import React, { useMemo, useState, useRef, useEffect } from "react";
+import React, { useMemo, useState } from "react";
 import DOMPurify from "dompurify";
 import type { GameEventResponse } from "../../../services/reportService";
 import type { EventDefinitionLookup } from "../../../db/ttaDatabase";
 import { parseSvgDimensions } from "../../../utils/svgUtils";
+import { useMapTooltip, type MapTooltipProps } from "../hooks/useMapTooltip";
 import {
   useSpatialMap,
   type GoalLeadVector,
   type RenderableSpatialPoint,
 } from "../hooks/useSpatialMap";
+import { toVideoClip, type PlayVideoHandler } from "../utils/videoClipUtils";
+import { WatchClipButton } from "./WatchClipButton";
 
 export interface MatchSpatialMapProps {
   events: GameEventResponse[];
@@ -16,6 +19,10 @@ export interface MatchSpatialMapProps {
   playground?: string | null;
   shotMap?: string | null;
   showGoalLeadVectors?: boolean;
+  /** Opens the clip of an event; omitted if the match has no video that can be played. */
+  onPlayVideo?: PlayVideoHandler;
+  /** Whether such a clip is open. */
+  isVideoOpen?: boolean;
 }
 
 const getTooltipPositionClass = (locationX: number): string => {
@@ -322,7 +329,7 @@ const SpatialMapMarker: React.FC<SpatialMapMarkerProps> = ({
   return (
     <g
       ref={markerRef}
-      data-spatial-marker="true"
+      data-map-marker="true"
       transform={`translate(${cx}, ${cy})`}
       role="button"
       tabIndex={0}
@@ -355,55 +362,19 @@ const SpatialMapMarker: React.FC<SpatialMapMarkerProps> = ({
 };
 
 const SpatialTooltip: React.FC<{
-  tooltipRef?: React.RefObject<HTMLDivElement | null>;
+  tooltipProps: MapTooltipProps;
   activeEvent: GameEventResponse;
   eventDefinitionsMap: Map<string, EventDefinitionLookup>;
   shotMap?: string | null;
-  onMouseEnter?: () => void;
-  onMouseLeave?: () => void;
-  onBlur?: () => void;
-  onShiftTabOut?: () => boolean;
+  onPlayVideo?: PlayVideoHandler;
 }> = ({
-  tooltipRef,
+  tooltipProps,
   activeEvent,
   eventDefinitionsMap,
   shotMap,
-  onMouseEnter,
-  onMouseLeave,
-  onBlur,
-  onShiftTabOut,
+  onPlayVideo,
 }) => {
   const [tooltipMode, setTooltipMode] = useState<"info" | "shot">("info");
-  const fallbackTooltipRef = useRef<HTMLDivElement | null>(null);
-  const resolvedTooltipRef = tooltipRef ?? fallbackTooltipRef;
-
-  useEffect(() => {
-    const el = resolvedTooltipRef.current;
-    if (!el) return;
-
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Tab" && e.shiftKey && onShiftTabOut) {
-        const focusables = Array.from(
-          el.querySelectorAll<HTMLElement>(
-            'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
-          ),
-        );
-        const isAtStart =
-          focusables.length === 0 ||
-          document.activeElement === el ||
-          document.activeElement === focusables[0];
-        if (isAtStart && onShiftTabOut()) {
-          e.preventDefault();
-          e.stopPropagation();
-        }
-      }
-    };
-
-    el.addEventListener("keydown", handleKeyDown);
-    return () => {
-      el.removeEventListener("keydown", handleKeyDown);
-    };
-  }, [resolvedTooltipRef, onShiftTabOut]);
 
   const safeShotMap = useMemo(
     () =>
@@ -437,18 +408,15 @@ const SpatialTooltip: React.FC<{
   const shotX = Number(activeEvent.shotLocationX ?? 50);
   const shotY = Number(activeEvent.shotLocationY ?? 50);
 
+  const clip = toVideoClip(activeEvent, {
+    number: activeEvent.playerNumber,
+    name: activeEvent.playerName,
+  });
+
   return (
     <div
-      ref={resolvedTooltipRef}
+      {...tooltipProps}
       tabIndex={-1}
-      onMouseEnter={onMouseEnter}
-      onMouseLeave={onMouseLeave}
-      onBlur={(e) => {
-        if (e.currentTarget.contains(e.relatedTarget as Node | null)) {
-          return;
-        }
-        onBlur?.();
-      }}
       className={`absolute z-20 min-w-44 max-w-60 p-2.5 bg-gray-900/95 border border-gray-700 text-white rounded-xl shadow-2xl text-[11px] backdrop-blur-md pointer-events-auto outline-none transition-all duration-150 ${getTooltipPositionClass(
         locX,
       )}`}
@@ -536,6 +504,9 @@ const SpatialTooltip: React.FC<{
           </div>
         )}
       </div>
+      {clip && onPlayVideo && (
+        <WatchClipButton clip={clip} onPlayVideo={onPlayVideo} />
+      )}
     </div>
   );
 };
@@ -547,6 +518,8 @@ export const MatchSpatialMap: React.FC<MatchSpatialMapProps> = ({
   playground,
   shotMap,
   showGoalLeadVectors = false,
+  onPlayVideo,
+  isVideoOpen = false,
 }) => {
   const dimensions = useMemo(
     () => parseSvgDimensions(playground),
@@ -558,6 +531,7 @@ export const MatchSpatialMap: React.FC<MatchSpatialMapProps> = ({
 
   const {
     activeEvent,
+    selectedEventId,
     renderablePoints,
     goalLeadVectors,
     handleMarkerClick,
@@ -574,130 +548,29 @@ export const MatchSpatialMap: React.FC<MatchSpatialMapProps> = ({
     viewBoxHeight,
   });
 
-  const leaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const mapContainerRef = useRef<HTMLDivElement | null>(null);
-  const activeMarkerRef = useRef<SVGGElement | null>(null);
-  const tooltipRef = useRef<HTMLDivElement | null>(null);
-  const isTooltipPointerInsideRef = useRef(false);
-  const isMapFocusInsideRef = useRef(false);
-  const isHoverClearDeferredRef = useRef(false);
-
   const hasTooltip =
     activeEvent?.id != null &&
     activeEvent?.locationX != null &&
     activeEvent?.locationY != null;
 
-  useEffect(() => {
-    if (!hasTooltip) {
-      isTooltipPointerInsideRef.current = false;
-      isHoverClearDeferredRef.current = false;
-    }
-  }, [hasTooltip]);
-
-  useEffect(() => {
-    return () => {
-      if (leaveTimerRef.current) {
-        clearTimeout(leaveTimerRef.current);
-      }
-    };
-  }, []);
-
-  useEffect(() => {
-    const container = mapContainerRef.current;
-    if (!container || !hasTooltip) return;
-
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        handleClearActiveEvent();
-      } else if (e.key === "Tab") {
-        pauseAutoDismiss();
-      }
-    };
-
-    const handleClick = (e: MouseEvent) => {
-      const target = e.target as Element | null;
-      if (
-        tooltipRef.current?.contains(target) ||
-        target?.closest('[data-spatial-marker="true"]')
-      ) {
-        return;
-      }
-      handleClearActiveEvent();
-    };
-
-    container.addEventListener("keydown", handleKeyDown);
-    container.addEventListener("click", handleClick);
-    return () => {
-      container.removeEventListener("keydown", handleKeyDown);
-      container.removeEventListener("click", handleClick);
-    };
-  }, [hasTooltip, handleClearActiveEvent, pauseAutoDismiss]);
-
-  const isFocusWithinTooltip = () => {
-    const tooltipEl = tooltipRef.current;
-    const activeEl = document.activeElement;
-    return Boolean(tooltipEl && activeEl && tooltipEl.contains(activeEl));
-  };
-
-  const handleMouseEnterWithDelay = (id?: string) => {
-    if (!id) return;
-    isHoverClearDeferredRef.current = false;
-    if (leaveTimerRef.current) {
-      clearTimeout(leaveTimerRef.current);
-      leaveTimerRef.current = null;
-    }
-    handleMarkerMouseEnter(id);
-  };
-
-  const handleMouseLeaveWithDelay = () => {
-    if (leaveTimerRef.current) {
-      clearTimeout(leaveTimerRef.current);
-    }
-    leaveTimerRef.current = setTimeout(() => {
-      leaveTimerRef.current = null;
-      if (isFocusWithinTooltip()) {
-        isHoverClearDeferredRef.current = true;
-        return;
-      }
-      isHoverClearDeferredRef.current = false;
-      handleMarkerMouseLeave();
-    }, 150);
-  };
-
-  const maybeResumeAutoDismiss = () => {
-    if (!isTooltipPointerInsideRef.current && !isMapFocusInsideRef.current) {
-      resumeAutoDismiss();
-    }
-  };
-
-  const focusTooltip = (): boolean => {
-    const tooltipEl = tooltipRef.current;
-    if (!tooltipEl) return false;
-    const firstFocusable = tooltipEl.querySelector<HTMLElement>(
-      'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
-    );
-    (firstFocusable ?? tooltipEl).focus();
-    return true;
-  };
-
-  const focusActiveMarker = (): boolean => {
-    const markerEl = activeMarkerRef.current;
-    if (!markerEl) return false;
-    markerEl.focus();
-    return true;
-  };
-
-  const handleMarkerActivate = (id: string) => {
-    handleMarkerClick(id);
-    if (
-      isMapFocusInsideRef.current ||
-      mapContainerRef.current?.contains(document.activeElement)
-    ) {
-      isMapFocusInsideRef.current = true;
-      pauseAutoDismiss();
-    }
-  };
+  const {
+    containerRef,
+    activeMarkerRef,
+    containerProps,
+    markerProps,
+    tooltipProps,
+  } = useMapTooltip({
+    isInteractive: hasTooltip,
+    selectedEventId,
+    activeEventId: activeEvent?.id,
+    isVideoOpen,
+    onMarkerClick: handleMarkerClick,
+    onMarkerMouseEnter: handleMarkerMouseEnter,
+    onMarkerMouseLeave: handleMarkerMouseLeave,
+    onClear: handleClearActiveEvent,
+    pauseAutoDismiss,
+    resumeAutoDismiss,
+  });
 
   const safeSvg = useMemo(
     () =>
@@ -719,20 +592,8 @@ export const MatchSpatialMap: React.FC<MatchSpatialMapProps> = ({
 
   return (
     <div
-      ref={mapContainerRef}
-      onFocus={() => {
-        isMapFocusInsideRef.current = true;
-        if (hasTooltip) {
-          pauseAutoDismiss();
-        }
-      }}
-      onBlur={(e) => {
-        if (e.currentTarget.contains(e.relatedTarget as Node | null)) {
-          return;
-        }
-        isMapFocusInsideRef.current = false;
-        maybeResumeAutoDismiss();
-      }}
+      ref={containerRef}
+      {...containerProps}
       className="relative w-full bg-blue-950/60 border border-blue-900/60 rounded-2xl select-none"
       style={{ aspectRatio: dimensions.aspectRatio }}
     >
@@ -785,10 +646,7 @@ export const MatchSpatialMap: React.FC<MatchSpatialMapProps> = ({
             markerRef={
               activeEvent?.id === point.event.id ? activeMarkerRef : undefined
             }
-            onMarkerClick={handleMarkerActivate}
-            onMouseEnter={handleMouseEnterWithDelay}
-            onMouseLeave={handleMouseLeaveWithDelay}
-            onActiveMarkerTab={focusTooltip}
+            {...markerProps}
           />
         ))}
       </svg>
@@ -796,30 +654,11 @@ export const MatchSpatialMap: React.FC<MatchSpatialMapProps> = ({
       {hasTooltip && (
         <SpatialTooltip
           key={activeEvent.id}
-          tooltipRef={tooltipRef}
+          tooltipProps={tooltipProps}
           activeEvent={activeEvent}
           eventDefinitionsMap={eventDefinitionsMap}
           shotMap={shotMap}
-          onMouseEnter={() => {
-            isTooltipPointerInsideRef.current = true;
-            pauseAutoDismiss();
-            handleMouseEnterWithDelay(activeEvent.id);
-          }}
-          onMouseLeave={() => {
-            isTooltipPointerInsideRef.current = false;
-            maybeResumeAutoDismiss();
-            handleMouseLeaveWithDelay();
-          }}
-          onBlur={() => {
-            if (
-              isHoverClearDeferredRef.current &&
-              !isTooltipPointerInsideRef.current
-            ) {
-              isHoverClearDeferredRef.current = false;
-              handleMarkerMouseLeave();
-            }
-          }}
-          onShiftTabOut={focusActiveMarker}
+          onPlayVideo={onPlayVideo}
         />
       )}
     </div>

@@ -1,6 +1,10 @@
 import { apiClient } from "../api/client";
+import type { components } from "../api/types";
 
-export interface MatchWithDetailsResponse {
+export interface MatchWithDetailsResponse extends Pick<
+  components["schemas"]["MatchWithDetailsResponse"],
+  "reviewVideoUrl"
+> {
   id: string;
   tournamentId: string;
   tournamentName: string;

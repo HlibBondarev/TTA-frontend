@@ -34,6 +34,7 @@ import {
 export interface FinalizedMatchContext extends SportConfigSvgs {
   matchId: string;
   teamId: string;
+  reviewVideoUrl: string | null;
 }
 
 export interface UseMatchResultFormOptions {
@@ -70,16 +71,22 @@ type TeamSides = Pick<MatchLookup, "homeTeamId" | "guestTeamId">;
 
 /** Current result status of a match, resolved before any submission. */
 type MatchResultStatus =
-  | { kind: "recorded"; result: RecordedMatchResult }
+  | {
+      kind: "recorded";
+      result: RecordedMatchResult;
+      reviewVideoUrl: string | null;
+    }
   | {
       kind: "absent";
       teams: TeamSides;
       storedTemperature: number | null | undefined;
+      reviewVideoUrl: string | null;
     }
   | { kind: "unknown" };
 
 interface ResultInitializationHandlers {
   isCancelled: () => boolean;
+  onReviewVideoUrl: (reviewVideoUrl: string | null) => void;
   onRecordedResult: (result: RecordedMatchResult) => void;
   onAbsentResult: (storedTemperature: number | null | undefined) => void;
   onEventScores: (scores: ScoreTotals | null) => void;
@@ -156,29 +163,55 @@ const fetchServerMatch = async (matchId: string): Promise<MatchLookup> => {
 };
 
 /**
+ * An explicit `null` of the server means that the match has no video (any more),
+ * so the local URL only counts if the server has said nothing.
+ */
+const resolveReviewVideoUrl = (
+  serverUrl: string | null | undefined,
+  localUrl: string | null | undefined,
+): string | null =>
+  serverUrl === undefined ? (localUrl ?? null) : serverUrl;
+
+/**
  * Resolves whether the match result is already recorded: the local draft
  * record first, then the current server match (mirrored into the local draft
  * once it holds a result). Rejects when either lookup fails.
+ *
+ * `knownServerUrl` is the review video URL of an earlier server answer. The
+ * local record may be older, because finalization mirrors only the scores.
  */
 const lookupMatchResultStatus = async (
   matchId: string,
+  knownServerUrl?: string | null,
 ): Promise<MatchResultStatus> => {
   const localMatch = await db.matches.get(matchId);
   if (hasRecordedMatchResult(localMatch)) {
-    return { kind: "recorded", result: toRecordedMatchResult(localMatch) };
+    return {
+      kind: "recorded",
+      result: toRecordedMatchResult(localMatch),
+      reviewVideoUrl: resolveReviewVideoUrl(
+        knownServerUrl,
+        localMatch.reviewVideoUrl,
+      ),
+    };
   }
 
   const remoteMatch = await fetchServerMatch(matchId);
+  const reviewVideoUrl = resolveReviewVideoUrl(
+    remoteMatch.reviewVideoUrl,
+    localMatch?.reviewVideoUrl,
+  );
   if (hasRecordedMatchResult(remoteMatch)) {
     const result = toRecordedMatchResult(remoteMatch);
-    await persistDraftMatchResult(matchId, result);
-    return { kind: "recorded", result };
+    await persistDraftMatchResult(matchId, { ...result, reviewVideoUrl });
+    return { kind: "recorded", result, reviewVideoUrl };
   }
 
   return {
     kind: "absent",
     teams: localMatch ?? remoteMatch,
     storedTemperature: remoteMatch.temperature ?? localMatch?.temperature,
+    reviewVideoUrl,
   };
 };
 
@@ -188,9 +221,10 @@ const lookupMatchResultStatus = async (
  */
 const resolveMatchResultStatus = async (
   matchId: string,
+  knownServerUrl?: string | null,
 ): Promise<MatchResultStatus> => {
   try {
-    return await lookupMatchResultStatus(matchId);
+    return await lookupMatchResultStatus(matchId, knownServerUrl);
   } catch (err) {
     console.error("Failed to verify the current match result status:", err);
     return { kind: "unknown" };
@@ -215,6 +249,7 @@ const initializeMatchResult = async (
     return;
   }
 
+  handlers.onReviewVideoUrl(status.reviewVideoUrl);
   if (status.kind === "recorded") {
     handlers.onRecordedResult(status.result);
     return;
@@ -280,6 +315,8 @@ export const useMatchResultForm = ({
   // result check never overwrites scores the user already entered.
   const hasUserEditedScoresRef = useRef(false);
   const isMountedRef = useRef(true);
+  // Kept from the result check, because finalization purges the local match.
+  const reviewVideoUrlRef = useRef<string | null>(null);
   const fallbackScoresRef = useRef<ScoreTotals>(
     toFallbackScores(homeScore, guestScore),
   );
@@ -315,6 +352,9 @@ export const useMatchResultForm = ({
 
     void initializeMatchResult(activeMatchId, activeTeamId, {
       isCancelled: () => isCancelled,
+      onReviewVideoUrl: (reviewVideoUrl) => {
+        reviewVideoUrlRef.current = reviewVideoUrl;
+      },
       onRecordedResult: (result) => {
         applyRecordedResult(result);
         setIsCheckingResult(false);
@@ -373,10 +413,14 @@ export const useMatchResultForm = ({
    * even when mirroring it into the local draft failed too.
    */
   const recheckResultAfterFailure = async (matchId: string): Promise<void> => {
-    const status = await resolveMatchResultStatus(matchId);
+    const status = await resolveMatchResultStatus(
+      matchId,
+      reviewVideoUrlRef.current,
+    );
     if (!isMountedRef.current) return;
 
     if (status.kind === "recorded") {
+      reviewVideoUrlRef.current = status.reviewVideoUrl;
       applyRecordedResult(status.result);
     } else if (status.kind === "unknown") {
       setResultLookupError(RESULT_LOOKUP_FAILED_ERROR);
@@ -418,7 +462,12 @@ export const useMatchResultForm = ({
         userId: currentUserId,
         skipResultUpdate: isResultAlreadyRecorded,
       });
-      onFinalized({ matchId, teamId, ...svgs });
+      onFinalized({
+        matchId,
+        teamId,
+        reviewVideoUrl: reviewVideoUrlRef.current,
+        ...svgs,
+      });
     } catch (err) {
       await handleFinalizationFailure(matchId, err);
     }
