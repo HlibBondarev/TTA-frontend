@@ -9,6 +9,7 @@ import {
   clearStoredApiKey,
   isRememberedKeyRemoved,
   saveStudioConnection,
+  withoutApiKey,
   type StudioConnection,
 } from "../utils/studioConnectionStorage";
 import { useConnectionReport } from "./useConnectionReport";
@@ -26,12 +27,6 @@ export interface UseStudioConnectionResult {
   saveConnection: (connection: StudioConnection) => void;
   clearApiKey: () => void;
 }
-
-const withoutApiKey = (connection: StudioConnection): StudioConnection => ({
-  ...connection,
-  apiKey: "",
-  isKeyRemembered: false,
-});
 
 /**
  * Holds the connection to the local engine and watches it: a light ping runs in the background and

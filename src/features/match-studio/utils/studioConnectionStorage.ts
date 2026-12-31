@@ -118,6 +118,15 @@ export const loadStudioConnection = (): StudioConnection => {
   };
 };
 
+/** Returns the connection as it is after its key was cleared. */
+export const withoutApiKey = (
+  connection: StudioConnection,
+): StudioConnection => ({
+  ...connection,
+  apiKey: "",
+  isKeyRemembered: false,
+});
+
 /** Removes the key, together with the address it is bound to, from every storage of this browser. */
 export const clearStoredApiKey = (): void => {
   writeItem("sessionStorage", API_KEY_ITEM, "");

@@ -1152,6 +1152,7 @@ describe("MatchResultModal Component", () => {
         homeScore: 7,
         guestScore: 5,
         temperature: 24.5,
+        reviewVideoUrl: null,
         isLocalDraft: true,
       });
 
@@ -1425,6 +1426,7 @@ describe("MatchResultModal Component", () => {
         homeScore: 6,
         guestScore: 4,
         temperature: 21,
+        reviewVideoUrl: null,
         isLocalDraft: true,
       });
 

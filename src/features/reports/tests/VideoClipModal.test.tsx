@@ -430,6 +430,82 @@ describe("clip of a local engine", () => {
   });
 });
 
+describe("key of a local engine that another tab clears", () => {
+  const KEY_ITEM = "tta-match-studio-api-key";
+  const NO_KEY = "This browser has no API key for the engine.";
+  const fetchMock = vi.fn<typeof fetch>();
+
+  const openClip = async (isKeyRemembered: boolean) => {
+    saveStudioConnection({ baseUrl: ENGINE, apiKey: API_KEY, isKeyRemembered });
+    renderClip(STUDIO);
+    await passTime();
+  };
+  /** `localStorage` is shared, but another tab cannot reach the session storage of this one. */
+  const clearKeyInAnotherTab = () =>
+    act(() => {
+      localStorage.removeItem(KEY_ITEM);
+      globalThis.dispatchEvent(new StorageEvent("storage", { key: KEY_ITEM }));
+    });
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    fetchMock.mockReset().mockImplementation(async () =>
+      Response.json({
+        token: "token",
+        expiresAt: new Date(Date.now() + HOUR_MS).toISOString(),
+      }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+  });
+
+  it("is not used any more, and the video closes", async () => {
+    await openClip(true);
+    const video = getVideo();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    clearKeyInAnotherTab();
+
+    expect(video).not.toBeInTheDocument();
+    expect(screen.getByRole("alert")).toHaveTextContent(NO_KEY);
+    await passTime(3 * HOUR_MS);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    saveStudioConnection({
+      baseUrl: ENGINE,
+      apiKey: API_KEY,
+      isKeyRemembered: true,
+    });
+    click("Retry");
+    await passTime();
+    expect(getVideo()).toBeInTheDocument();
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("stops a request for a token that is still running", async () => {
+    fetchMock.mockReturnValue(new Promise(() => undefined));
+    await openClip(true);
+    const signal = fetchMock.mock.lastCall?.[1]?.signal;
+    expect(signal?.aborted).toBe(false);
+
+    clearKeyInAnotherTab();
+
+    expect(signal?.aborted).toBe(true);
+    expect(screen.getByRole("alert")).toHaveTextContent(NO_KEY);
+  });
+
+  it("stays in use if only this tab has it", async () => {
+    await openClip(false);
+    const video = getVideo();
+
+    clearKeyInAnotherTab();
+
+    expect(video).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    await passTime(HOUR_MS);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+});
+
 describe("closing the clip", () => {
   it.each([
     ["its button", () => click("Close dialog")],

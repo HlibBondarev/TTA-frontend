@@ -163,28 +163,47 @@ const fetchServerMatch = async (matchId: string): Promise<MatchLookup> => {
 };
 
 /**
+ * An explicit `null` of the server means that the match has no video (any more),
+ * so the local URL only counts if the server has said nothing.
+ */
+const resolveReviewVideoUrl = (
+  serverUrl: string | null | undefined,
+  localUrl: string | null | undefined,
+): string | null =>
+  serverUrl === undefined ? (localUrl ?? null) : serverUrl;
+
+/**
  * Resolves whether the match result is already recorded: the local draft
  * record first, then the current server match (mirrored into the local draft
  * once it holds a result). Rejects when either lookup fails.
+ *
+ * `knownServerUrl` is the review video URL of an earlier server answer. The
+ * local record may be older, because finalization mirrors only the scores.
  */
 const lookupMatchResultStatus = async (
   matchId: string,
+  knownServerUrl?: string | null,
 ): Promise<MatchResultStatus> => {
   const localMatch = await db.matches.get(matchId);
   if (hasRecordedMatchResult(localMatch)) {
     return {
       kind: "recorded",
       result: toRecordedMatchResult(localMatch),
-      reviewVideoUrl: localMatch.reviewVideoUrl ?? null,
+      reviewVideoUrl: resolveReviewVideoUrl(
+        knownServerUrl,
+        localMatch.reviewVideoUrl,
+      ),
     };
   }
 
   const remoteMatch = await fetchServerMatch(matchId);
-  const reviewVideoUrl =
-    remoteMatch.reviewVideoUrl ?? localMatch?.reviewVideoUrl ?? null;
+  const reviewVideoUrl = resolveReviewVideoUrl(
+    remoteMatch.reviewVideoUrl,
+    localMatch?.reviewVideoUrl,
+  );
   if (hasRecordedMatchResult(remoteMatch)) {
     const result = toRecordedMatchResult(remoteMatch);
-    await persistDraftMatchResult(matchId, result);
+    await persistDraftMatchResult(matchId, { ...result, reviewVideoUrl });
     return { kind: "recorded", result, reviewVideoUrl };
   }
 
@@ -202,9 +221,10 @@ const lookupMatchResultStatus = async (
  */
 const resolveMatchResultStatus = async (
   matchId: string,
+  knownServerUrl?: string | null,
 ): Promise<MatchResultStatus> => {
   try {
-    return await lookupMatchResultStatus(matchId);
+    return await lookupMatchResultStatus(matchId, knownServerUrl);
   } catch (err) {
     console.error("Failed to verify the current match result status:", err);
     return { kind: "unknown" };
@@ -393,10 +413,14 @@ export const useMatchResultForm = ({
    * even when mirroring it into the local draft failed too.
    */
   const recheckResultAfterFailure = async (matchId: string): Promise<void> => {
-    const status = await resolveMatchResultStatus(matchId);
+    const status = await resolveMatchResultStatus(
+      matchId,
+      reviewVideoUrlRef.current,
+    );
     if (!isMountedRef.current) return;
 
     if (status.kind === "recorded") {
+      reviewVideoUrlRef.current = status.reviewVideoUrl;
       applyRecordedResult(status.result);
     } else if (status.kind === "unknown") {
       setResultLookupError(RESULT_LOOKUP_FAILED_ERROR);

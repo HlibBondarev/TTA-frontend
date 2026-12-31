@@ -1,9 +1,11 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { useReviewVideo } from "../../match-studio/hooks/useReviewVideo";
 import { createStudioEngineClient } from "../../match-studio/services/studioEngineClient";
 import {
+  isRememberedKeyRemoved,
   loadStudioConnection,
   normalizeEngineUrl,
+  withoutApiKey,
   type StudioConnection,
 } from "../../match-studio/utils/studioConnectionStorage";
 import { useClipPlayback } from "../hooks/useClipPlayback";
@@ -80,7 +82,8 @@ const StudioClip: React.FC<StudioClipProps> = ({
  * Plays a clip of a review video that only its local engine has.
  *
  * The saved API key gets a media token for the video. It is only ever sent to the engine it was
- * saved for, and never becomes a part of an address.
+ * saved for, and never becomes a part of an address. Clearing a remembered key in another tab closes
+ * the video, which also ends the renewal of its token.
  */
 export const StudioClipPlayer: React.FC<StudioClipPlayerProps> = ({
   source,
@@ -88,6 +91,17 @@ export const StudioClipPlayer: React.FC<StudioClipPlayerProps> = ({
 }) => {
   const [connection, setConnection] = useState(loadStudioConnection);
   const reloadConnection = () => setConnection(loadStudioConnection());
+
+  useEffect(() => {
+    const handleStorage = (event: StorageEvent) => {
+      if (!isRememberedKeyRemoved(event)) return;
+      setConnection((active) =>
+        active.isKeyRemembered ? withoutApiKey(active) : active,
+      );
+    };
+    globalThis.addEventListener("storage", handleStorage);
+    return () => globalThis.removeEventListener("storage", handleStorage);
+  }, []);
 
   if (!isConnectionOf(connection, source)) {
     return (

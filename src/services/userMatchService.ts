@@ -1,6 +1,10 @@
 import { apiClient } from "../api/client";
+import type { components } from "../api/types";
 
-export interface MatchWithDetailsResponse {
+export interface MatchWithDetailsResponse extends Pick<
+  components["schemas"]["MatchWithDetailsResponse"],
+  "reviewVideoUrl"
+> {
   id: string;
   tournamentId: string;
   tournamentName: string;
@@ -14,8 +18,6 @@ export interface MatchWithDetailsResponse {
   temperature: number | null;
   homeScore: number | null;
   guestScore: number | null;
-  /** Location of the match review video; missing in answers of an older backend. */
-  reviewVideoUrl?: string | null;
   createdAt: string;
   trackedTeamId: string;
 }
